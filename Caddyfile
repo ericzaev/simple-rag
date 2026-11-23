@@ -1,0 +1,15 @@
+# The optional TLS front of the `tls` compose profile. DOMAIN and the optional ACME_EMAIL come
+# from .env. Caddy has no request body limit and no proxy timeouts by default, so uploads up to
+# the app's MAX_UPLOAD_BYTES and long SSE answers pass through; the app enforces its own limits.
+{
+	email "{$ACME_EMAIL}" # quoted so an unset ACME_EMAIL still parses (Let's Encrypt needs none)
+}
+
+{$DOMAIN} {
+	reverse_proxy app:8080 {
+		flush_interval -1 # write SSE tokens to the client as they arrive
+		transport http {
+			keepalive 90s # below the app's 2m idle timeout, so Caddy never reuses a closing connection
+		}
+	}
+}

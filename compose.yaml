@@ -1,4 +1,3 @@
-# The optional caddy service (profile `tls`, automatic HTTPS) comes with ticket 20.
 services:
   app:
     build: .
@@ -51,7 +50,28 @@ services:
     ports:
       - "127.0.0.1:6333:6333" # for make dev only
 
+  # Automatic HTTPS in front of the app: docker compose --profile tls up -d
+  caddy:
+    image: caddy:2.11
+    profiles: [tls]
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
 volumes:
   postgres:
   qdrant:
   files:
+  caddy_data:
+  caddy_config:
