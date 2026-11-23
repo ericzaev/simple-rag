@@ -17,7 +17,7 @@ Postgres 18 through pgx/v5. Queries are generated with sqlc (ADR 0005) and migra
 - Use `text` with `CHECK (status IN (…))` instead of Postgres enum types, so adding a value is a one-line migration. Document Status values are listed in `GLOSSARY.md`.
 - Foreign keys use `ON DELETE CASCADE` where the parent owns the lifecycle (Knowledge Base → Document → Chunk/Image), and `RESTRICT` where deletion must be refused (a Model in use).
 - Dedupe rules are written as partial unique indexes, which also catch races:
-  - `UNIQUE (kb_id, content_hash) WHERE external_id IS NULL`
+  - `UNIQUE (kb_id, content_hash) WHERE external_id IS NULL AND status <> 'failed'` (a failed Document never blocks a retry of the same file)
   - `UNIQUE (kb_id, external_id) WHERE external_id IS NOT NULL`
 - Metadata is one `metadata jsonb NOT NULL DEFAULT '{}'` column with `GIN (metadata jsonb_path_ops)`. Go validates it against the Knowledge Base schema before the write. Postgres stores it and does not enforce the schema.
 - Secrets are stored as `bytea` ciphertext (provider keys) or as a hash (API Keys, sessions), never in plaintext.

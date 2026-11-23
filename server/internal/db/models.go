@@ -62,6 +62,9 @@ type Document struct {
 	Error       *string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ExternalID  *string
+	FileName    *string
+	FileSize    *int64
 }
 
 type KnowledgeBase struct {

@@ -20,10 +20,17 @@ const schema = computed(() => z.object({
 type State = z.output<typeof schema.value>
 const state = reactive({ title: '', text: '' })
 const form = useTemplateRef('form')
+const duplicateId = ref<string>()
+watch(() => state.text, () => (duplicateId.value = undefined))
 
 async function save(e: FormSubmitEvent<State>) {
   const { data, error } = await api.POST('/api/knowledge-bases/{id}/documents', { params: { path: { id: props.knowledgeBaseId } }, body: e.data })
-  if (!data) return showError(error, form.value ?? undefined)
+  if (!data) {
+    duplicateId.value = duplicateOf(error)
+    if (duplicateId.value) form.value?.setErrors([{ name: 'text', message: t('errors.duplicate') }])
+    else showError(error, form.value ?? undefined)
+    return
+  }
   toast.add({ color: 'success', title: t('documents.textForm.queued', { title: data.title }) })
   emit('added', data)
   open.value = false
@@ -39,6 +46,10 @@ async function save(e: FormSubmitEvent<State>) {
         </UFormField>
         <UFormField :label="t('documents.textForm.text')" name="text" :help="t('documents.textForm.textHint')">
           <UTextarea v-model="state.text" :rows="12" autoresize :maxrows="24" :ui="{ base: 'break-normal' }" class="w-full" />
+          <template #error="{ error }">
+            {{ error }}
+            <ULink v-if="duplicateId" :to="`/documents/${duplicateId}`" raw class="link">{{ t('documents.openExisting') }}</ULink>
+          </template>
         </UFormField>
         <div class="flex justify-end gap-2">
           <UButton color="neutral" variant="outline" @click="open = false">{{ t('common.cancel') }}</UButton>

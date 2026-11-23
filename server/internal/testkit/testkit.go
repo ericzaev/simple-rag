@@ -4,12 +4,14 @@
 package testkit
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -164,10 +166,11 @@ type App struct {
 // (nil for a clean exit). Tests that don't call it get it at cleanup.
 func (a *App) Stop() error { return a.stop() }
 
-// NewApp starts the real server binary on its own database and waits until it serves.
-func NewApp(t *testing.T) *App {
+// NewApp starts the real server binary on its own database and files volume, with env
+// ("KEY=value") added to its environment, and waits until it serves.
+func NewApp(t *testing.T, env ...string) *App {
 	t.Helper()
-	return start(t, NewDatabase(t), nil)
+	return start(t, NewDatabase(t), append([]string{"FILES_PATH=" + t.TempDir()}, env...))
 }
 
 // Restart stops the App and starts a new binary on the same database, with env
@@ -329,6 +332,33 @@ func (a *App) Open(t *testing.T, c *http.Client, method, path string, body any) 
 	return res
 }
 
+// Upload posts data as a multipart/form-data part named file with the given filename.
+func (a *App) Upload(t *testing.T, c *http.Client, path, filename string, data []byte) (*http.Response, []byte) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	w, err := mw.CreateFormFile("file", filename)
+	if err == nil {
+		_, err = w.Write(data)
+	}
+	if err == nil {
+		err = mw.Close()
+	}
+	if err != nil {
+		t.Fatalf("building multipart body: %v", err)
+	}
+	res, err := c.Post(a.URL+path, mw.FormDataContentType(), &body)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("reading POST %s: %v", path, err)
+	}
+	return res, b
+}
+
 // Event is one Server-Sent Event.
 type Event struct {
 	Name string
@@ -388,6 +418,32 @@ func Decode[T any](t *testing.T, body []byte) T {
 		t.Fatalf("decoding %s: %v", body, err)
 	}
 	return v
+}
+
+// Docx returns a minimal .docx whose word/document.xml body is body (WordprocessingML,
+// `w:` and `mc:` prefixes declared), plus a header part holding "HEADER TEXT".
+func Docx(t *testing.T, body string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range map[string]string{
+		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`,
+		"word/document.xml": `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
+			`xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>` + body + `</w:body></w:document>`,
+		"word/header1.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>HEADER TEXT</w:t></w:r></w:p></w:hdr>`,
+	} {
+		w, err := zw.Create(name)
+		if err == nil {
+			_, err = io.WriteString(w, content)
+		}
+		if err != nil {
+			t.Fatalf("testkit: building docx: %v", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("testkit: building docx: %v", err)
+	}
+	return buf.Bytes()
 }
 
 // Eventually polls cond every 50ms until it holds, failing the test with what after 20s.

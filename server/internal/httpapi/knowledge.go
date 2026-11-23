@@ -2,6 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
 
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
@@ -94,6 +100,65 @@ func (s *server) CreateTextDocument(ctx context.Context, req CreateTextDocumentR
 	return CreateTextDocument202JSONResponse(toDocument(d)), nil
 }
 
+// UploadDocument takes the one part named file; see the operation in api/openapi.yaml.
+func (s *server) UploadDocument(ctx context.Context, req UploadDocumentRequestObject) (UploadDocumentResponseObject, error) {
+	p, err := req.Body.NextPart()
+	if errors.Is(err, io.EOF) {
+		return nil, fieldErrors{{Field: "file", Code: "required", Message: "send the file as a multipart part named file"}}
+	}
+	if err != nil {
+		return nil, requestError(err)
+	}
+	if p.FormName() != "file" {
+		return nil, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the only part is file"}}
+	}
+	d, err := s.knowledge.UploadDocument(ctx, req.Id, p.FileName(), http.MaxBytesReader(nil, p, s.maxUpload))
+	if err != nil {
+		return nil, err
+	}
+	return UploadDocument202JSONResponse(toDocument(d)), nil
+}
+
+func (s *server) DownloadDocumentFile(ctx context.Context, req DownloadDocumentFileRequestObject) (DownloadDocumentFileResponseObject, error) {
+	name, f, err := s.knowledge.Original(ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := ctx.Value(requestKey{}).(*http.Request)
+	if !ok {
+		f.Close()
+		return nil, errors.New("the withRequest middleware is missing")
+	}
+	return original{r, name, f}, nil
+}
+
+// original serves an uploaded file with http.ServeContent, so Range and conditional
+// requests work. It is always an attachment and never sniffed, so an uploaded html file
+// cannot run as a page on this origin.
+type original struct {
+	r    *http.Request
+	name string
+	f    *os.File
+}
+
+func (o original) VisitDownloadDocumentFileResponse(w http.ResponseWriter) error {
+	defer o.f.Close()
+	st, err := o.f.Stat()
+	if err != nil {
+		return fmt.Errorf("reading the original's modification time: %w", err)
+	}
+	h := w.Header()
+	cd := mime.FormatMediaType("attachment", map[string]string{"filename": o.name})
+	if cd == "" { // a name that cannot be encoded
+		cd = "attachment"
+	}
+	h.Set("Content-Disposition", cd)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox")
+	http.ServeContent(w, o.r, o.name, st.ModTime(), o.f)
+	return nil
+}
+
 func (s *server) GetDocument(ctx context.Context, req GetDocumentRequestObject) (GetDocumentResponseObject, error) {
 	d, err := s.knowledge.GetDocument(ctx, req.Id)
 	if err != nil {
@@ -133,6 +198,7 @@ func toKnowledgeBase(kb knowledge.KnowledgeBase) KnowledgeBase {
 func toDocument(d knowledge.Document) Document {
 	return Document{
 		Id: d.ID, KnowledgeBaseId: d.KnowledgeBaseID, Title: d.Title, Status: DocumentStatus(d.Status), Error: d.Error,
-		ChunkCount: d.ChunkCount, ContentHash: d.ContentHash, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		ChunkCount: d.ChunkCount, ContentHash: d.ContentHash, FileName: d.FileName, FileSize: d.FileSize,
+		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }

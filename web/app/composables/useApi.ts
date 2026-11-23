@@ -28,19 +28,28 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 export const errorBody = (error: unknown): ErrorBody | undefined =>
   isObject(error) && isObject(error.error) ? (error.error as ErrorBody) : undefined
 
+// nuxt skill, Errors: a 409 duplicate links to the existing object. The id, or undefined for any other error.
+export const duplicateOf = (error: unknown) => {
+  const body = errorBody(error)
+  return body?.code === 'duplicate' ? body.existing_id : undefined
+}
+
+type Translate = { t: (key: string) => string, te: (key: string) => boolean }
+// A 422 field error in the UI language, or the server's message for a code the UI doesn't know.
+export const fieldMessage = ({ t, te }: Translate, e: FieldError) =>
+  te(`validation.${e.code}`) ? t(`validation.${e.code}`) : e.message
+
 // A 422 goes under its fields; anything else is a toast with the message and the request id.
 // Uses $i18n rather than useI18n() so route middleware can call it too.
 export function useApiErrors() {
   const nuxtApp = useNuxtApp()
-  const { t, te } = nuxtApp.$i18n
+  const i18n = nuxtApp.$i18n
+  const { t, te } = i18n
   // vueApp context lets useToast's inject() work outside a component's setup.
   const toast = nuxtApp.vueApp.runWithContext(useToast)
   return (error: unknown, form?: { setErrors: (errors: { name: string, message: string }[]) => void }) => {
     if (form && isObject(error) && Array.isArray(error.errors)) {
-      form.setErrors((error.errors as FieldError[]).map(e => ({
-        name: e.field,
-        message: te(`validation.${e.code}`) ? t(`validation.${e.code}`) : e.message,
-      })))
+      form.setErrors((error.errors as FieldError[]).map(e => ({ name: e.field, message: fieldMessage(i18n, e) })))
       return
     }
     const body = errorBody(error)

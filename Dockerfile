@@ -22,7 +22,8 @@ FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends poppler-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 app
+ && useradd --system --uid 10001 app \
+ && mkdir -p /data/files && chown app /data/files
 COPY --from=build /rag-assistant /usr/local/bin/rag-assistant
 USER app
 EXPOSE 8080

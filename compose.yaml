@@ -10,6 +10,11 @@ services:
       QDRANT_URL: http://qdrant:6333
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       MASTER_KEY: ${MASTER_KEY:?set MASTER_KEY in .env, see .env.example}
+      FILES_PATH: /data/files
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
+      MAX_UNZIPPED_BYTES: ${MAX_UNZIPPED_BYTES:-268435456}
+    volumes:
+      - files:/data/files
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,3 +49,4 @@ services:
 volumes:
   postgres:
   qdrant:
+  files:

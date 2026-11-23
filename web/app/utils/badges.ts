@@ -22,6 +22,18 @@ export const modelTypeBadge: Record<Model['type'], Kind> = {
   'speech-to-text': { color: 'neutral', variant: 'subtle' },
 }
 
+// One uploaded file's outcome. Accepted means queued, not done, so it wears the queued badge.
+export type UploadOutcome = 'waiting' | 'uploading' | 'accepted' | 'duplicate' | 'too_large' | 'unsupported' | 'error'
+export const uploadOutcomeBadge: Record<UploadOutcome, Kind> = {
+  waiting: { color: 'neutral', variant: 'outline' },
+  uploading: { color: 'info', variant: 'subtle' },
+  accepted: { color: 'neutral', variant: 'subtle' },
+  duplicate: { color: 'warning', variant: 'subtle' },
+  too_large: { color: 'error', variant: 'subtle' },
+  unsupported: { color: 'error', variant: 'subtle' },
+  error: { color: 'error', variant: 'subtle' },
+}
+
 // uiux skill, Status colors: ready success, indexing info, needs metadata warning, failed danger, queued neutral, disabled off.
 export const documentStatusBadge: Record<KbDocument['status'], Kind> = {
   queued: { color: 'neutral', variant: 'subtle' },

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -64,7 +65,9 @@ type Document struct {
 	Status          string
 	Error           *string
 	ChunkCount      int
-	ContentHash     string // hex sha256 of the text
+	ContentHash     string // hex sha256 of the uploaded file's bytes, or of the raw text
+	FileName        *string
+	FileSize        *int64
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -96,6 +99,14 @@ type ErrNameTaken struct{ ExistingID uuid.UUID }
 
 func (e ErrNameTaken) Error() string { return "a Knowledge Base with this name already exists" }
 
+// ErrDuplicate means the Knowledge Base already holds a Document, without External ID, with
+// the same content. ExistingID is uuid.Nil when that Document vanished before it could be looked up.
+type ErrDuplicate struct{ ExistingID uuid.UUID }
+
+func (e ErrDuplicate) Error() string {
+	return "the Knowledge Base already has a Document with this content"
+}
+
 // ErrEmbedding means the embedding Model could not be called; Message says why.
 type ErrEmbedding struct{ Message string }
 
@@ -109,19 +120,23 @@ type ValidationError struct{ Fields []FieldError }
 func (e ValidationError) Error() string { return fmt.Sprintf("%d invalid fields", len(e.Fields)) }
 
 type Service struct {
-	pool      *pgxpool.Pool
-	q         *db.Queries
-	providers *provider.Service
-	vectors   *vector.Client
-	queue     *river.Client[pgx.Tx] // insert-only; the jobs package runs the workers
+	pool        *pgxpool.Pool
+	q           *db.Queries
+	providers   *provider.Service
+	vectors     *vector.Client
+	queue       *river.Client[pgx.Tx] // insert-only; the jobs package runs the workers
+	files       string                // root of the files volume
+	maxUnzipped int64                 // what a zip-based upload may unpack to
 }
 
-func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client) (*Service, error) {
+// New takes the root of the files volume, where uploaded originals are kept, and the most
+// a zip-based upload may unpack to during extraction.
+func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client, files string, maxUnzipped int64) (*Service, error) {
 	queue, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
 	if err != nil {
 		return nil, fmt.Errorf("creating river insert client: %w", err)
 	}
-	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue}, nil
+	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue, files: files, maxUnzipped: maxUnzipped}, nil
 }
 
 // IndexDocumentArgs (re)indexes one Document. Re-running it is safe.
@@ -135,7 +150,7 @@ func (IndexDocumentArgs) Kind() string { return "index_document" }
 // twice before the Document is marked failed.
 func (IndexDocumentArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
 
-// DropVectorsArgs drops a deleted Knowledge Base's collections and alias.
+// DropVectorsArgs drops a deleted Knowledge Base's collections, alias and files.
 type DropVectorsArgs struct {
 	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
 }
@@ -256,6 +271,9 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 
 // DropVectors is the work of a DropVectorsArgs job.
 func (s *Service) DropVectors(ctx context.Context, kbID uuid.UUID) error {
+	if err := os.RemoveAll(s.knowledgeBaseDir(kbID)); err != nil {
+		return fmt.Errorf("removing files: %w", err)
+	}
 	return s.vectors.DropKnowledgeBase(ctx, kbID)
 }
 
@@ -296,26 +314,40 @@ func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title,
 	if len(fields) > 0 {
 		return Document{}, ValidationError{fields}
 	}
-	hash := sha256Sum(text)
-	var id uuid.UUID
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		id, err = s.q.WithTx(tx).CreateDocument(ctx, db.CreateDocumentParams{KbID: kbID, Title: title, Text: text, ContentHash: hash})
-		if isViolation(err, "23503") {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Document{}, fmt.Errorf("generating the document id: %w", err)
+	}
+	if err := s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text)}); err != nil {
+		return Document{}, err
+	}
+	return s.GetDocument(ctx, id)
+}
+
+// insertDocument creates a queued Document and enqueues its indexing in one transaction.
+// A Document with the same content in the Knowledge Base makes it ErrDuplicate; the
+// unique index decides, so of two concurrent identical uploads exactly one wins.
+func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		_, err := q.CreateDocument(ctx, p)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			existing, err := q.GetDocumentByContentHash(ctx, db.GetDocumentByContentHashParams{KbID: p.KbID, ContentHash: p.ContentHash})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("loading the duplicate: %w", err)
+			}
+			return ErrDuplicate{existing}
+		case isViolation(err, "23503"):
 			return ErrNotFound
-		}
-		if err != nil {
+		case err != nil:
 			return fmt.Errorf("creating document: %w", err)
 		}
-		if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{id}, nil); err != nil {
+		if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{p.ID}, nil); err != nil {
 			return fmt.Errorf("enqueueing indexing: %w", err)
 		}
 		return nil
 	})
-	if err != nil {
-		return Document{}, err
-	}
-	return s.GetDocument(ctx, id)
 }
 
 func (s *Service) GetDocument(ctx context.Context, id uuid.UUID) (Document, error) {
@@ -515,7 +547,13 @@ func (s *Service) index(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("resolving the embedding model: %w", err)
 	}
-	chunks := chunk.Split(doc.Text, int(doc.ChunkSize), int(doc.ChunkOverlap), doc.Separator)
+	text := doc.Text
+	if doc.FileName != nil {
+		if text, err = s.extract(doc.KbID, id, *doc.FileName); err != nil {
+			return err
+		}
+	}
+	chunks := chunk.Split(text, int(doc.ChunkSize), int(doc.ChunkOverlap), doc.Separator)
 	if len(chunks) == 0 {
 		return errPermanent{"the text has nothing to index"}
 	}
@@ -547,6 +585,11 @@ func (s *Service) index(ctx context.Context, id uuid.UUID) error {
 	points := make([]vector.Point, len(chunks))
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
+		if doc.FileName != nil {
+			if err := q.SetDocumentText(ctx, db.SetDocumentTextParams{ID: id, Text: text}); err != nil {
+				return fmt.Errorf("storing the extracted text: %w", err)
+			}
+		}
 		rows, err := q.UpsertChunks(ctx, p)
 		if err != nil {
 			return fmt.Errorf("storing chunks: %w", err)
@@ -663,7 +706,7 @@ func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) Know
 func toDocument(r db.GetDocumentRow) Document {
 	return Document{
 		ID: r.ID, KnowledgeBaseID: r.KbID, Title: r.Title, Status: r.Status, Error: r.Error,
-		ChunkCount: int(r.ChunkCount), ContentHash: hex.EncodeToString(r.ContentHash),
+		ChunkCount: int(r.ChunkCount), ContentHash: hex.EncodeToString(r.ContentHash), FileName: r.FileName, FileSize: r.FileSize,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }

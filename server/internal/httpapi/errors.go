@@ -50,7 +50,7 @@ func routeError(err error) error {
 func requestError(err error) error {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return &httpError{http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("request body is over %d bytes", tooLarge.Limit)}
+		return payloadTooLarge(tooLarge)
 	}
 	var out fieldErrors
 	ok := true
@@ -81,6 +81,10 @@ func requestError(err error) error {
 		return badRequest(err)
 	}
 	return out
+}
+
+func payloadTooLarge(e *http.MaxBytesError) *httpError {
+	return &httpError{http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("over the limit of %d bytes", e.Limit)}
 }
 
 func schemaFieldError(e *openapi3.SchemaError, field string) FieldError {
@@ -140,6 +144,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		upstream   *provider.UpstreamError
 		ave        apps.ValidationError
 		appTaken   apps.ErrNameTaken
+		dup        knowledge.ErrDuplicate
+		tooLarge   *http.MaxBytesError
 	)
 	switch {
 	case errors.As(err, &fes):
@@ -165,6 +171,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 	case errors.Is(err, chat.ErrBadCursor):
 		return http.StatusUnprocessableEntity, ValidationErrors{Errors: fieldErrors{{Field: "cursor", Code: "invalid_format", Message: err.Error()}}}
 	case errors.As(err, &he):
+	case errors.As(err, &tooLarge):
+		he = payloadTooLarge(tooLarge)
 	case errors.Is(err, auth.ErrUnauthenticated):
 		he = &httpError{http.StatusUnauthorized, "unauthenticated", "log in first"}
 	case errors.Is(err, auth.ErrInvalidCredentials):
@@ -199,6 +207,11 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		if kbTaken.ExistingID != uuid.Nil {
 			existingID = &kbTaken.ExistingID
 		}
+	case errors.As(err, &dup):
+		he = &httpError{http.StatusConflict, "duplicate", err.Error()}
+		if dup.ExistingID != uuid.Nil {
+			existingID = &dup.ExistingID
+		}
 	case errors.Is(err, apps.ErrNotFound), errors.Is(err, chat.ErrNotFound):
 		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
 	case errors.As(err, &appTaken):
@@ -208,6 +221,9 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		}
 	case errors.As(err, &upstream), errors.Is(err, provider.ErrStreamCut):
 		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
+	case errors.Is(err, knowledge.ErrUploadInterrupted):
+		// The client left mid-upload or cut its body short; nobody reads this either.
+		he = &httpError{http.StatusBadRequest, "bad_request", knowledge.ErrUploadInterrupted.Error()}
 	case errors.Is(err, context.Canceled):
 		// The client left; nobody reads this, and it is no server fault worth an error log.
 		he = &httpError{499, "canceled", "the request was cancelled"}

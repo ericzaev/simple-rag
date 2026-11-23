@@ -37,9 +37,9 @@ type client struct {
 	c   *http.Client
 }
 
-func newAdmin(t *testing.T) client {
+func newAdmin(t *testing.T, env ...string) client {
 	t.Helper()
-	app := testkit.NewApp(t)
+	app := testkit.NewApp(t, env...)
 	return client{t, app, app.SetupAdmin(t)}
 }
 
@@ -560,7 +560,7 @@ func TestIndexJob_CancelledByShutdownOnItsLastAttemptIsRetriedNotFailed(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	kn, err := knowledge.New(pool, providers, vector.New(a.app.QdrantURL))
+	kn, err := knowledge.New(pool, providers, vector.New(a.app.QdrantURL), t.TempDir(), 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

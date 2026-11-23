@@ -394,8 +394,63 @@ export interface paths {
          *     its status is `ready` or `failed`. A blank title or text is 422 `required`.
          *     The body may be up to 8 MiB (other JSON bodies: 1 MiB), room for the 1,000,000-character
          *     text in any script; past it the answer is 413 `payload_too_large`.
+         *     A text identical to one already in the Knowledge Base (same `content_hash`) is 409
+         *     `duplicate` with `existing_id`.
          */
         post: operations["createTextDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-bases/{id}/documents/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload one file as a Document
+         * @description One file per request, in a multipart part named `file`; upload several files with
+         *     several requests. The part's filename becomes the Document's title and `file_name`.
+         *     Accepted: .txt, .md, .html (.htm), .csv, .docx, else 422 `file` `unsupported_file_type`.
+         *     A missing or empty `file` part is 422 `file` `required`; any other part is 422 `unknown_field`.
+         *
+         *     A file over the server's upload limit (`MAX_UPLOAD_BYTES`, 50 MiB by default) is 413
+         *     `payload_too_large`. A file whose bytes are identical to a Document already in the
+         *     Knowledge Base is 409 `duplicate` with `existing_id`.
+         *
+         *     The Document is created `queued`; its text is extracted and indexed in the background,
+         *     so poll `getDocument` until `ready` or `failed`. A file that cannot be extracted (a
+         *     broken docx, or one unpacking past `MAX_UNZIPPED_BYTES`) ends `failed` with the reason
+         *     in `error`. The original is kept and served by `downloadDocumentFile`.
+         */
+        post: operations["uploadDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download the original file of an uploaded Document
+         * @description Served as an attachment named after `file_name`, with Range and conditional request
+         *     support. 404 when the Document does not exist or was added as raw text (`file_name` null).
+         */
+        get: operations["downloadDocumentFile"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -865,7 +920,7 @@ export interface components {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
+                 *     name_taken, duplicate, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
                  *     canceled (the client left mid-request, so it never sees this).
                  */
                 code: string;
@@ -971,8 +1026,18 @@ export interface components {
             /** @description Why indexing failed, in words an Admin can act on. Set only when status is `failed`. */
             error: string | null;
             chunk_count: number;
-            /** @description Hex sha256 of the raw text. */
+            /**
+             * @description Hex sha256 of the uploaded file's bytes, or of the raw text for a text Document.
+             *     Unique within a Knowledge Base.
+             */
             content_hash: string;
+            /** @description The uploaded file's name; null for a raw-text Document. When set, the original is at `GET /api/documents/{id}/file`. */
+            file_name: string | null;
+            /**
+             * Format: int64
+             * @description The uploaded file's size in bytes; null for a raw-text Document.
+             */
+            file_size: number | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -2031,8 +2096,67 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             413: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    uploadDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Document created and queued for extraction and indexing */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    downloadDocumentFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The original bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

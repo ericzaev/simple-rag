@@ -47,7 +47,7 @@ func TestAPIChain_AuthenticatesAndAuthorizesBeforeValidatingTheBody(t *testing.T
 		return auth.User{}, auth.ErrUnauthenticated
 	}
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	h, err := apiChain(spec, authenticate, ok)
+	h, err := apiChain(spec, authenticate, 50<<20, ok)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -689,6 +689,8 @@ paths:
         its status is `ready` or `failed`. A blank title or text is 422 `required`.
         The body may be up to 8 MiB (other JSON bodies: 1 MiB), room for the 1,000,000-character
         text in any script; past it the answer is 413 `payload_too_large`.
+        A text identical to one already in the Knowledge Base (same `content_hash`) is 409
+        `duplicate` with `existing_id`.
       # A million 3-byte characters plus JSON escapes; read by httpapi's body limit.
       x-max-body-bytes: 8388608
       parameters:
@@ -708,10 +710,87 @@ paths:
                 $ref: '#/components/schemas/Document'
         '404':
           $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
         '413':
           $ref: '#/components/responses/Error'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/knowledge-bases/{id}/documents/upload:
+    post:
+      operationId: uploadDocument
+      summary: Upload one file as a Document
+      description: |
+        One file per request, in a multipart part named `file`; upload several files with
+        several requests. The part's filename becomes the Document's title and `file_name`.
+        Accepted: .txt, .md, .html (.htm), .csv, .docx, else 422 `file` `unsupported_file_type`.
+        A missing or empty `file` part is 422 `file` `required`; any other part is 422 `unknown_field`.
+
+        A file over the server's upload limit (`MAX_UPLOAD_BYTES`, 50 MiB by default) is 413
+        `payload_too_large`. A file whose bytes are identical to a Document already in the
+        Knowledge Base is 409 `duplicate` with `existing_id`.
+
+        The Document is created `queued`; its text is extracted and indexed in the background,
+        so poll `getDocument` until `ready` or `failed`. A file that cannot be extracted (a
+        broken docx, or one unpacking past `MAX_UNZIPPED_BYTES`) ends `failed` with the reason
+        in `error`. The original is kept and served by `downloadDocumentFile`.
+      # The body limit is the configured upload limit, and the body is streamed to disk
+      # instead of being validated against this schema in memory.
+      x-upload-body: true
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '202':
+          description: Document created and queued for extraction and indexing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/documents/{id}/file:
+    get:
+      operationId: downloadDocumentFile
+      summary: Download the original file of an uploaded Document
+      description: |
+        Served as an attachment named after `file_name`, with Range and conditional request
+        support. 404 when the Document does not exist or was added as raw text (`file_name` null).
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The original bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/Error'
         default:
           $ref: '#/components/responses/Error'
 
@@ -1498,7 +1577,7 @@ components:
               description: |
                 Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                 email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
+                name_taken, duplicate, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
                 canceled (the client left mid-request, so it never sees this).
             message:
               type: string
@@ -1675,7 +1754,7 @@ components:
 
     Document:
       type: object
-      required: [id, knowledge_base_id, title, status, error, chunk_count, content_hash, created_at, updated_at]
+      required: [id, knowledge_base_id, title, status, error, chunk_count, content_hash, file_name, file_size, created_at, updated_at]
       properties:
         id:
           type: string
@@ -1695,7 +1774,18 @@ components:
           type: integer
         content_hash:
           type: string
-          description: Hex sha256 of the raw text.
+          description: |
+            Hex sha256 of the uploaded file's bytes, or of the raw text for a text Document.
+            Unique within a Knowledge Base.
+        file_name:
+          type: string
+          nullable: true
+          description: The uploaded file's name; null for a raw-text Document. When set, the original is at `GET /api/documents/{id}/file`.
+        file_size:
+          type: integer
+          format: int64
+          nullable: true
+          description: The uploaded file's size in bytes; null for a raw-text Document.
         created_at:
           type: string
           format: date-time

@@ -36,6 +36,8 @@ type Deps struct {
 	Chat         *chat.Service
 	SPA          fs.FS // must hold index.html
 	CookieSecure bool
+	// MaxUploadBytes caps an uploaded file; the operations marked `x-upload-body` take it.
+	MaxUploadBytes int64
 }
 
 // New returns the whole application handler: middleware, API and SPA.
@@ -49,8 +51,8 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 
-	s := &server{auth: d.Auth, providers: d.Providers, knowledge: d.Knowledge, apps: d.Apps, chat: d.Chat, cookieSecure: d.CookieSecure}
-	strict := NewStrictHandlerWithOptions(s, nil, StrictHTTPServerOptions{
+	s := &server{auth: d.Auth, providers: d.Providers, knowledge: d.Knowledge, apps: d.Apps, chat: d.Chat, cookieSecure: d.CookieSecure, maxUpload: d.MaxUploadBytes}
+	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 		ResponseErrorHandlerFunc: writeError,
 	})
@@ -58,7 +60,7 @@ func New(d Deps) (http.Handler, error) {
 		BaseRouter:       http.NewServeMux(),
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 	})
-	api, err := apiChain(spec, d.Auth.Authenticate, handlers)
+	api, err := apiChain(spec, d.Auth.Authenticate, d.MaxUploadBytes, handlers)
 	if err != nil {
 		return nil, err
 	}
@@ -73,13 +75,13 @@ func New(d Deps) (http.Handler, error) {
 // apiChain puts the OpenAPI-driven links in front of the generated handlers, in
 // this order: route lookup (404/405), session check (401), body limit, validation (422).
 // Authentication comes before validation so an anonymous caller learns nothing about the body.
-func apiChain(spec *openapi3.T, authenticate authenticateFunc, handlers http.Handler) (http.Handler, error) {
+func apiChain(spec *openapi3.T, authenticate authenticateFunc, maxUpload int64, handlers http.Handler) (http.Handler, error) {
 	spec.Servers = nil
 	router, err := gorillamux.NewRouter(spec)
 	if err != nil {
 		return nil, fmt.Errorf("building openapi router: %w", err)
 	}
-	return chain(handlers, findRoute(router), requireSession(spec, authenticate), limitBody, validate), nil
+	return chain(handlers, findRoute(router), requireSession(spec, authenticate), limitBody(maxUpload), validate), nil
 }
 
 // chain wraps h so that links[0] is the outermost.
@@ -97,6 +99,7 @@ type server struct {
 	apps         *apps.Service
 	chat         *chat.Service
 	cookieSecure bool
+	maxUpload    int64
 }
 
 var _ StrictServerInterface = (*server)(nil)
@@ -104,6 +107,7 @@ var _ StrictServerInterface = (*server)(nil)
 type (
 	routeKey         struct{}
 	userKey          struct{}
+	requestKey       struct{}
 	authenticateFunc func(ctx context.Context, token string) (auth.User, error)
 )
 
@@ -170,14 +174,24 @@ func currentUser(ctx context.Context) auth.User {
 	return u
 }
 
-var validateOpts = &openapi3filter.Options{MultiError: true, AuthenticationFunc: openapi3filter.NoopAuthenticationFunc}
+var (
+	validateOpts       = &openapi3filter.Options{MultiError: true, AuthenticationFunc: openapi3filter.NoopAuthenticationFunc}
+	validateUploadOpts = &openapi3filter.Options{MultiError: true, AuthenticationFunc: openapi3filter.NoopAuthenticationFunc, ExcludeRequestBody: true}
+)
 
 // validate checks the request against its OpenAPI operation. Security is already
 // checked by requireSession, so the validator's own check is a no-op.
+// An upload body is streamed to disk by its handler, so the validator gets the request
+// without it: its security check would read any body into memory, even when excluded.
 func validate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m := routeFrom(r.Context())
-		in := &openapi3filter.RequestValidationInput{Request: r, PathParams: m.params, Route: m.route, Options: validateOpts}
+		req, opts := r, validateOpts
+		if isUpload(m.route.Operation) {
+			req, opts = r.WithContext(r.Context()), validateUploadOpts
+			req.Body = http.NoBody
+		}
+		in := &openapi3filter.RequestValidationInput{Request: req, PathParams: m.params, Route: m.route, Options: opts}
 		if err := openapi3filter.ValidateRequest(r.Context(), in); err != nil {
 			writeError(w, r, requestError(err))
 			return
@@ -186,15 +200,32 @@ func validate(next http.Handler) http.Handler {
 	})
 }
 
-// limitBody caps the request body at maxJSONBody, or at the operation's
-// `x-max-body-bytes` when the spec sets one.
-func limitBody(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		limit := int64(maxJSONBody)
-		if v, ok := routeFrom(r.Context()).route.Operation.Extensions["x-max-body-bytes"].(float64); ok {
-			limit = int64(v)
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		next.ServeHTTP(w, r)
-	})
+// limitBody caps the request body at maxJSONBody, at the operation's `x-max-body-bytes`
+// when the spec sets one, or for an `x-upload-body` operation at maxUpload plus room for
+// the multipart framing (its handler caps the file itself at maxUpload).
+func limitBody(maxUpload int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			op := routeFrom(r.Context()).route.Operation
+			limit := int64(maxJSONBody)
+			if v, ok := op.Extensions["x-max-body-bytes"].(float64); ok {
+				limit = int64(v)
+			}
+			if isUpload(op) {
+				limit = maxUpload + maxJSONBody
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func isUpload(op *openapi3.Operation) bool { return op.Extensions["x-upload-body"] == true }
+
+// withRequest puts the request in the handler's context, for responses that need it
+// (http.ServeContent reads Range and conditional headers).
+func withRequest(f StrictHandlerFunc, _ string) StrictHandlerFunc {
+	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, req any) (any, error) {
+		return f(context.WithValue(ctx, requestKey{}, r), w, r, req)
+	}
 }

@@ -60,6 +60,7 @@ const columns = computed<TableColumn<KbDocument>[]>(() => [
 ])
 
 const adding = ref(false)
+const uploader = useTemplateRef('uploader')
 function added(d: KbDocument) {
   // The list is oldest first: a new Document belongs on screen only once the last page is loaded.
   if (!nextCursor.value && (filter.value === 'all' || filter.value === d.status)) docs.value.push(d)
@@ -69,9 +70,12 @@ function added(d: KbDocument) {
 <template>
   <div>
     <div class="mt-5 flex flex-wrap items-center gap-3">
-      <UButton icon="i-lucide-file-plus" @click="adding = true">{{ t('documents.addText') }}</UButton>
+      <UButton icon="i-lucide-upload" @click="uploader?.pick()">{{ t('documents.upload.pick') }}</UButton>
+      <UButton variant="outline" @click="adding = true">{{ t('documents.addText') }}</UButton>
       <USelect v-model="filter" :items="statusItems" :aria-label="t('documents.fields.status')" class="ms-auto w-56" />
     </div>
+
+    <DocumentsUpload ref="uploader" :knowledge-base-id="knowledgeBase.id" @added="added" />
 
     <UAlert
       v-if="loadFailed"
@@ -92,7 +96,7 @@ function added(d: KbDocument) {
         <template #empty>
           <div class="flex flex-col items-center gap-3 py-6">
             <span class="text-muted">{{ filter === 'all' ? t('documents.empty') : t('documents.emptyFiltered') }}</span>
-            <UButton v-if="filter === 'all'" icon="i-lucide-file-plus" @click="adding = true">{{ t('documents.addText') }}</UButton>
+            <UButton v-if="filter === 'all'" icon="i-lucide-upload" @click="uploader?.pick()">{{ t('documents.upload.pick') }}</UButton>
           </div>
         </template>
         <template #title-cell="{ row }">

@@ -162,7 +162,8 @@
     "invite_expired": "This invite link has expired",
     "name_taken": "This name is already taken.",
     "in_use": "In use, cannot be deleted.",
-    "upstream_error": "The Model Provider returned an error."
+    "upstream_error": "The Model Provider returned an error.",
+    "duplicate": "This Document has already been uploaded."
   },
   "common": {
     "retry": "Retry",
@@ -524,7 +525,25 @@
       "textHint": "Up to 1,000,000 characters",
       "submit": "Add",
       "queued": "Document “{title}” queued for indexing"
-    }
+    },
+    "original": "Original",
+    "upload": {
+      "pick": "Upload files",
+      "title": "File upload",
+      "formats": "txt, md, html, csv, docx",
+      "hide": "Hide",
+      "empty": "The file is empty",
+      "outcome": {
+        "waiting": "Waiting",
+        "uploading": "Uploading",
+        "accepted": "Accepted, queued",
+        "duplicate": "Already uploaded",
+        "too_large": "File too large",
+        "unsupported": "Unsupported format",
+        "error": "Error"
+      }
+    },
+    "openExisting": "Open Document"
   },
   "chunks": {
     "title": "Chunks",

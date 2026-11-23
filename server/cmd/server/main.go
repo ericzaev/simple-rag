@@ -33,11 +33,14 @@ import (
 )
 
 type config struct {
-	DatabaseURL  string
-	QdrantURL    string
-	ListenAddr   string
-	CookieSecure bool
-	MasterKey    []byte
+	DatabaseURL      string
+	QdrantURL        string
+	ListenAddr       string
+	CookieSecure     bool
+	MasterKey        []byte
+	FilesPath        string // the files volume: uploaded originals
+	MaxUploadBytes   int64
+	MaxUnzippedBytes int64 // what a zip-based upload (docx) may unpack to during extraction
 }
 
 // rotateConfig is what `rotate-master-key` reads from env.
@@ -97,10 +100,26 @@ func loadConfig() (config, error) {
 		DatabaseURL: e.need("DATABASE_URL"),
 		QdrantURL:   e.need("QDRANT_URL"),
 		ListenAddr:  ":8080",
+		FilesPath:   "data/files",
+
+		MaxUploadBytes:   50 << 20,
+		MaxUnzippedBytes: 256 << 20,
 	}
 	mk := e.need("MASTER_KEY")
 	if v, ok := os.LookupEnv("LISTEN_ADDR"); ok {
 		c.ListenAddr = v
+	}
+	if v, ok := os.LookupEnv("FILES_PATH"); ok {
+		c.FilesPath = v
+	}
+	for k, dst := range map[string]*int64{"MAX_UPLOAD_BYTES": &c.MaxUploadBytes, "MAX_UNZIPPED_BYTES": &c.MaxUnzippedBytes} {
+		if v, ok := os.LookupEnv(k); ok {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n <= 0 {
+				return c, fmt.Errorf("%s must be a positive number of bytes, got %q", k, v)
+			}
+			*dst = n
+		}
 	}
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)
@@ -174,7 +193,7 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	kn, err := knowledge.New(pool, providers, vector.New(cfg.QdrantURL))
+	kn, err := knowledge.New(pool, providers, vector.New(cfg.QdrantURL), cfg.FilesPath, cfg.MaxUnzippedBytes)
 	if err != nil {
 		return err
 	}
@@ -188,6 +207,8 @@ func run(logger *slog.Logger) error {
 		Chat:         chat.New(pool, appSvc, kn, providers),
 		SPA:          spa.FS(),
 		CookieSecure: cfg.CookieSecure,
+
+		MaxUploadBytes: cfg.MaxUploadBytes,
 	})
 	if err != nil {
 		return err

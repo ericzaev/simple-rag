@@ -2,7 +2,7 @@
 // A Document: status, error and its Chunks in text order. Editing and disabling Chunks come later.
 definePageMeta({ layout: 'admin' })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const api = useApi()
 const route = useRoute()
 const id = route.params.id as string
@@ -101,8 +101,14 @@ usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing'
       <div class="mt-2 flex flex-wrap items-center gap-4">
         <h1 class="text-[32px] font-light leading-[1.3] text-highlighted">{{ doc.title }}</h1>
         <DocumentsStatusBadge :status="doc.status" />
+        <!-- A plain link: same origin, so the session cookie goes along, and the server sends it as an attachment. -->
+        <UButton v-if="doc.file_name" :to="`/api/documents/${doc.id}/file`" external download variant="outline" icon="i-lucide-download" class="ms-auto">
+          {{ t('documents.original') }}
+        </UButton>
       </div>
-      <p class="mt-2 text-[13px] text-muted">{{ t('documents.chunkCount', { n: doc.chunk_count }) }}</p>
+      <p class="mt-2 text-[13px] text-muted">
+        {{ t('documents.chunkCount', { n: doc.chunk_count }) }}<template v-if="doc.file_size !== null"> · <span class="tabular-nums">{{ formatSize(doc.file_size, locale) }}</span></template>
+      </p>
 
       <UAlert
         v-if="doc.status === 'failed'"
@@ -153,6 +159,8 @@ usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing'
           <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
             <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">title</dt>
             <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">{{ doc.title }}</dd>
+            <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">filename</dt>
+            <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">{{ doc.file_name ?? '—' }}</dd>
             <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">created_at</dt>
             <dd class="border-t border-default px-3.5 py-2">{{ when(doc.created_at) }}</dd>
             <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">updated_at</dt>

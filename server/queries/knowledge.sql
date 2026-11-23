@@ -29,7 +29,7 @@ WHERE id = $1;
 DELETE FROM knowledge_bases WHERE id = $1;
 
 -- name: ListDocuments :many
-SELECT d.id, d.kb_id, d.title, d.content_hash, d.status, d.error, d.created_at, d.updated_at,
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.kb_id = sqlc.arg(kb_id)
@@ -39,22 +39,30 @@ ORDER BY d.id
 LIMIT sqlc.arg(lim);
 
 -- name: GetDocument :one
-SELECT d.id, d.kb_id, d.title, d.content_hash, d.status, d.error, d.created_at, d.updated_at,
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.id = $1;
 
+-- No row when a Document without External ID, and not failed, has the same content_hash in the Knowledge Base.
 -- name: CreateDocument :one
-INSERT INTO documents (kb_id, title, text, content_hash)
-VALUES ($1, $2, $3, $4)
+INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (kb_id, content_hash) WHERE external_id IS NULL AND status <> 'failed' DO NOTHING
 RETURNING id;
+
+-- name: GetDocumentByContentHash :one
+SELECT id FROM documents WHERE kb_id = $1 AND content_hash = $2 AND external_id IS NULL AND status <> 'failed';
+
+-- name: SetDocumentText :exec
+UPDATE documents SET text = $2, updated_at = now() WHERE id = $1;
 
 -- Everything the index job needs, or no row when the Document is gone.
 -- name: StartIndexing :one
 UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
 FROM knowledge_bases kb
 WHERE d.id = $1 AND kb.id = d.kb_id
-RETURNING d.text, d.kb_id, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator;
+RETURNING d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator;
 
 -- name: FinishIndexing :exec
 UPDATE documents SET status = sqlc.arg(status), error = sqlc.narg(error), updated_at = now()

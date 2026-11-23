@@ -13,24 +13,32 @@ import (
 )
 
 const createDocument = `-- name: CreateDocument :one
-INSERT INTO documents (kb_id, title, text, content_hash)
-VALUES ($1, $2, $3, $4)
+INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (kb_id, content_hash) WHERE external_id IS NULL AND status <> 'failed' DO NOTHING
 RETURNING id
 `
 
 type CreateDocumentParams struct {
+	ID          uuid.UUID
 	KbID        uuid.UUID
 	Title       string
 	Text        string
 	ContentHash []byte
+	FileName    *string
+	FileSize    *int64
 }
 
+// No row when a Document without External ID, and not failed, has the same content_hash in the Knowledge Base.
 func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, createDocument,
+		arg.ID,
 		arg.KbID,
 		arg.Title,
 		arg.Text,
 		arg.ContentHash,
+		arg.FileName,
+		arg.FileSize,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -116,7 +124,7 @@ func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) 
 }
 
 const getDocument = `-- name: GetDocument :one
-SELECT d.id, d.kb_id, d.title, d.content_hash, d.status, d.error, d.created_at, d.updated_at,
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.id = $1
@@ -127,6 +135,8 @@ type GetDocumentRow struct {
 	KbID        uuid.UUID
 	Title       string
 	ContentHash []byte
+	FileName    *string
+	FileSize    *int64
 	Status      string
 	Error       *string
 	CreatedAt   time.Time
@@ -142,6 +152,8 @@ func (q *Queries) GetDocument(ctx context.Context, id uuid.UUID) (GetDocumentRow
 		&i.KbID,
 		&i.Title,
 		&i.ContentHash,
+		&i.FileName,
+		&i.FileSize,
 		&i.Status,
 		&i.Error,
 		&i.CreatedAt,
@@ -149,6 +161,22 @@ func (q *Queries) GetDocument(ctx context.Context, id uuid.UUID) (GetDocumentRow
 		&i.ChunkCount,
 	)
 	return i, err
+}
+
+const getDocumentByContentHash = `-- name: GetDocumentByContentHash :one
+SELECT id FROM documents WHERE kb_id = $1 AND content_hash = $2 AND external_id IS NULL AND status <> 'failed'
+`
+
+type GetDocumentByContentHashParams struct {
+	KbID        uuid.UUID
+	ContentHash []byte
+}
+
+func (q *Queries) GetDocumentByContentHash(ctx context.Context, arg GetDocumentByContentHashParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getDocumentByContentHash, arg.KbID, arg.ContentHash)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getKnowledgeBase = `-- name: GetKnowledgeBase :one
@@ -245,7 +273,7 @@ func (q *Queries) ListChunks(ctx context.Context, arg ListChunksParams) ([]ListC
 }
 
 const listDocuments = `-- name: ListDocuments :many
-SELECT d.id, d.kb_id, d.title, d.content_hash, d.status, d.error, d.created_at, d.updated_at,
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.kb_id = $1
@@ -267,6 +295,8 @@ type ListDocumentsRow struct {
 	KbID        uuid.UUID
 	Title       string
 	ContentHash []byte
+	FileName    *string
+	FileSize    *int64
 	Status      string
 	Error       *string
 	CreatedAt   time.Time
@@ -293,6 +323,8 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 			&i.KbID,
 			&i.Title,
 			&i.ContentHash,
+			&i.FileName,
+			&i.FileSize,
 			&i.Status,
 			&i.Error,
 			&i.CreatedAt,
@@ -430,16 +462,31 @@ func (q *Queries) ListSearchSettings(ctx context.Context, ids []uuid.UUID) ([]Li
 	return items, nil
 }
 
+const setDocumentText = `-- name: SetDocumentText :exec
+UPDATE documents SET text = $2, updated_at = now() WHERE id = $1
+`
+
+type SetDocumentTextParams struct {
+	ID   uuid.UUID
+	Text string
+}
+
+func (q *Queries) SetDocumentText(ctx context.Context, arg SetDocumentTextParams) error {
+	_, err := q.db.Exec(ctx, setDocumentText, arg.ID, arg.Text)
+	return err
+}
+
 const startIndexing = `-- name: StartIndexing :one
 UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
 FROM knowledge_bases kb
 WHERE d.id = $1 AND kb.id = d.kb_id
-RETURNING d.text, d.kb_id, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator
+RETURNING d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator
 `
 
 type StartIndexingRow struct {
 	Text             string
 	KbID             uuid.UUID
+	FileName         *string
 	EmbeddingModelID uuid.UUID
 	ChunkSize        int32
 	ChunkOverlap     int32
@@ -453,6 +500,7 @@ func (q *Queries) StartIndexing(ctx context.Context, id uuid.UUID) (StartIndexin
 	err := row.Scan(
 		&i.Text,
 		&i.KbID,
+		&i.FileName,
 		&i.EmbeddingModelID,
 		&i.ChunkSize,
 		&i.ChunkOverlap,

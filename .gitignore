@@ -1,4 +1,6 @@
 /bin/
+# The files volume of `make dev` (FILES_PATH defaults to data/files under server/).
+/server/data/
 .env
 .DS_Store
 

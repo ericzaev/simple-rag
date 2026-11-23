@@ -33,7 +33,7 @@ func TestJobEnqueuedInTransactionIsWorkedInProcess(t *testing.T) {
 		SELECT 'old'::bytea, id, now() - interval '1 hour' FROM users UNION ALL
 		SELECT 'new'::bytea, id, now() + interval '1 hour' FROM users`)
 
-	kn, err := knowledge.New(pool, nil, nil) // the interrupted-indexing sweep runs on start
+	kn, err := knowledge.New(pool, nil, nil, t.TempDir(), 1<<20) // the interrupted-indexing sweep runs on start
 	if err != nil {
 		t.Fatal(err)
 	}
