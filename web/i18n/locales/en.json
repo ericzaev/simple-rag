@@ -67,7 +67,9 @@
       "topK": "top_k",
       "systemPrompt": "System prompt",
       "knowledgeBases": "Knowledge Bases",
-      "notFoundReply": "Reply when nothing is found"
+      "notFoundReply": "Reply when nothing is found",
+      "voice": "Voice input",
+      "speechModel": "Speech-to-text Model"
     },
     "form": {
       "general": "App",
@@ -85,7 +87,10 @@
       "save": "Save",
       "created": "App “{name}” created",
       "saved": "“{name}” settings saved",
-      "previewAfterCreate": "Preview becomes available once the App is created."
+      "previewAfterCreate": "Preview becomes available once the App is created.",
+      "voiceOn": "On",
+      "voiceHint": "The chat gets a microphone: the question is recorded, transcribed by this Model and asked like a typed one.",
+      "noSpeechModels": "There are no speech-to-text Models. Add one in"
     },
     "preview": {
       "title": "Preview",
@@ -222,6 +227,30 @@
       "label": "Rate the answer",
       "up": "Helpful answer",
       "down": "Unhelpful answer"
+    },
+    "voice": {
+      "button": "Voice input",
+      "stopHint": "Finish recording and send",
+      "recording": "Recording",
+      "recordingStarted": "Recording. Press Voice input again to ask, or Cancel.",
+      "transcribing": "Transcribing…",
+      "errors": {
+        "insecure": "Recording is unavailable: the browser allows the microphone only on a secure page (HTTPS). Type your question instead.",
+        "unsupported": "This browser cannot record audio. Type your question instead.",
+        "denied": "No access to the microphone. Allow it for this site in the browser settings and try again.",
+        "noMic": "No microphone found. Connect one and try again.",
+        "micFailed": "Could not turn on the microphone. Try again.",
+        "voice_input_disabled": "Voice input is off for this App. Type your question instead.",
+        "audio_too_large": "The recording is too long. Ask a shorter question.",
+        "payload_too_large": "The recording is too long. Ask a shorter question.",
+        "not_found": "The App was not found or is no longer published.",
+        "no_speech": "No speech was recognized. Speak closer to the microphone and try again.",
+        "unsupported_file_type": "The browser recorded audio in an unsupported format. Type your question instead.",
+        "required": "The recording is empty. Try again.",
+        "failed": "Could not transcribe the recording: {reason}",
+        "upstream_error": "Could not transcribe the recording, try again.",
+        "question_too_long": "The question came out too long. Record a shorter one."
+      }
     }
   },
   "users": {

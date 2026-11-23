@@ -233,13 +233,17 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	appSvc := apps.New(pool, providers)
+	chatSvc, err := chat.New(pool, appSvc, kn, providers, cfg.FilesPath)
+	if err != nil {
+		return err
+	}
 	handler, err := httpapi.New(httpapi.Deps{
 		Logger:       logger,
 		Auth:         authSvc,
 		Providers:    providers,
 		Knowledge:    kn,
 		Apps:         appSvc,
-		Chat:         chat.New(pool, appSvc, kn, providers),
+		Chat:         chatSvc,
 		SPA:          spa.FS(),
 		CookieSecure: cfg.CookieSecure,
 

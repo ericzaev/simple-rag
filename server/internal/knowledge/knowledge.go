@@ -113,10 +113,14 @@ func (e ErrDuplicate) Error() string {
 	return "the Knowledge Base already has a Document with this content"
 }
 
-// ErrEmbedding means the embedding Model could not be called; Message says why.
-type ErrEmbedding struct{ Message string }
+// ErrEmbedding means the embedding Model could not be called; Message says why, Err is the cause.
+type ErrEmbedding struct {
+	Message string
+	Err     error
+}
 
 func (e ErrEmbedding) Error() string { return e.Message }
+func (e ErrEmbedding) Unwrap() error { return e.Err }
 
 type FieldError struct{ Field, Code, Message string }
 
@@ -224,7 +228,7 @@ func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (K
 	defer cancel()
 	vecs, err := provider.Embed(pctx, target, []string{"dimension probe"})
 	if err != nil {
-		return KnowledgeBase{}, ErrEmbedding{fmt.Sprintf("could not embed a probe text with %s: %s", m.Name, embedReason(err))}
+		return KnowledgeBase{}, ErrEmbedding{fmt.Sprintf("could not embed a probe text with %s: %s", m.Name, embedReason(err)), err}
 	}
 
 	id, err := uuid.NewV7()
@@ -446,7 +450,7 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 			}
 			vecs, err := provider.Embed(ctx, target, []string{query})
 			if err != nil {
-				return nil, ErrEmbedding{fmt.Sprintf("could not embed the question with %s: %s", m.Name, embedReason(err))}
+				return nil, ErrEmbedding{fmt.Sprintf("could not embed the question with %s: %s", m.Name, embedReason(err)), err}
 			}
 			vec, queryVecs[kb.EmbeddingModelID] = vecs[0], vecs[0]
 		}

@@ -40,6 +40,8 @@ type Settings struct {
 	TopK             int // most Chunks in the context
 	NotFoundReply    string
 	KnowledgeBaseIDs []uuid.UUID
+	// SpeechToTextModelID turns recorded questions into text; nil when voice input is off.
+	SpeechToTextModelID *uuid.UUID
 }
 
 var ErrNotFound = errors.New("not found")
@@ -139,7 +141,7 @@ func (s *Service) Create(ctx context.Context, in Settings) (App, error) {
 		id, err = q.CreateApp(ctx, db.CreateAppParams{
 			Name: in.Name, Description: in.Description, SystemPrompt: in.SystemPrompt, ChatModelID: in.ChatModelID,
 			Temperature: in.Temperature, MaxTokens: int32(in.MaxTokens), HistoryWindow: int32(in.HistoryWindow),
-			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply,
+			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply, SpeechToTextModelID: in.SpeechToTextModelID,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return s.nameTaken(ctx, in.Name)
@@ -165,7 +167,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (App, e
 		n, err := q.UpdateApp(ctx, db.UpdateAppParams{
 			ID: id, Name: in.Name, Description: in.Description, SystemPrompt: in.SystemPrompt, ChatModelID: in.ChatModelID,
 			Temperature: in.Temperature, MaxTokens: int32(in.MaxTokens), HistoryWindow: int32(in.HistoryWindow),
-			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply,
+			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply, SpeechToTextModelID: in.SpeechToTextModelID,
 		})
 		if isViolation(err, "23505") {
 			return s.nameTaken(ctx, in.Name)
@@ -208,8 +210,11 @@ func (s *Service) writeError(doing string, err error) error {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23503" {
 		field := "knowledge_base_ids"
-		if strings.Contains(pg.ConstraintName, "chat_model") {
+		switch {
+		case strings.Contains(pg.ConstraintName, "chat_model"):
 			field = "chat_model_id"
+		case strings.Contains(pg.ConstraintName, "speech_to_text_model"):
+			field = "speech_to_text_model_id"
 		}
 		return ValidationError{[]FieldError{{field, "invalid_option", "it was deleted meanwhile"}}}
 	}
@@ -235,6 +240,17 @@ func (s *Service) validate(ctx context.Context, in *Settings) error {
 		return err
 	case m.Type != provider.TypeChat:
 		fields = append(fields, FieldError{"chat_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick a chat Model", m.Name, m.Type)})
+	}
+	if in.SpeechToTextModelID != nil {
+		m, err := s.providers.Model(ctx, *in.SpeechToTextModelID)
+		switch {
+		case errors.Is(err, provider.ErrNotFound):
+			fields = append(fields, FieldError{"speech_to_text_model_id", "invalid_option", "no Model has this id"})
+		case err != nil:
+			return err
+		case m.Type != provider.TypeSpeechToText:
+			fields = append(fields, FieldError{"speech_to_text_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick a speech-to-text Model", m.Name, m.Type)})
+		}
 	}
 	existing, err := s.q.ListExistingKnowledgeBaseIDs(ctx, in.KnowledgeBaseIDs)
 	if err != nil {
@@ -273,7 +289,7 @@ func toApp(r db.App, kbIDs []uuid.UUID) App {
 		Settings: Settings{
 			Name: r.Name, Description: r.Description, SystemPrompt: r.SystemPrompt, ChatModelID: r.ChatModelID,
 			Temperature: r.Temperature, MaxTokens: int(r.MaxTokens), HistoryWindow: int(r.HistoryWindow),
-			TopK: int(r.TopK), NotFoundReply: r.NotFoundReply, KnowledgeBaseIDs: kbIDs,
+			TopK: int(r.TopK), NotFoundReply: r.NotFoundReply, KnowledgeBaseIDs: kbIDs, SpeechToTextModelID: r.SpeechToTextModelID,
 		},
 		Published: r.Published, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}

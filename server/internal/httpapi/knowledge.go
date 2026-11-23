@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"os"
 
@@ -102,21 +103,41 @@ func (s *server) CreateTextDocument(ctx context.Context, req CreateTextDocumentR
 
 // UploadDocument takes the one part named file; see the operation in api/openapi.yaml.
 func (s *server) UploadDocument(ctx context.Context, req UploadDocumentRequestObject) (UploadDocumentResponseObject, error) {
-	p, err := req.Body.NextPart()
-	if errors.Is(err, io.EOF) {
-		return nil, fieldErrors{{Field: "file", Code: "required", Message: "send the file as a multipart part named file"}}
-	}
+	defer drainBody(ctx)
+	name, file, err := s.filePart(req.Body)
 	if err != nil {
-		return nil, requestError(err)
+		return nil, err
 	}
-	if p.FormName() != "file" {
-		return nil, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the only part is file"}}
-	}
-	d, err := s.knowledge.UploadDocument(ctx, req.Id, p.FileName(), http.MaxBytesReader(nil, p, s.maxUpload))
+	d, err := s.knowledge.UploadDocument(ctx, req.Id, name, file)
 	if err != nil {
 		return nil, err
 	}
 	return UploadDocument202JSONResponse(toDocument(d)), nil
+}
+
+// drainBody reads what is left of an upload's body, up to its limit, before the answer is
+// written: a refusal sent while the client is still uploading ends in a reset connection
+// instead of the error. Defer it first thing in an upload handler.
+func drainBody(ctx context.Context) {
+	if r, ok := ctx.Value(requestKey{}).(*http.Request); ok {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}
+}
+
+// filePart reads up to the one multipart part named file, an upload, and returns its
+// filename and its bytes capped at the upload limit.
+func (s *server) filePart(mr *multipart.Reader) (string, io.Reader, error) {
+	p, err := mr.NextPart()
+	if errors.Is(err, io.EOF) {
+		return "", nil, fieldErrors{{Field: "file", Code: "required", Message: "send the file as a multipart part named file"}}
+	}
+	if err != nil {
+		return "", nil, requestError(err)
+	}
+	if p.FormName() != "file" {
+		return "", nil, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the only part is file"}}
+	}
+	return p.FileName(), http.MaxBytesReader(nil, p, s.maxUpload), nil
 }
 
 func (s *server) DownloadDocumentFile(ctx context.Context, req DownloadDocumentFileRequestObject) (DownloadDocumentFileResponseObject, error) {

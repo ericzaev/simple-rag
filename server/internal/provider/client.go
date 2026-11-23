@@ -36,13 +36,18 @@ type TokenUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-// UpstreamError is a non-2xx answer from the provider.
+// UpstreamError is a non-2xx answer from the provider, or, with Status 0, no usable answer at
+// all: it could not be reached (dial, DNS, TLS) or its reply could not be read.
 type UpstreamError struct {
-	Status  int
-	Message string
+	Status     int
+	Message    string // for Admins and logs: with Status 0 it can name the provider's host
+	Unreadable bool   // Status 0: a reply came but could not be read; otherwise none came
 }
 
 func (e *UpstreamError) Error() string {
+	if e.Status == 0 {
+		return "provider failed: " + e.Message
+	}
 	return fmt.Sprintf("provider answered %d: %s", e.Status, e.Message)
 }
 
@@ -50,7 +55,7 @@ func (e *UpstreamError) Error() string {
 // not sent. Audio is never split.
 type FileTooLargeError struct {
 	Model       string
-	Size, Limit int64
+	Size, Limit int64 // Size is 0 when the reader stopped past Limit, so only "over" is known
 }
 
 func (e FileTooLargeError) Error() string {
@@ -65,6 +70,33 @@ var audioTypes = map[string]string{
 
 // IsAudio reports whether a file named like name is audio Transcribe can send.
 func IsAudio(name string) bool { return audioTypes[strings.ToLower(filepath.Ext(name))] != "" }
+
+// audioBrands are the ftyp major brands of MP4 audio, Safari's MediaRecorder output among
+// them (iso5/isom/mp42). Others (heic, avif, mif1, qt) are images or QuickTime, so refused.
+var audioBrands = map[string]bool{
+	"M4A ": true, "M4B ": true, "mp41": true, "mp42": true, "isom": true, "iso2": true, "iso5": true, "iso6": true, "dash": true,
+}
+
+// AudioName is the name to give Transcribe for audio starting with head, judged from its
+// container rather than a claimed type: a browser's recording arrives as a Blob with no
+// reliable name. "" means none of the audioTypes.
+func AudioName(head []byte) string {
+	h := string(head)
+	switch {
+	case strings.HasPrefix(h, "\x1a\x45\xdf\xa3"): // EBML: WebM from Chrome and Firefox MediaRecorder
+		return "audio.webm"
+	case len(h) >= 12 && h[4:8] == "ftyp" && audioBrands[h[8:12]]: // ISO BMFF: MP4 from Safari MediaRecorder, .m4a
+		return "audio.m4a"
+	case strings.HasPrefix(h, "OggS"):
+		return "audio.ogg"
+	case len(h) >= 12 && h[:4] == "RIFF" && h[8:12] == "WAVE":
+		return "audio.wav"
+	// MP3 with a tag, or a bare frame; layer bits 00 are ADTS AAC (0xFFF1, 0xFFF9), not MP3.
+	case strings.HasPrefix(h, "ID3"), len(h) >= 2 && h[0] == 0xff && h[1]&0xe0 == 0xe0 && h[1]&0x06 != 0:
+		return "audio.mp3"
+	}
+	return ""
+}
 
 // ErrNotJSON means ChatJSON got a reply that does not parse as JSON.
 var ErrNotJSON = errors.New("the model's reply is not valid JSON")
@@ -250,7 +282,7 @@ func Transcribe(ctx context.Context, t Target, filename string, audio io.Reader,
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("decoding the transcript: %w", err)
+		return "", &UpstreamError{Message: "the transcription reply is not the expected JSON: " + err.Error(), Unreadable: true}
 	}
 	return out.Text, nil
 }
@@ -317,7 +349,7 @@ func send(ctx context.Context, t Target, method, path, contentType string, body 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, err
+		return nil, &UpstreamError{Message: redact(t, "could not reach it: "+err.Error())}
 	}
 	if res.StatusCode/100 == 2 {
 		return res, nil

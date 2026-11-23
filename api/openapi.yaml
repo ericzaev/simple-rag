@@ -912,8 +912,9 @@ paths:
       description: |
         `chat_model_id` must name a chat Model (422 `invalid_option` for an unknown id,
         `not_applicable` for another type). Every id in `knowledge_base_ids` must name a
-        Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`). 409 `name_taken`
-        with `existing_id`.
+        Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`).
+        `speech_to_text_model_id`, when set, must name a speech-to-text Model (same codes).
+        409 `name_taken` with `existing_id`.
       requestBody:
         required: true
         content:
@@ -954,7 +955,9 @@ paths:
     put:
       operationId: updateApp
       summary: Replace an App's settings, including its attached Knowledge Bases
-      description: Same rules and errors as `createApp`.
+      description: |
+        Same rules and errors as `createApp`. The whole App is replaced: omitting
+        `speech_to_text_model_id` turns voice input off.
       parameters:
         - $ref: '#/components/parameters/Id'
       requestBody:
@@ -1099,6 +1102,67 @@ paths:
               schema:
                 type: string
         '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '502':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/apps/{id}/transcripts:
+    post:
+      operationId: transcribeQuestion
+      summary: Turn a recorded question into text with the App's speech-to-text Model
+      description: |
+        Voice input: send the recording, get its text back, then ask it as an ordinary question
+        with `sendMessage` (or `previewApp`), so a spoken question goes through the same pipeline
+        as a typed one. Nothing is stored and no Conversation changes, whatever the outcome.
+
+        One recording per request, in a multipart part named `file`; its filename and content
+        type are ignored. The format is read from the bytes: WebM (Chrome, Firefox
+        MediaRecorder, `audio/webm;codecs=opus`), MP4/M4A (Safari MediaRecorder, `audio/mp4`),
+        Ogg, WAV and MP3 are accepted; anything else is 422 `file` `unsupported_file_type`.
+        A missing or empty `file` is 422 `file` `required`; any other part is 422 `unknown_field`.
+
+        - 404 for an unknown App, or an unpublished one when the caller is a Member.
+        - 409 `voice_input_disabled` when the App has no `speech_to_text_model_id`.
+        - 413 `audio_too_large` when the recording is over the speech-to-text Model's
+          `max_file_size_bytes` (25 MiB by default), whatever it holds; audio is never split.
+        - 422 `file` `no_speech` when the Model recognized no speech.
+        - 422 `file` `question_too_long` when the recognized text is over the 4000 characters a
+          question may have.
+        - 502 `upstream_error` when the Model refuses the audio, fails, or does not answer within 2 minutes.
+      x-access: any-session
+      # The body limit is the configured upload limit; the recording is spooled to disk and
+      # checked against the Model's own limit instead of being validated in memory.
+      x-upload-body: true
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: The recognized text, to be asked as the question
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transcript'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
           $ref: '#/components/responses/Error'
         '422':
           $ref: '#/components/responses/ValidationFailed'
@@ -1960,10 +2024,15 @@ components:
             type: string
             format: uuid
           description: The attached Knowledge Bases. PUT replaces the whole set.
+        speech_to_text_model_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Voice input is on when set; this speech-to-text Model turns recorded questions into text. Null or absent turns it off.
 
     App:
       type: object
-      required: [id, name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, knowledge_base_ids, published, created_at, updated_at]
+      required: [id, name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, knowledge_base_ids, speech_to_text_model_id, published, created_at, updated_at]
       properties:
         id:
           type: string
@@ -1997,6 +2066,11 @@ components:
             type: string
             format: uuid
           description: Oldest Knowledge Base first.
+        speech_to_text_model_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The speech-to-text Model of voice input; null when voice input is off.
         created_at:
           type: string
           format: date-time
@@ -2234,7 +2308,7 @@ components:
 
     ChatApp:
       type: object
-      required: [id, name, description, published]
+      required: [id, name, description, published, voice_input]
       description: What a chat screen needs of an App.
       properties:
         id:
@@ -2247,6 +2321,17 @@ components:
         published:
           type: boolean
           description: Always true for Members.
+        voice_input:
+          type: boolean
+          description: The App takes recorded questions (`transcribeQuestion`); show the microphone only when true.
+
+    Transcript:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: The recognized question, trimmed, never empty; at most 4000 characters.
 
     ChatAppList:
       type: object

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,6 +197,25 @@ func TestClient_ReportsUpstreamErrorsWithStatusAndMessage(t *testing.T) {
 	}
 }
 
+func TestTranscribe_AnUnreachableProviderOrAnUnreadableReplyIsAnUpstreamError(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := "http://" + ln.Addr().String() + "/v1"
+	ln.Close()
+	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("<html>gateway</html>")) }))
+	t.Cleanup(html.Close)
+	for name, baseURL := range map[string]string{"closed port": closed, "200 with HTML": html.URL} {
+		_, err := provider.Transcribe(context.Background(), provider.Target{BaseURL: baseURL, Model: "m"}, "q.webm", strings.NewReader("audio"), 5)
+		var up *provider.UpstreamError
+		if !errors.As(err, &up) || up.Status != 0 || up.Message == "" {
+			t.Errorf("%s: want an UpstreamError without a status, got %v", name, err)
+		}
+	}
+}
+
 func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
 	t.Parallel()
 	for name, call := range map[string]func(context.Context, provider.Target, context.CancelFunc) error{
@@ -241,5 +261,36 @@ func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
 				t.Error("the upstream request was not cancelled")
 			}
 		})
+	}
+}
+
+func TestAudioName_TellsRecordingsFromLookalikesByTheirFirstBytes(t *testing.T) {
+	ftyp := func(brand string) []byte { return []byte("\x00\x00\x00\x1cftyp" + brand + "\x00\x00\x02\x00") }
+	for _, c := range []struct {
+		what string
+		head []byte
+		want string
+	}{
+		{"Chrome WebM", []byte("\x1a\x45\xdf\xa3\x9f\x42\x86\x81"), "audio.webm"},
+		{"Safari MP4 (iso5)", ftyp("iso5"), "audio.m4a"},
+		{"MP4 isom", ftyp("isom"), "audio.m4a"},
+		{"MP4 mp42", ftyp("mp42"), "audio.m4a"},
+		{"M4A", ftyp("M4A "), "audio.m4a"},
+		{"HEIC image", ftyp("heic"), ""},
+		{"AVIF image", ftyp("avif"), ""},
+		{"HEIF image", ftyp("mif1"), ""},
+		{"QuickTime", ftyp("qt  "), ""},
+		{"Ogg", []byte("OggS\x00\x02"), "audio.ogg"},
+		{"WAV", []byte("RIFF\x24\x00\x00\x00WAVEfmt "), "audio.wav"},
+		{"MP3 with ID3", []byte("ID3\x04\x00"), "audio.mp3"},
+		{"bare MP3 frame", []byte{0xff, 0xfb, 0x90, 0x64}, "audio.mp3"},
+		{"ADTS AAC (MPEG-4)", []byte{0xff, 0xf1, 0x50, 0x80}, ""},
+		{"ADTS AAC (MPEG-2)", []byte{0xff, 0xf9, 0x50, 0x80}, ""},
+		{"text", []byte("just some text"), ""},
+		{"too short", []byte{0xff}, ""},
+	} {
+		if got := provider.AudioName(c.head); got != c.want {
+			t.Errorf("%s: want %q, got %q", c.what, c.want, got)
+		}
 	}
 }

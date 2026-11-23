@@ -81,9 +81,6 @@ watch(streaming, (on) => {
   if (!on) loadConversations()
 })
 const question = ref('')
-function send(q: string) {
-  if (ask(q)) question.value = ''
-}
 
 async function openConversation(id: string) {
   try {
@@ -253,7 +250,7 @@ const navLink = 'flex items-center gap-2.5 px-5 py-2 text-default hover:bg-nav-a
               <ChatFeedback v-if="turn.messageId && turn.state !== 'streaming'" :turn="turn" />
             </ChatAnswer>
           </div>
-          <ChatComposer v-model="question" :streaming="streaming" class="sticky bottom-0" @send="send" @stop="stop" />
+          <ChatComposer v-model="question" :streaming="streaming" :ask="ask" :voice-app="app.voice_input ? app.id : undefined" class="sticky bottom-0" @stop="stop" />
         </template>
       </template>
     </div>

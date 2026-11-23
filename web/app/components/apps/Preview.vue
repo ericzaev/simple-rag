@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The Preview (Main mockup): asks the saved App a question and streams the answer, with its trace.
-const props = defineProps<{ appId: string }>()
+// `voice`: the saved App has a speech-to-text Model, so the composer offers the microphone.
+const props = defineProps<{ appId: string, voice: boolean }>()
 
 const { t } = useI18n()
 const api = useApi()
@@ -12,9 +13,6 @@ const { turns, streaming, ask, stop } = useChat((question, signal) => api.POST('
   signal,
 }))
 const question = ref('')
-function send(q: string) {
-  if (ask(q)) question.value = ''
-}
 function clear() {
   stop()
   turns.value = []
@@ -38,6 +36,6 @@ function clear() {
       </template>
     </div>
 
-    <ChatComposer v-model="question" :streaming="streaming" class="mt-auto rounded-b-md" @send="send" @stop="stop" />
+    <ChatComposer v-model="question" :streaming="streaming" :ask="ask" :voice-app="voice ? appId : undefined" class="mt-auto rounded-b-md" @stop="stop" />
   </section>
 </template>

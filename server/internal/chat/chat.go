@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -114,10 +115,17 @@ type Service struct {
 	apps      *apps.Service
 	knowledge *knowledge.Service
 	providers *provider.Service
+	spoolDir  string // recorded questions wait here while they are transcribed
 }
 
-func New(pool *pgxpool.Pool, a *apps.Service, kn *knowledge.Service, providers *provider.Service) *Service {
-	return &Service{pool: pool, q: db.New(pool), apps: a, knowledge: kn, providers: providers}
+// New takes the root of the files volume, where recorded questions are spooled, and clears
+// out recordings a crash left there.
+func New(pool *pgxpool.Pool, a *apps.Service, kn *knowledge.Service, providers *provider.Service, files string) (*Service, error) {
+	s := &Service{pool: pool, q: db.New(pool), apps: a, knowledge: kn, providers: providers, spoolDir: filepath.Join(files, "tmp")}
+	if err := removeSpooled(s.spoolDir); err != nil {
+		return nil, fmt.Errorf("removing leftover recordings: %w", err)
+	}
+	return s, nil
 }
 
 // StartPreview retrieves the context for an Admin's Preview question and stores the

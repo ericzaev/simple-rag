@@ -549,8 +549,9 @@ export interface paths {
          * Create an App
          * @description `chat_model_id` must name a chat Model (422 `invalid_option` for an unknown id,
          *     `not_applicable` for another type). Every id in `knowledge_base_ids` must name a
-         *     Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`). 409 `name_taken`
-         *     with `existing_id`.
+         *     Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`).
+         *     `speech_to_text_model_id`, when set, must name a speech-to-text Model (same codes).
+         *     409 `name_taken` with `existing_id`.
          */
         post: operations["createApp"];
         delete?: never;
@@ -570,7 +571,8 @@ export interface paths {
         get: operations["getApp"];
         /**
          * Replace an App's settings, including its attached Knowledge Bases
-         * @description Same rules and errors as `createApp`.
+         * @description Same rules and errors as `createApp`. The whole App is replaced: omitting
+         *     `speech_to_text_model_id` turns voice input off.
          */
         put: operations["updateApp"];
         post?: never;
@@ -678,6 +680,43 @@ export interface paths {
          *     `conversation_id` that is not one of the caller's own Conversations of this App.
          */
         post: operations["sendMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{id}/transcripts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a recorded question into text with the App's speech-to-text Model
+         * @description Voice input: send the recording, get its text back, then ask it as an ordinary question
+         *     with `sendMessage` (or `previewApp`), so a spoken question goes through the same pipeline
+         *     as a typed one. Nothing is stored and no Conversation changes, whatever the outcome.
+         *
+         *     One recording per request, in a multipart part named `file`; its filename and content
+         *     type are ignored. The format is read from the bytes: WebM (Chrome, Firefox
+         *     MediaRecorder, `audio/webm;codecs=opus`), MP4/M4A (Safari MediaRecorder, `audio/mp4`),
+         *     Ogg, WAV and MP3 are accepted; anything else is 422 `file` `unsupported_file_type`.
+         *     A missing or empty `file` is 422 `file` `required`; any other part is 422 `unknown_field`.
+         *
+         *     - 404 for an unknown App, or an unpublished one when the caller is a Member.
+         *     - 409 `voice_input_disabled` when the App has no `speech_to_text_model_id`.
+         *     - 413 `audio_too_large` when the recording is over the speech-to-text Model's
+         *       `max_file_size_bytes` (25 MiB by default), whatever it holds; audio is never split.
+         *     - 422 `file` `no_speech` when the Model recognized no speech.
+         *     - 422 `file` `question_too_long` when the recognized text is over the 4000 characters a
+         *       question may have.
+         *     - 502 `upstream_error` when the Model refuses the audio, fails, or does not answer within 2 minutes.
+         */
+        post: operations["transcribeQuestion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1157,6 +1196,11 @@ export interface components {
             not_found_reply: string;
             /** @description The attached Knowledge Bases. PUT replaces the whole set. */
             knowledge_base_ids: string[];
+            /**
+             * Format: uuid
+             * @description Voice input is on when set; this speech-to-text Model turns recorded questions into text. Null or absent turns it off.
+             */
+            speech_to_text_model_id?: string | null;
         };
         App: {
             /** Format: uuid */
@@ -1176,6 +1220,11 @@ export interface components {
             not_found_reply: string;
             /** @description Oldest Knowledge Base first. */
             knowledge_base_ids: string[];
+            /**
+             * Format: uuid
+             * @description The speech-to-text Model of voice input; null when voice input is off.
+             */
+            speech_to_text_model_id: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1324,6 +1373,12 @@ export interface components {
             description: string;
             /** @description Always true for Members. */
             published: boolean;
+            /** @description The App takes recorded questions (`transcribeQuestion`); show the microphone only when true. */
+            voice_input: boolean;
+        };
+        Transcript: {
+            /** @description The recognized question, trimmed, never empty; at most 4000 characters. */
+            text: string;
         };
         ChatAppList: {
             items: components["schemas"]["ChatApp"][];
@@ -2523,6 +2578,41 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    transcribeQuestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The recognized text, to be asked as the question */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transcript"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
             502: components["responses"]["Error"];
             default: components["responses"]["Error"];

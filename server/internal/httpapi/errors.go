@@ -146,6 +146,7 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		appTaken   apps.ErrNameTaken
 		dup        knowledge.ErrDuplicate
 		bigAudio   provider.FileTooLargeError
+		badAudio   chat.AudioError
 		tooLarge   *http.MaxBytesError
 	)
 	switch {
@@ -169,6 +170,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
 		}
 		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
+	case errors.As(err, &badAudio):
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: fieldErrors{{Field: "file", Code: badAudio.Code, Message: badAudio.Message}}}
 	case errors.Is(err, chat.ErrBadCursor):
 		return http.StatusUnprocessableEntity, ValidationErrors{Errors: fieldErrors{{Field: "cursor", Code: "invalid_format", Message: err.Error()}}}
 	case errors.As(err, &he):
@@ -215,6 +218,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		}
 	case errors.As(err, &bigAudio):
 		he = &httpError{http.StatusRequestEntityTooLarge, "audio_too_large", err.Error()}
+	case errors.Is(err, chat.ErrVoiceDisabled):
+		he = &httpError{http.StatusConflict, "voice_input_disabled", err.Error()}
 	case errors.Is(err, apps.ErrNotFound), errors.Is(err, chat.ErrNotFound):
 		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
 	case errors.As(err, &appTaken):
@@ -222,7 +227,16 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		if appTaken.ExistingID != uuid.Nil {
 			existingID = &appTaken.ExistingID
 		}
-	case errors.As(err, &upstream), errors.Is(err, provider.ErrStreamCut):
+	case errors.As(err, &upstream) && upstream.Status == 0:
+		// No answer, or an unreadable one: the details can name the provider's internal host,
+		// so they go to the log only (Admins see them in Test connection and Document reasons).
+		logger(ctx).Warn("the model provider failed", "err", err)
+		msg := "the Model provider could not be reached"
+		if upstream.Unreadable {
+			msg = "the Model provider sent an unreadable reply"
+		}
+		he = &httpError{http.StatusBadGateway, "upstream_error", msg}
+	case errors.As(err, &upstream), errors.Is(err, provider.ErrStreamCut), errors.Is(err, chat.ErrTranscribeTimeout):
 		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
 	case errors.Is(err, knowledge.ErrUploadInterrupted):
 		// The client left mid-upload or cut its body short; nobody reads this either.

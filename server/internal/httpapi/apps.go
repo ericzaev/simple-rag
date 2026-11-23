@@ -64,7 +64,7 @@ func (s *server) ListChatApps(ctx context.Context, _ ListChatAppsRequestObject) 
 	}
 	out := ChatAppList{Items: make([]ChatApp, len(as))}
 	for i, a := range as {
-		out.Items[i] = ChatApp{Id: a.ID, Name: a.Name, Description: a.Description, Published: a.Published}
+		out.Items[i] = ChatApp{Id: a.ID, Name: a.Name, Description: a.Description, Published: a.Published, VoiceInput: a.SpeechToTextModelID != nil}
 	}
 	return ListChatApps200JSONResponse(out), nil
 }
@@ -83,6 +83,20 @@ func (s *server) SendMessage(ctx context.Context, req SendMessageRequestObject) 
 		return nil, err
 	}
 	return answerStream{ctx, turn, false}, nil
+}
+
+// TranscribeQuestion takes the one part named file; see the operation in api/openapi.yaml.
+func (s *server) TranscribeQuestion(ctx context.Context, req TranscribeQuestionRequestObject) (TranscribeQuestionResponseObject, error) {
+	defer drainBody(ctx)
+	_, file, err := s.filePart(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	text, err := s.chat.Transcribe(ctx, currentUser(ctx), req.Id, file)
+	if err != nil {
+		return nil, err
+	}
+	return TranscribeQuestion200JSONResponse(Transcript{Text: text}), nil
 }
 
 func (s *server) ListConversations(ctx context.Context, req ListConversationsRequestObject) (ListConversationsResponseObject, error) {
@@ -266,7 +280,7 @@ func appSettings(b *AppInput) apps.Settings {
 	return apps.Settings{
 		Name: b.Name, Description: deref(b.Description), SystemPrompt: deref(b.SystemPrompt), ChatModelID: b.ChatModelId,
 		Temperature: b.Temperature, MaxTokens: b.MaxTokens, HistoryWindow: b.HistoryWindow, TopK: b.TopK,
-		NotFoundReply: b.NotFoundReply, KnowledgeBaseIDs: b.KnowledgeBaseIds,
+		NotFoundReply: b.NotFoundReply, KnowledgeBaseIDs: b.KnowledgeBaseIds, SpeechToTextModelID: b.SpeechToTextModelId,
 	}
 }
 
@@ -274,6 +288,6 @@ func toApp(a apps.App) App {
 	return App{
 		Id: a.ID, Name: a.Name, Description: a.Description, SystemPrompt: a.SystemPrompt, ChatModelId: a.ChatModelID,
 		Temperature: a.Temperature, MaxTokens: a.MaxTokens, HistoryWindow: a.HistoryWindow, TopK: a.TopK,
-		NotFoundReply: a.NotFoundReply, KnowledgeBaseIds: a.KnowledgeBaseIDs, Published: a.Published, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+		NotFoundReply: a.NotFoundReply, KnowledgeBaseIds: a.KnowledgeBaseIDs, SpeechToTextModelId: a.SpeechToTextModelID, Published: a.Published, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}
 }

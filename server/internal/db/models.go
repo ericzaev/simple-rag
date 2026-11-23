@@ -11,19 +11,20 @@ import (
 )
 
 type App struct {
-	ID            uuid.UUID
-	Name          string
-	Description   string
-	SystemPrompt  string
-	ChatModelID   uuid.UUID
-	Temperature   float32
-	MaxTokens     int32
-	HistoryWindow int32
-	TopK          int32
-	NotFoundReply string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	Published     bool
+	ID                  uuid.UUID
+	Name                string
+	Description         string
+	SystemPrompt        string
+	ChatModelID         uuid.UUID
+	Temperature         float32
+	MaxTokens           int32
+	HistoryWindow       int32
+	TopK                int32
+	NotFoundReply       string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Published           bool
+	SpeechToTextModelID *uuid.UUID
 }
 
 type AppKnowledgeBasis struct {

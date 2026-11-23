@@ -13,9 +13,11 @@ const toast = useToast()
 const showError = useApiErrors()
 
 const chat = useModels('chat')
+const speech = useModels('speech-to-text')
 const kbs = ref<KnowledgeBase[]>([])
 await Promise.all([
   chat.load(),
+  speech.load(),
   api.GET('/api/knowledge-bases').then(r => (kbs.value = r.data?.items ?? [])).catch(() => {}), // network failure: onError toasted
 ])
 
@@ -30,10 +32,22 @@ const state = reactive({
   ...appDefaults,
   not_found_reply: t('apps.form.notFoundDefault'),
   knowledge_base_ids: [] as string[],
+  // Always present (null when off) and kept by the schema, so every save sends it: PUT replaces the
+  // whole App, and leaving it out would turn voice input off.
+  speech_to_text_model_id: null as string | null,
   ...props.app,
 })
 const modelItems = computed(() => chat.models.value.map(m => ({ value: m.id, label: chat.label(m) })))
 const kbItems = computed(() => kbs.value.map(k => ({ value: k.id, label: k.name })))
+const speechItems = computed(() => speech.models.value.map(m => ({ value: m.id, label: speech.label(m) })))
+// Main mockup: a "Включён" checkbox and the Model; the App carries only the Model, set or null.
+// Turning voice back on restores the last Model chosen.
+let lastSpeechModel = state.speech_to_text_model_id
+watch(() => state.speech_to_text_model_id, id => id && (lastSpeechModel = id))
+const voice = computed({
+  get: () => !!state.speech_to_text_model_id,
+  set: on => (state.speech_to_text_model_id = on ? (lastSpeechModel ?? speech.models.value[0]?.id ?? null) : null),
+})
 const kbName = (id: string) => kbs.value.find(k => k.id === id)?.name ?? '—'
 
 // Mockup: label column 180px on the left, stacked on a phone.
@@ -143,6 +157,30 @@ async function save(e: FormSubmitEvent<State>) {
         <UFormField :label="t('apps.fields.notFoundReply')" name="not_found_reply" :help="t('apps.form.notFoundHint')" orientation="horizontal" :ui="row">
           <UInput v-model="state.not_found_reply" autocomplete="off" class="w-full" />
         </UFormField>
+
+        <fieldset class="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-5">
+          <legend class="float-left text-xs font-semibold text-toned sm:w-[180px] sm:shrink-0 sm:pt-1.5">{{ t('apps.fields.voice') }}</legend>
+          <div class="flex w-full min-w-0 max-w-[480px] flex-col gap-1">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <UCheckbox v-model="voice" :label="t('apps.form.voiceOn')" :disabled="!voice && !speech.models.value.length" />
+              <UFormField :label="t('apps.fields.speechModel')" name="speech_to_text_model_id" :ui="{ root: 'min-w-0 flex-1', label: 'sr-only' }">
+                <USelectMenu
+                  v-model.nullable="state.speech_to_text_model_id"
+                  :items="speechItems"
+                  value-key="value"
+                  :search-input="false"
+                  :placeholder="t('apps.fields.speechModel')"
+                  :disabled="!voice"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
+            <p class="text-xs text-muted">
+              {{ t(speech.models.value.length ? 'apps.form.voiceHint' : 'apps.form.noSpeechModels') }}
+              <ULink v-if="!speech.models.value.length" to="/providers" raw class="link">{{ t('nav.providers') }}</ULink>
+            </p>
+          </div>
+        </fieldset>
       </div>
     </UCard>
   </UForm>

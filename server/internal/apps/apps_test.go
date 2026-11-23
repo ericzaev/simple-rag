@@ -193,3 +193,65 @@ func TestDeletingAChatModelUsedByAnApp_IsRefusedWithIt(t *testing.T) {
 	a.must(http.StatusOK, "PUT", "/api/apps/"+app.Id.String(), appBody("Юрбот", f.chat2))
 	a.must(http.StatusNoContent, "DELETE", "/api/models/"+f.chat.String(), nil)
 }
+
+func TestVoiceInput_AdminTurnsItOnWithASpeechToTextModelAndOff(t *testing.T) {
+	t.Parallel()
+	a := newAdmin(t)
+	f := a.setup()
+	stt := testkit.Decode[httpapi.Model](t, a.must(http.StatusCreated, "POST", "/api/providers/"+f.providerID.String()+"/models",
+		map[string]any{"name": "fake-whisper", "type": "speech-to-text"})).Id
+	app := testkit.Decode[httpapi.App](t, a.must(http.StatusCreated, "POST", "/api/apps", appBody("Юрбот", f.chat)))
+	path := "/api/apps/" + app.Id.String()
+	voiceInput := func() bool {
+		t.Helper()
+		list := testkit.Decode[httpapi.ChatAppList](t, a.must(http.StatusOK, "GET", "/api/chat/apps", nil)).Items
+		if len(list) != 1 {
+			t.Fatalf("want one chat App, got %+v", list)
+		}
+		return list[0].VoiceInput
+	}
+	if app.SpeechToTextModelId != nil || voiceInput() {
+		t.Errorf("a new App takes typed questions only: %+v", app)
+	}
+
+	on := appBody("Юрбот", f.chat)
+	on["speech_to_text_model_id"] = stt
+	updated := testkit.Decode[httpapi.App](t, a.must(http.StatusOK, "PUT", path, on))
+	got := testkit.Decode[httpapi.App](t, a.must(http.StatusOK, "GET", path, nil))
+	for _, x := range []httpapi.App{updated, got} {
+		if x.SpeechToTextModelId == nil || *x.SpeechToTextModelId != stt {
+			t.Errorf("the App carries its speech-to-text Model: %+v", x)
+		}
+	}
+	if !voiceInput() {
+		t.Error("the chat App list says voice input is on")
+	}
+
+	for _, c := range []struct {
+		id   uuid.UUID
+		code string
+	}{{f.chat, "not_applicable"}, {uuid.New(), "invalid_option"}} {
+		body := appBody("Юрбот", f.chat)
+		body["speech_to_text_model_id"] = c.id
+		status, b := a.call("PUT", path, body)
+		if e := testkit.Decode[httpapi.ValidationErrors](t, b).Errors; status != http.StatusUnprocessableEntity || len(e) != 1 ||
+			e[0].Field != "speech_to_text_model_id" || e[0].Code != c.code {
+			t.Errorf("speech_to_text_model_id %v: want 422 %s, got %d %s", c.id, c.code, status, b)
+		}
+	}
+
+	status, b := a.call("DELETE", "/api/models/"+stt.String(), nil)
+	if e := testkit.Decode[httpapi.Error](t, b); status != http.StatusConflict || e.Error.Code != "in_use" || e.Error.UsedBy == nil ||
+		!slices.Equal(*e.Error.UsedBy, []httpapi.ModelUsage{{Kind: "app", Id: app.Id, Name: "Юрбот"}}) {
+		t.Errorf("deleting the speech-to-text Model of an App: want 409 in_use used_by the App, got %d %s", status, b)
+	}
+
+	// PUT replaces the whole App: without the field, voice input is off and the Model is free.
+	if off := testkit.Decode[httpapi.App](t, a.must(http.StatusOK, "PUT", path, appBody("Юрбот", f.chat))); off.SpeechToTextModelId != nil {
+		t.Errorf("voice input is off: %+v", off)
+	}
+	if voiceInput() {
+		t.Error("the chat App list says voice input is off")
+	}
+	a.must(http.StatusNoContent, "DELETE", "/api/models/"+stt.String(), nil)
+}
