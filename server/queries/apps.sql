@@ -2,6 +2,7 @@
 SELECT sqlc.embed(a),
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids
 FROM apps a
+WHERE NOT sqlc.arg(published_only)::boolean OR a.published
 ORDER BY a.id;
 
 -- name: GetApp :one
@@ -36,3 +37,6 @@ WITH gone AS (
 INSERT INTO app_knowledge_bases (app_id, kb_id)
 SELECT sqlc.arg(app_id), unnest(sqlc.arg(ids)::uuid[])
 ON CONFLICT DO NOTHING;
+
+-- name: SetAppPublished :execrows
+UPDATE apps SET published = $2, updated_at = now() WHERE id = $1;

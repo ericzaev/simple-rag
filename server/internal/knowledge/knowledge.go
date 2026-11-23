@@ -77,14 +77,15 @@ type Chunk struct {
 	TextHash   string // hex
 }
 
-// Hit is a Chunk retrieval found, with its similarity to the query.
+// Hit is a Chunk retrieval found, with its similarity to the query. The json names are
+// how chat stores it in the logs, so keep them.
 type Hit struct {
-	ChunkID         uuid.UUID
-	DocumentID      uuid.UUID
-	KnowledgeBaseID uuid.UUID
-	DocumentTitle   string
-	Text            string
-	Score           float32
+	ChunkID         uuid.UUID `json:"chunk_id"`
+	DocumentID      uuid.UUID `json:"document_id"`
+	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
+	DocumentTitle   string    `json:"document_title"`
+	Text            string    `json:"text"`
+	Score           float32   `json:"score"`
 }
 
 var ErrNotFound = errors.New("not found")

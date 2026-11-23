@@ -23,6 +23,7 @@ type App struct {
 	NotFoundReply string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	Published     bool
 }
 
 type AppKnowledgeBasis struct {
@@ -78,13 +79,21 @@ type KnowledgeBase struct {
 }
 
 type Message struct {
-	ID             uuid.UUID
-	ConversationID uuid.UUID
-	Role           string
-	Content        string
-	Interrupted    bool
-	NoContext      bool
-	CreatedAt      time.Time
+	ID               uuid.UUID
+	ConversationID   uuid.UUID
+	Role             string
+	Content          string
+	Interrupted      bool
+	NoContext        bool
+	CreatedAt        time.Time
+	Chunks           []byte
+	PromptTokens     *int32
+	CompletionTokens *int32
+	TotalTokens      *int32
+	RetrievalMs      *int32
+	GenerationMs     *int32
+	Feedback         *string
+	UpdatedAt        time.Time
 }
 
 type Model struct {

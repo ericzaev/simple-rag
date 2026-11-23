@@ -30,17 +30,26 @@ func (q *Queries) CreateConversation(ctx context.Context, arg CreateConversation
 }
 
 const createMessage = `-- name: CreateMessage :exec
-INSERT INTO messages (id, conversation_id, role, content, interrupted, no_context)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO messages (id, conversation_id, role, content, interrupted, no_context,
+                      chunks, prompt_tokens, completion_tokens, total_tokens, retrieval_ms, generation_ms)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10,
+        $11, $12)
 `
 
 type CreateMessageParams struct {
-	ID             uuid.UUID
-	ConversationID uuid.UUID
-	Role           string
-	Content        string
-	Interrupted    bool
-	NoContext      bool
+	ID               uuid.UUID
+	ConversationID   uuid.UUID
+	Role             string
+	Content          string
+	Interrupted      bool
+	NoContext        bool
+	Chunks           []byte
+	PromptTokens     *int32
+	CompletionTokens *int32
+	TotalTokens      *int32
+	RetrievalMs      *int32
+	GenerationMs     *int32
 }
 
 func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) error {
@@ -51,6 +60,12 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) er
 		arg.Content,
 		arg.Interrupted,
 		arg.NoContext,
+		arg.Chunks,
+		arg.PromptTokens,
+		arg.CompletionTokens,
+		arg.TotalTokens,
+		arg.RetrievalMs,
+		arg.GenerationMs,
 	)
 	return err
 }
@@ -83,21 +98,165 @@ func (q *Queries) GetConversation(ctx context.Context, arg GetConversationParams
 	return i, err
 }
 
+const getLogConversation = `-- name: GetLogConversation :one
+SELECT c.id, c.app_id, c.user_id, u.email AS user_email, c.created_at
+FROM conversations c
+JOIN users u ON u.id = c.user_id
+WHERE c.id = $1 AND NOT c.preview
+`
+
+type GetLogConversationRow struct {
+	ID        uuid.UUID
+	AppID     uuid.UUID
+	UserID    uuid.UUID
+	UserEmail string
+	CreatedAt time.Time
+}
+
+func (q *Queries) GetLogConversation(ctx context.Context, id uuid.UUID) (GetLogConversationRow, error) {
+	row := q.db.QueryRow(ctx, getLogConversation, id)
+	var i GetLogConversationRow
+	err := row.Scan(
+		&i.ID,
+		&i.AppID,
+		&i.UserID,
+		&i.UserEmail,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getRateableAnswerApp = `-- name: GetRateableAnswerApp :one
+SELECT c.app_id FROM messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.id = $1 AND m.role = 'answer' AND c.user_id = $2 AND NOT c.preview
+`
+
+type GetRateableAnswerAppParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+// The App of an answer Message in one of the User's own non-Preview Conversations.
+func (q *Queries) GetRateableAnswerApp(ctx context.Context, arg GetRateableAnswerAppParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getRateableAnswerApp, arg.ID, arg.UserID)
+	var app_id uuid.UUID
+	err := row.Scan(&app_id)
+	return app_id, err
+}
+
+const listAppLogs = `-- name: ListAppLogs :many
+SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
+       coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
+                 ORDER BY m.id LIMIT 1), '')::text AS first_question,
+       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.total_tokens, s.timed_answers, s.total_ms
+FROM conversations c
+JOIN users u ON u.id = c.user_id
+CROSS JOIN LATERAL (
+    SELECT count(*)                                    AS message_count,
+           count(*) FILTER (WHERE m.feedback = 'up')   AS feedback_up,
+           count(*) FILTER (WHERE m.feedback = 'down') AS feedback_down,
+           coalesce(bool_or(m.no_context), false)::boolean AS no_context,
+           coalesce(sum(m.total_tokens), 0)::bigint    AS total_tokens,
+           -- Answers with timing, and their total time; Go averages them.
+           count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,
+           coalesce(sum(m.retrieval_ms + m.generation_ms), 0)::bigint     AS total_ms
+    FROM messages m WHERE m.conversation_id = c.id
+) s
+WHERE c.app_id = $1 AND NOT c.preview
+  AND ($2::timestamptz IS NULL OR (c.updated_at, c.id) < ($2::timestamptz, $3::uuid))
+ORDER BY c.updated_at DESC, c.id DESC
+LIMIT $4
+`
+
+type ListAppLogsParams struct {
+	AppID    uuid.UUID
+	CursorAt *time.Time
+	CursorID *uuid.UUID
+	Lim      int32
+}
+
+type ListAppLogsRow struct {
+	ID            uuid.UUID
+	UserID        uuid.UUID
+	UserEmail     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	FirstQuestion string
+	MessageCount  int64
+	FeedbackUp    int64
+	FeedbackDown  int64
+	NoContext     bool
+	TotalTokens   int64
+	TimedAnswers  int64
+	TotalMs       int64
+}
+
+// An App's logs: every User's Conversations except Previews, most recently active first.
+func (q *Queries) ListAppLogs(ctx context.Context, arg ListAppLogsParams) ([]ListAppLogsRow, error) {
+	rows, err := q.db.Query(ctx, listAppLogs,
+		arg.AppID,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAppLogsRow
+	for rows.Next() {
+		var i ListAppLogsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.UserEmail,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FirstQuestion,
+			&i.MessageCount,
+			&i.FeedbackUp,
+			&i.FeedbackDown,
+			&i.NoContext,
+			&i.TotalTokens,
+			&i.TimedAnswers,
+			&i.TotalMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMessages = `-- name: ListMessages :many
-SELECT id, role, content, interrupted, no_context, created_at FROM messages
+SELECT id, role, content, interrupted, no_context, chunks, prompt_tokens, completion_tokens, total_tokens,
+       retrieval_ms, generation_ms, feedback, created_at
+FROM messages
 WHERE conversation_id = $1
-ORDER BY created_at, id
+ORDER BY id
 `
 
 type ListMessagesRow struct {
-	ID          uuid.UUID
-	Role        string
-	Content     string
-	Interrupted bool
-	NoContext   bool
-	CreatedAt   time.Time
+	ID               uuid.UUID
+	Role             string
+	Content          string
+	Interrupted      bool
+	NoContext        bool
+	Chunks           []byte
+	PromptTokens     *int32
+	CompletionTokens *int32
+	TotalTokens      *int32
+	RetrievalMs      *int32
+	GenerationMs     *int32
+	Feedback         *string
+	CreatedAt        time.Time
 }
 
+// Messages sort by id: allocated at turn start, question first, so a late-saved answer keeps its place.
 func (q *Queries) ListMessages(ctx context.Context, conversationID uuid.UUID) ([]ListMessagesRow, error) {
 	rows, err := q.db.Query(ctx, listMessages, conversationID)
 	if err != nil {
@@ -113,6 +272,13 @@ func (q *Queries) ListMessages(ctx context.Context, conversationID uuid.UUID) ([
 			&i.Content,
 			&i.Interrupted,
 			&i.NoContext,
+			&i.Chunks,
+			&i.PromptTokens,
+			&i.CompletionTokens,
+			&i.TotalTokens,
+			&i.RetrievalMs,
+			&i.GenerationMs,
+			&i.Feedback,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -123,4 +289,126 @@ func (q *Queries) ListMessages(ctx context.Context, conversationID uuid.UUID) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const listRecentMessages = `-- name: ListRecentMessages :many
+SELECT role, content FROM messages
+WHERE conversation_id = $1
+ORDER BY id DESC
+LIMIT $2
+`
+
+type ListRecentMessagesParams struct {
+	ConversationID uuid.UUID
+	Lim            int32
+}
+
+type ListRecentMessagesRow struct {
+	Role    string
+	Content string
+}
+
+// The last Messages, newest first, for the history sent to the chat Model.
+func (q *Queries) ListRecentMessages(ctx context.Context, arg ListRecentMessagesParams) ([]ListRecentMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listRecentMessages, arg.ConversationID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentMessagesRow
+	for rows.Next() {
+		var i ListRecentMessagesRow
+		if err := rows.Scan(&i.Role, &i.Content); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserConversations = `-- name: ListUserConversations :many
+SELECT c.id, c.app_id, c.created_at, c.updated_at,
+       coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
+                 ORDER BY m.id LIMIT 1), '')::text AS first_question
+FROM conversations c
+WHERE c.user_id = $1 AND c.app_id = $2 AND NOT c.preview
+  AND ($3::timestamptz IS NULL OR (c.updated_at, c.id) < ($3::timestamptz, $4::uuid))
+ORDER BY c.updated_at DESC, c.id DESC
+LIMIT $5
+`
+
+type ListUserConversationsParams struct {
+	UserID   uuid.UUID
+	AppID    uuid.UUID
+	CursorAt *time.Time
+	CursorID *uuid.UUID
+	Lim      int32
+}
+
+type ListUserConversationsRow struct {
+	ID            uuid.UUID
+	AppID         uuid.UUID
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	FirstQuestion string
+}
+
+// Most recently active first; the cursor is the last row's (updated_at, id).
+func (q *Queries) ListUserConversations(ctx context.Context, arg ListUserConversationsParams) ([]ListUserConversationsRow, error) {
+	rows, err := q.db.Query(ctx, listUserConversations,
+		arg.UserID,
+		arg.AppID,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUserConversationsRow
+	for rows.Next() {
+		var i ListUserConversationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FirstQuestion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setFeedback = `-- name: SetFeedback :exec
+UPDATE messages SET feedback = $1, updated_at = now() WHERE id = $2
+`
+
+type SetFeedbackParams struct {
+	Feedback *string
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetFeedback(ctx context.Context, arg SetFeedbackParams) error {
+	_, err := q.db.Exec(ctx, setFeedback, arg.Feedback, arg.ID)
+	return err
+}
+
+const touchConversation = `-- name: TouchConversation :exec
+UPDATE conversations SET updated_at = now() WHERE id = $1
+`
+
+// A new question was asked in the Conversation: it moves to the top of the lists.
+func (q *Queries) TouchConversation(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, touchConversation, id)
+	return err
 }

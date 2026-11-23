@@ -11,7 +11,7 @@ const route = useRoute()
 
 // Members see only the chat tab; the admin tab is for Admins.
 const tabs = computed(() => [
-  { label: t('nav.chat'), to: '/chat', active: route.path === '/chat' },
+  { label: t('nav.chat'), to: '/chat', active: route.path.startsWith('/chat') },
   ...(user.value?.role === 'admin' ? [{ label: t('nav.admin'), to: '/apps', active: route.meta.layout === 'admin' }] : []),
 ])
 

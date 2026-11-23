@@ -191,6 +191,20 @@ func (a *App) SetupAdmin(t *testing.T) *http.Client {
 	return c
 }
 
+// NewMember creates an active Member through an Admin's client and returns a client logged in as them.
+func (a *App) NewMember(t *testing.T, admin *http.Client, email string) *http.Client {
+	t.Helper()
+	creds := map[string]any{"email": email, "password": "member horse battery"}
+	if res, body := a.Call(t, admin, "POST", "/api/users", map[string]any{"email": email, "password": creds["password"], "role": "member"}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("testkit: creating member %s: %d %s", email, res.StatusCode, body)
+	}
+	c := a.Client()
+	if res, body := a.Call(t, c, "POST", "/api/auth/login", creds); res.StatusCode != http.StatusOK {
+		t.Fatalf("testkit: logging in %s: %d %s", email, res.StatusCode, body)
+	}
+	return c
+}
+
 func start(t *testing.T, dsn string, env []string) *App {
 	t.Helper()
 	bin := Binary(t)

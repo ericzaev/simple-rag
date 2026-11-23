@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/db"
 	"rag-assistant/server/internal/provider"
 )
@@ -22,6 +23,7 @@ import (
 type App struct {
 	ID uuid.UUID
 	Settings
+	Published bool // Members can see it and chat with it
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -65,8 +67,28 @@ func New(pool *pgxpool.Pool, providers *provider.Service) *Service {
 	return &Service{pool: pool, q: db.New(pool), providers: providers}
 }
 
-func (s *Service) List(ctx context.Context) ([]App, error) {
-	rows, err := s.q.ListApps(ctx)
+// List returns every App.
+func (s *Service) List(ctx context.Context) ([]App, error) { return s.list(ctx, false) }
+
+// ListVisible returns the Apps u can chat with: Members see only Published Apps, Admins all.
+func (s *Service) ListVisible(ctx context.Context, u auth.User) ([]App, error) {
+	return s.list(ctx, publishedOnly(u))
+}
+
+// GetVisible is Get for an App u can chat with; any other App is ErrNotFound.
+func (s *Service) GetVisible(ctx context.Context, u auth.User, id uuid.UUID) (App, error) {
+	a, err := s.Get(ctx, id)
+	if err == nil && !a.Published && publishedOnly(u) {
+		return App{}, ErrNotFound
+	}
+	return a, err
+}
+
+// publishedOnly is the one visibility rule: Members only see Published Apps.
+func publishedOnly(u auth.User) bool { return u.Role != auth.RoleAdmin }
+
+func (s *Service) list(ctx context.Context, publishedOnly bool) ([]App, error) {
+	rows, err := s.q.ListApps(ctx, publishedOnly)
 	if err != nil {
 		return nil, fmt.Errorf("listing apps: %w", err)
 	}
@@ -140,6 +162,17 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (App, e
 	})
 	if err != nil {
 		return App{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Service) SetPublished(ctx context.Context, id uuid.UUID, published bool) (App, error) {
+	n, err := s.q.SetAppPublished(ctx, db.SetAppPublishedParams{ID: id, Published: published})
+	if err != nil {
+		return App{}, fmt.Errorf("publishing app: %w", err)
+	}
+	if n == 0 {
+		return App{}, ErrNotFound
 	}
 	return s.Get(ctx, id)
 }
@@ -224,6 +257,6 @@ func toApp(r db.App, kbIDs []uuid.UUID) App {
 			Temperature: r.Temperature, MaxTokens: int(r.MaxTokens), HistoryWindow: int(r.HistoryWindow),
 			TopK: int(r.TopK), NotFoundReply: r.NotFoundReply, KnowledgeBaseIDs: kbIDs,
 		},
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		Published: r.Published, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }

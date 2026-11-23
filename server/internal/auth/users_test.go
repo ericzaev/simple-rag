@@ -583,7 +583,7 @@ func TestNoSelfRegistration_NoEndpointCreatesAUserWithoutAnAdminSession(t *testi
 	newMember(t, app, admin, "bob@example.com")
 
 	// Operations that may succeed without an Admin, none of which can create a User.
-	harmless := []string{"GET /api/setup", "POST /api/auth/logout", "GET /api/auth/me"}
+	harmless := []string{"GET /api/setup", "POST /api/auth/logout", "GET /api/auth/me", "GET /api/chat/apps"}
 	for _, o := range operations(t) {
 		// A fresh Member session per operation, since logout ends it.
 		for who, c := range map[string]*http.Client{"anonymous": app.Client(), "member": login(t, app, "bob@example.com")} {

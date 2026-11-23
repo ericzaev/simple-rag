@@ -63,6 +63,7 @@ const kbName = (id: string) => kbs.value.find(k => k.id === id)?.name ?? '—'
       <UCard v-for="app in apps" :key="app.id" variant="outline" :ui="{ root: 'flex flex-col', body: 'flex-1', footer: 'flex gap-2 px-3 py-2 sm:px-3' }">
         <template #header>
           <h2 class="text-lg font-normal text-highlighted">{{ app.name }}</h2>
+          <UBadge :color="app.published ? 'success' : 'neutral'" variant="subtle" class="ms-auto">{{ t(app.published ? 'apps.status.published' : 'apps.status.draft') }}</UBadge>
         </template>
         <p v-if="app.description" class="mb-4 text-[13px] text-toned">{{ app.description }}</p>
         <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
@@ -78,6 +79,7 @@ const kbName = (id: string) => kbs.value.find(k => k.id === id)?.name ?? '—'
         </dl>
         <template #footer>
           <UButton variant="link" :to="`/apps/${app.id}`">{{ t('apps.open') }}</UButton>
+          <UButton variant="link" :to="`/apps/${app.id}/logs`">{{ t('apps.tabs.logs') }}</UButton>
         </template>
       </UCard>
     </div>

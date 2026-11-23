@@ -519,6 +519,151 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/apps/{id}/published": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Publish or unpublish an App
+         * @description A Published App is visible to Members (`listChatApps`) and they can chat with it.
+         */
+        put: operations["setAppPublished"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the Apps you can chat with, oldest first
+         * @description Members get only Published Apps; Admins get every App.
+         */
+        get: operations["listChatApps"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the App a question in a Conversation and stream the answer (SSE)
+         * @description Without `conversation_id` a new Conversation starts; with it the question continues that
+         *     Conversation, and its last `history_window` Messages go to the chat Model. The stream is the
+         *     same as `previewApp` (`start`, `message`*, then `message_end` or `error`), except that
+         *     `message_end` has no `trace`.
+         *
+         *     404 for an unknown App, for an unpublished App when the caller is a Member, and for a
+         *     `conversation_id` that is not one of the caller's own Conversations of this App.
+         */
+        post: operations["sendMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{id}/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your own Conversations with an App, most recently active first
+         * @description Ordered by `updated_at` (the last question asked), so a resumed Conversation moves to the top.
+         *     Preview Conversations are not listed. 404 for an unknown App, or an unpublished one when the caller is a Member.
+         */
+        get: operations["listConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/messages/{id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Rate one of your own answer Messages, or change the rating
+         * @description 404 when the Message is not an answer in one of the caller's own Conversations, when that
+         *     Conversation is a Preview, or when the caller is a Member and the App is no longer Published.
+         */
+        put: operations["setFeedback"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List every User's Conversations with an App, most recently active first (Preview excluded) */
+        get: operations["listAppLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/logs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a logged Conversation with every Message and each answer's trace and usage
+         * @description `id` is a Conversation id from `listAppLogs`. A Preview Conversation is 404.
+         */
+        get: operations["getLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/conversations/{id}": {
         parameters: {
             query?: never;
@@ -528,7 +673,8 @@ export interface paths {
         };
         /**
          * Get one of your own Conversations with its Messages, oldest first
-         * @description Another User's Conversation is 404.
+         * @description Use it to resume a Conversation. 404 for another User's Conversation, and for a Member whose
+         *     Conversation is with an App that is no longer Published.
          */
         get: operations["getConversation"];
         put?: never;
@@ -719,7 +865,8 @@ export interface components {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal.
+                 *     name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
+                 *     canceled (the client left mid-request, so it never sees this).
                  */
                 code: string;
                 message: string;
@@ -879,7 +1026,7 @@ export interface components {
             temperature: number;
             /** @description Most tokens in one answer. */
             max_tokens: number;
-            /** @description How many earlier Messages of a Conversation go to the chat Model (used from ticket 06 on). */
+            /** @description How many earlier Messages of a Conversation (questions and answers, newest kept) go to the chat Model. */
             history_window: number;
             /** @description Most Chunks put into the context. */
             top_k: number;
@@ -892,6 +1039,8 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+            /** @description A Published App is visible to Members. New Apps start unpublished; change it with `setAppPublished`. */
+            published: boolean;
             description: string;
             system_prompt: string;
             /** Format: uuid */
@@ -937,7 +1086,7 @@ export interface components {
             completion_tokens: number;
             total_tokens: number;
         };
-        /** @description How the Preview answer was produced. */
+        /** @description How an answer was produced, in the Preview and in the logs. */
         PreviewTrace: {
             /** @description Every retrieved Chunk, best first, as put into the context. Empty when nothing passed the threshold. */
             chunks: components["schemas"]["RetrievedChunk"][];
@@ -993,6 +1142,7 @@ export interface components {
         };
         /** @enum {string} */
         MessageRole: "question" | "answer";
+        /** @description `trace` and `usage` appear only on answers in `getLog` (`usage` is absent when the chat Model did not report it). */
         Message: {
             /** Format: uuid */
             id: string;
@@ -1002,8 +1152,105 @@ export interface components {
             interrupted: boolean;
             /** @description The answer is the App's `not_found_reply`, given without a chat call. */
             no_context: boolean;
+            /** @description The owner's rating of an answer; null when not rated, always null for questions. */
+            feedback: components["schemas"]["Feedback"] | null;
+            /** @description The Chunks an answer cites as `[n]`, in order of first citation (as in `message_end`); empty for questions. */
+            citations: components["schemas"]["RetrievedChunk"][];
+            trace?: components["schemas"]["PreviewTrace"];
+            usage?: components["schemas"]["TokenUsage"];
             /** Format: date-time */
             created_at: string;
+        };
+        /**
+         * @description Thumbs up or thumbs down.
+         * @enum {string}
+         */
+        Feedback: "up" | "down";
+        FeedbackInput: {
+            rating: components["schemas"]["Feedback"];
+        };
+        PublishedInput: {
+            published: boolean;
+        };
+        /** @description What a chat screen needs of an App. */
+        ChatApp: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            description: string;
+            /** @description Always true for Members. */
+            published: boolean;
+        };
+        ChatAppList: {
+            items: components["schemas"]["ChatApp"][];
+        };
+        NewMessage: {
+            question: string;
+            /**
+             * Format: uuid
+             * @description Continue this Conversation; omit to start a new one.
+             */
+            conversation_id?: string;
+        };
+        ConversationSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            app_id: string;
+            /** @description The Conversation's first question, untrimmed; use it as the title. */
+            first_question: string;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the last question was asked.
+             */
+            updated_at: string;
+        };
+        ConversationPage: {
+            items: components["schemas"]["ConversationSummary"][];
+            /** @description Absent on the last page. */
+            next_cursor?: string;
+        };
+        LogConversationSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            user_id: string;
+            user_email: string;
+            first_question: string;
+            /** @description Questions and answers together. */
+            message_count: number;
+            feedback_up: number;
+            feedback_down: number;
+            /** @description At least one answer is the not-found reply. */
+            no_context: boolean;
+            /** @description Sum over the answers whose chat Model reported usage. */
+            total_tokens: number;
+            /** @description Mean response time of the answers (retrieval_ms + generation_ms), rounded down; null when no answer has timing. */
+            latency_ms: number | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        LogConversationPage: {
+            items: components["schemas"]["LogConversationSummary"][];
+            /** @description Absent on the last page. */
+            next_cursor?: string;
+        };
+        /** @description Each answer Message carries `trace` (every retrieved Chunk with its score, retrieval_ms, generation_ms) and `usage` when the chat Model reported it. */
+        LogConversation: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            app_id: string;
+            /** Format: uuid */
+            user_id: string;
+            user_email: string;
+            /** Format: date-time */
+            created_at: string;
+            messages: components["schemas"]["Message"][];
         };
         Conversation: {
             /** Format: uuid */
@@ -1049,6 +1296,9 @@ export interface components {
     };
     parameters: {
         Id: string;
+        /** @description The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`. */
+        PageCursor: string;
+        Limit: number;
     };
     requestBodies: never;
     headers: {
@@ -1968,6 +2218,195 @@ export interface operations {
             404: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
             502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    setAppPublished: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishedInput"];
+            };
+        };
+        responses: {
+            /** @description The App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listChatApps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Apps */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAppList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    sendMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMessage"];
+            };
+        };
+        responses: {
+            /** @description The answer as an SSE stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listConversations: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`. */
+                cursor?: components["parameters"]["PageCursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Conversations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationPage"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    setFeedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedbackInput"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listAppLogs: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`. */
+                cursor?: components["parameters"]["PageCursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of logged Conversations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogConversationPage"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Conversation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogConversation"];
+                };
+            };
+            404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

@@ -1,0 +1,41 @@
+<script setup lang="ts">
+// How an answer was produced (uiux skill, Transparency for Admins): every retrieved Chunk with its
+// score, tokens and timing. Preview and logs only.
+defineProps<{ turn: ChatTurn, open?: boolean }>()
+
+const { t, locale } = useI18n()
+const num = (v: number) => v.toLocaleString(locale.value)
+</script>
+
+<template>
+  <details :open="open" class="@container rounded-md border border-default">
+    <summary class="cursor-pointer bg-default px-3.5 py-2.5 text-[13px] font-semibold">{{ t('chat.answer.trace') }}</summary>
+    <dl class="grid grid-cols-[minmax(0,120px)_minmax(0,1fr)] text-[13px] @lg:grid-cols-[170px_minmax(0,1fr)]">
+      <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.chunks') }}</dt>
+      <dd class="min-w-0 border-t border-default px-3.5 py-2">
+        <span v-if="!turn.trace?.chunks.length" class="text-muted">{{ t('chat.answer.noChunks') }}</span>
+        <ol v-else class="flex flex-col gap-2">
+          <li v-for="c in turn.trace.chunks" :key="c.chunk_id" class="flex gap-2.5">
+            <span class="font-semibold text-primary">{{ c.n }}</span>
+            <div class="min-w-0 flex-1">
+              <div class="font-medium">{{ c.document_title }}</div>
+              <div class="line-clamp-2 text-xs text-muted">{{ c.text }}</div>
+            </div>
+            <span class="text-xs tabular-nums text-toned">{{ c.score.toFixed(2) }}</span>
+          </li>
+        </ol>
+      </dd>
+      <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.tokens') }}</dt>
+      <dd class="border-t border-default px-3.5 py-2 tabular-nums">
+        <template v-if="turn.usage">{{ t('chat.answer.usage', { prompt: num(turn.usage.prompt_tokens), completion: num(turn.usage.completion_tokens), total: num(turn.usage.total_tokens) }) }}</template>
+        <span v-else class="text-muted">{{ t(turn.noContext ? 'chat.answer.noChatCall' : 'chat.answer.noUsage') }}</span>
+      </dd>
+      <template v-if="turn.trace">
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.timing') }}</dt>
+        <dd class="border-t border-default px-3.5 py-2 tabular-nums">
+          {{ t('chat.answer.timingValue', { retrieval: num(turn.trace.retrieval_ms), generation: num(turn.trace.generation_ms), total: num(turn.trace.retrieval_ms + turn.trace.generation_ms) }) }}
+        </dd>
+      </template>
+    </dl>
+  </details>
+</template>

@@ -115,7 +115,12 @@ type answer struct {
 
 func (w world) ask(q string) answer {
 	w.t.Helper()
-	evs := testkit.NewSSE(w.preview(q).Body).All(w.t)
+	return w.read(w.preview(q))
+}
+
+func (w world) read(res *http.Response) answer {
+	w.t.Helper()
+	evs := testkit.NewSSE(res.Body).All(w.t)
 	if len(evs) < 2 || evs[0].Name != "start" {
 		w.t.Fatalf("want start first and a last event, got %+v", evs)
 	}

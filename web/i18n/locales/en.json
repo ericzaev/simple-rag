@@ -91,26 +91,44 @@
       "title": "Preview",
       "notLogged": "not written to logs",
       "clear": "Clear",
-      "empty": "Ask a question to check the answers. Preview uses the saved settings.",
-      "question": "Question",
-      "placeholder": "Ask a question…",
-      "send": "Send",
-      "stop": "Stop",
-      "searching": "Searching the Knowledge Bases…",
-      "failed": "Could not get an answer",
-      "interrupted": "Answer interrupted",
-      "noContext": "Nothing found",
-      "noContextHint": "No Chunk passed the threshold: the reply from the settings was sent and the Model was not called.",
-      "sources": "Sources",
-      "trace": "How the answer was produced",
-      "chunks": "Retrieved Chunks",
-      "noChunks": "No Chunk passed the threshold",
-      "tokens": "Tokens",
-      "usage": "{prompt} prompt + {completion} completion = {total}",
-      "noUsage": "not reported by the Model",
-      "noChatCall": "the Model was not called",
-      "timing": "Time",
-      "timingValue": "retrieval {retrieval} ms · generation {generation} ms"
+      "empty": "Ask a question to check the answers. Preview uses the saved settings."
+    },
+    "status": {
+      "published": "Published",
+      "draft": "Draft"
+    },
+    "publish": "Publish",
+    "unpublish": "Unpublish",
+    "publishedToast": "“{name}” is published: Members see it in chat",
+    "unpublishedToast": "“{name}” is unpublished",
+    "logs": {
+      "loadFailed": "Could not load the logs.",
+      "empty": {
+        "title": "No conversations yet",
+        "description": "Users' conversations with the App will appear here. Preview is not logged."
+      },
+      "fields": {
+        "time": "Time",
+        "who": "Who",
+        "question": "Question",
+        "flags": "Flags",
+        "feedback": "Feedback",
+        "tokens": "Tokens",
+        "latency": "Response time"
+      },
+      "shown": "Shown: {n}",
+      "feedbackUp": "Helpful: {n}",
+      "feedbackDown": "Unhelpful: {n}",
+      "select": "Choose a conversation in the table to see its answers, Chunks, tokens and time.",
+      "detailTitle": "Conversation · {when}",
+      "notFound": "Conversation not found.",
+      "detailFailed": "Could not load the conversation.",
+      "close": "Close",
+      "latency": "{s} s",
+      "feedback": "Feedback:",
+      "noFeedback": "not rated",
+      "messages": "Messages: {n}",
+      "detailLabel": "Logged conversation"
     }
   },
   "validation": {
@@ -156,9 +174,53 @@
   },
   "chat": {
     "title": "Chat",
-    "placeholder": {
-      "title": "Chat is coming soon",
-      "description": "Published Apps you can talk to will appear here."
+    "answer": {
+      "searching": "Searching the Knowledge Bases…",
+      "failed": "Could not get an answer",
+      "interrupted": "Answer interrupted",
+      "noContext": "Nothing found",
+      "noContextHint": "No Chunk passed the threshold: the reply from the settings was sent and the Model was not called.",
+      "sources": "Sources",
+      "trace": "How the answer was produced",
+      "chunks": "Retrieved Chunks",
+      "noChunks": "No Chunk passed the threshold",
+      "tokens": "Tokens",
+      "usage": "{prompt} prompt + {completion} completion = {total}",
+      "noUsage": "not reported by the Model",
+      "noChatCall": "the Model was not called",
+      "timing": "Time",
+      "timingValue": "retrieval {retrieval} ms · generation {generation} ms · total {total} ms"
+    },
+    "composer": {
+      "question": "Question",
+      "placeholder": "Ask a question…",
+      "send": "Send",
+      "stop": "Stop"
+    },
+    "nav": "Apps and conversations",
+    "apps": "Apps",
+    "conversations": "Conversations",
+    "newConversation": "New conversation",
+    "draft": "draft",
+    "noApps": {
+      "title": "No published Apps",
+      "description": "Once an Admin publishes an App, you can talk to it here."
+    },
+    "pickApp": {
+      "title": "Choose an App",
+      "description": "An App answers questions from its Knowledge Bases and cites its sources."
+    },
+    "loadFailed": "Could not load the Apps.",
+    "appNotFound": "App not found or not published.",
+    "conversationNotFound": "Conversation not found: it does not exist or is not yours.",
+    "conversationFailed": "Could not load the conversation.",
+    "conversationsFailed": "Could not load the conversations.",
+    "noConversations": "No conversations yet",
+    "empty": "Ask a question: the answer comes with numbered sources.",
+    "feedback": {
+      "label": "Rate the answer",
+      "up": "Helpful answer",
+      "down": "Unhelpful answer"
     }
   },
   "users": {

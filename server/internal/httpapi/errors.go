@@ -162,6 +162,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
 		}
 		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
+	case errors.Is(err, chat.ErrBadCursor):
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: fieldErrors{{Field: "cursor", Code: "invalid_format", Message: err.Error()}}}
 	case errors.As(err, &he):
 	case errors.Is(err, auth.ErrUnauthenticated):
 		he = &httpError{http.StatusUnauthorized, "unauthenticated", "log in first"}

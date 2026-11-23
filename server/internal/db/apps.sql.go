@@ -48,7 +48,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (uuid.UUID
 }
 
 const getApp = `-- name: GetApp :one
-SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at,
+SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published,
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids
 FROM apps a
 WHERE a.id = $1
@@ -75,6 +75,7 @@ func (q *Queries) GetApp(ctx context.Context, id uuid.UUID) (GetAppRow, error) {
 		&i.App.NotFoundReply,
 		&i.App.CreatedAt,
 		&i.App.UpdatedAt,
+		&i.App.Published,
 		&i.KnowledgeBaseIds,
 	)
 	return i, err
@@ -92,9 +93,10 @@ func (q *Queries) GetAppByName(ctx context.Context, name string) (uuid.UUID, err
 }
 
 const listApps = `-- name: ListApps :many
-SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at,
+SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published,
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids
 FROM apps a
+WHERE NOT $1::boolean OR a.published
 ORDER BY a.id
 `
 
@@ -103,8 +105,8 @@ type ListAppsRow struct {
 	KnowledgeBaseIds []uuid.UUID
 }
 
-func (q *Queries) ListApps(ctx context.Context) ([]ListAppsRow, error) {
-	rows, err := q.db.Query(ctx, listApps)
+func (q *Queries) ListApps(ctx context.Context, publishedOnly bool) ([]ListAppsRow, error) {
+	rows, err := q.db.Query(ctx, listApps, publishedOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +127,7 @@ func (q *Queries) ListApps(ctx context.Context) ([]ListAppsRow, error) {
 			&i.App.NotFoundReply,
 			&i.App.CreatedAt,
 			&i.App.UpdatedAt,
+			&i.App.Published,
 			&i.KnowledgeBaseIds,
 		); err != nil {
 			return nil, err
@@ -179,6 +182,23 @@ type SetAppKnowledgeBasesParams struct {
 func (q *Queries) SetAppKnowledgeBases(ctx context.Context, arg SetAppKnowledgeBasesParams) error {
 	_, err := q.db.Exec(ctx, setAppKnowledgeBases, arg.AppID, arg.Ids)
 	return err
+}
+
+const setAppPublished = `-- name: SetAppPublished :execrows
+UPDATE apps SET published = $2, updated_at = now() WHERE id = $1
+`
+
+type SetAppPublishedParams struct {
+	ID        uuid.UUID
+	Published bool
+}
+
+func (q *Queries) SetAppPublished(ctx context.Context, arg SetAppPublishedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAppPublished, arg.ID, arg.Published)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateApp = `-- name: UpdateApp :execrows

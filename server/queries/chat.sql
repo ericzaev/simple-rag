@@ -1,14 +1,81 @@
 -- name: CreateConversation :one
 INSERT INTO conversations (app_id, user_id, preview) VALUES ($1, $2, $3) RETURNING id;
 
+-- A new question was asked in the Conversation: it moves to the top of the lists.
+-- name: TouchConversation :exec
+UPDATE conversations SET updated_at = now() WHERE id = $1;
+
 -- name: CreateMessage :exec
-INSERT INTO messages (id, conversation_id, role, content, interrupted, no_context)
-VALUES (sqlc.arg(id), sqlc.arg(conversation_id), sqlc.arg(role), sqlc.arg(content), sqlc.arg(interrupted), sqlc.arg(no_context));
+INSERT INTO messages (id, conversation_id, role, content, interrupted, no_context,
+                      chunks, prompt_tokens, completion_tokens, total_tokens, retrieval_ms, generation_ms)
+VALUES (sqlc.arg(id), sqlc.arg(conversation_id), sqlc.arg(role), sqlc.arg(content), sqlc.arg(interrupted), sqlc.arg(no_context),
+        sqlc.arg(chunks), sqlc.narg(prompt_tokens), sqlc.narg(completion_tokens), sqlc.narg(total_tokens),
+        sqlc.narg(retrieval_ms), sqlc.narg(generation_ms));
 
 -- name: GetConversation :one
 SELECT id, app_id, preview, created_at FROM conversations WHERE id = $1 AND user_id = $2;
 
+-- Messages sort by id: allocated at turn start, question first, so a late-saved answer keeps its place.
 -- name: ListMessages :many
-SELECT id, role, content, interrupted, no_context, created_at FROM messages
+SELECT id, role, content, interrupted, no_context, chunks, prompt_tokens, completion_tokens, total_tokens,
+       retrieval_ms, generation_ms, feedback, created_at
+FROM messages
 WHERE conversation_id = $1
-ORDER BY created_at, id;
+ORDER BY id;
+
+-- The last Messages, newest first, for the history sent to the chat Model.
+-- name: ListRecentMessages :many
+SELECT role, content FROM messages
+WHERE conversation_id = $1
+ORDER BY id DESC
+LIMIT sqlc.arg(lim);
+
+-- Most recently active first; the cursor is the last row's (updated_at, id).
+-- name: ListUserConversations :many
+SELECT c.id, c.app_id, c.created_at, c.updated_at,
+       coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
+                 ORDER BY m.id LIMIT 1), '')::text AS first_question
+FROM conversations c
+WHERE c.user_id = sqlc.arg(user_id) AND c.app_id = sqlc.arg(app_id) AND NOT c.preview
+  AND (sqlc.narg(cursor_at)::timestamptz IS NULL OR (c.updated_at, c.id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
+ORDER BY c.updated_at DESC, c.id DESC
+LIMIT sqlc.arg(lim);
+
+-- The App of an answer Message in one of the User's own non-Preview Conversations.
+-- name: GetRateableAnswerApp :one
+SELECT c.app_id FROM messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.id = sqlc.arg(id) AND m.role = 'answer' AND c.user_id = sqlc.arg(user_id) AND NOT c.preview;
+
+-- name: SetFeedback :exec
+UPDATE messages SET feedback = sqlc.arg(feedback), updated_at = now() WHERE id = sqlc.arg(id);
+
+-- An App's logs: every User's Conversations except Previews, most recently active first.
+-- name: ListAppLogs :many
+SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
+       coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
+                 ORDER BY m.id LIMIT 1), '')::text AS first_question,
+       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.total_tokens, s.timed_answers, s.total_ms
+FROM conversations c
+JOIN users u ON u.id = c.user_id
+CROSS JOIN LATERAL (
+    SELECT count(*)                                    AS message_count,
+           count(*) FILTER (WHERE m.feedback = 'up')   AS feedback_up,
+           count(*) FILTER (WHERE m.feedback = 'down') AS feedback_down,
+           coalesce(bool_or(m.no_context), false)::boolean AS no_context,
+           coalesce(sum(m.total_tokens), 0)::bigint    AS total_tokens,
+           -- Answers with timing, and their total time; Go averages them.
+           count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,
+           coalesce(sum(m.retrieval_ms + m.generation_ms), 0)::bigint     AS total_ms
+    FROM messages m WHERE m.conversation_id = c.id
+) s
+WHERE c.app_id = sqlc.arg(app_id) AND NOT c.preview
+  AND (sqlc.narg(cursor_at)::timestamptz IS NULL OR (c.updated_at, c.id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
+ORDER BY c.updated_at DESC, c.id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: GetLogConversation :one
+SELECT c.id, c.app_id, c.user_id, u.email AS user_email, c.created_at
+FROM conversations c
+JOIN users u ON u.id = c.user_id
+WHERE c.id = $1 AND NOT c.preview;

@@ -902,11 +902,187 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/apps/{id}/published:
+    put:
+      operationId: setAppPublished
+      summary: Publish or unpublish an App
+      description: A Published App is visible to Members (`listChatApps`) and they can chat with it.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishedInput'
+      responses:
+        '200':
+          description: The App
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/chat/apps:
+    get:
+      operationId: listChatApps
+      summary: List the Apps you can chat with, oldest first
+      description: Members get only Published Apps; Admins get every App.
+      x-access: any-session
+      responses:
+        '200':
+          description: The Apps
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatAppList'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/apps/{id}/messages:
+    post:
+      operationId: sendMessage
+      summary: Ask the App a question in a Conversation and stream the answer (SSE)
+      description: |
+        Without `conversation_id` a new Conversation starts; with it the question continues that
+        Conversation, and its last `history_window` Messages go to the chat Model. The stream is the
+        same as `previewApp` (`start`, `message`*, then `message_end` or `error`), except that
+        `message_end` has no `trace`.
+
+        404 for an unknown App, for an unpublished App when the caller is a Member, and for a
+        `conversation_id` that is not one of the caller's own Conversations of this App.
+      x-access: any-session
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewMessage'
+      responses:
+        '200':
+          description: The answer as an SSE stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '502':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/apps/{id}/conversations:
+    get:
+      operationId: listConversations
+      summary: List your own Conversations with an App, most recently active first
+      description: |
+        Ordered by `updated_at` (the last question asked), so a resumed Conversation moves to the top.
+        Preview Conversations are not listed. 404 for an unknown App, or an unpublished one when the caller is a Member.
+      x-access: any-session
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/PageCursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of Conversations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationPage'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/messages/{id}/feedback:
+    put:
+      operationId: setFeedback
+      summary: Rate one of your own answer Messages, or change the rating
+      description: |
+        404 when the Message is not an answer in one of the caller's own Conversations, when that
+        Conversation is a Preview, or when the caller is a Member and the App is no longer Published.
+      x-access: any-session
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackInput'
+      responses:
+        '204':
+          description: Saved
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/apps/{id}/logs:
+    get:
+      operationId: listAppLogs
+      summary: List every User's Conversations with an App, most recently active first (Preview excluded)
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/PageCursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of logged Conversations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogConversationPage'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/logs/{id}:
+    get:
+      operationId: getLog
+      summary: Get a logged Conversation with every Message and each answer's trace and usage
+      description: '`id` is a Conversation id from `listAppLogs`. A Preview Conversation is 404.'
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The Conversation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogConversation'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/conversations/{id}:
     get:
       operationId: getConversation
       summary: Get one of your own Conversations with its Messages, oldest first
-      description: Another User's Conversation is 404.
+      description: |
+        Use it to resume a Conversation. 404 for another User's Conversation, and for a Member whose
+        Conversation is with an App that is no longer Published.
+      x-access: any-session
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
@@ -930,6 +1106,23 @@ components:
       schema:
         type: string
         format: uuid
+    PageCursor:
+      in: query
+      name: cursor
+      required: false
+      description: The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`.
+      schema:
+        type: string
+        maxLength: 200
+    Limit:
+      in: query
+      name: limit
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
 
   securitySchemes:
     cookieAuth:
@@ -1596,7 +1789,7 @@ components:
           type: integer
           minimum: 0
           maximum: 100
-          description: How many earlier Messages of a Conversation go to the chat Model (used from ticket 06 on).
+          description: How many earlier Messages of a Conversation (questions and answers, newest kept) go to the chat Model.
         top_k:
           type: integer
           minimum: 1
@@ -1618,13 +1811,16 @@ components:
 
     App:
       type: object
-      required: [id, name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, knowledge_base_ids, created_at, updated_at]
+      required: [id, name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, knowledge_base_ids, published, created_at, updated_at]
       properties:
         id:
           type: string
           format: uuid
         name:
           type: string
+        published:
+          type: boolean
+          description: A Published App is visible to Members. New Apps start unpublished; change it with `setAppPublished`.
         description:
           type: string
         system_prompt:
@@ -1715,7 +1911,7 @@ components:
     PreviewTrace:
       type: object
       required: [chunks, retrieval_ms, generation_ms]
-      description: How the Preview answer was produced.
+      description: How an answer was produced, in the Preview and in the logs.
       properties:
         chunks:
           type: array
@@ -1808,7 +2004,8 @@ components:
 
     Message:
       type: object
-      required: [id, role, content, interrupted, no_context, created_at]
+      required: [id, role, content, interrupted, no_context, feedback, citations, created_at]
+      description: '`trace` and `usage` appear only on answers in `getLog` (`usage` is absent when the chat Model did not report it).'
       properties:
         id:
           type: string
@@ -1823,9 +2020,190 @@ components:
         no_context:
           type: boolean
           description: The answer is the App's `not_found_reply`, given without a chat call.
+        feedback:
+          allOf:
+            - $ref: '#/components/schemas/Feedback'
+          nullable: true
+          description: The owner's rating of an answer; null when not rated, always null for questions.
+        citations:
+          type: array
+          items:
+            $ref: '#/components/schemas/RetrievedChunk'
+          description: The Chunks an answer cites as `[n]`, in order of first citation (as in `message_end`); empty for questions.
+        trace:
+          $ref: '#/components/schemas/PreviewTrace'
+        usage:
+          $ref: '#/components/schemas/TokenUsage'
         created_at:
           type: string
           format: date-time
+
+    Feedback:
+      type: string
+      enum: [up, down]
+      description: Thumbs up or thumbs down.
+
+    FeedbackInput:
+      type: object
+      additionalProperties: false
+      required: [rating]
+      properties:
+        rating:
+          $ref: '#/components/schemas/Feedback'
+
+    PublishedInput:
+      type: object
+      additionalProperties: false
+      required: [published]
+      properties:
+        published:
+          type: boolean
+
+    ChatApp:
+      type: object
+      required: [id, name, description, published]
+      description: What a chat screen needs of an App.
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        published:
+          type: boolean
+          description: Always true for Members.
+
+    ChatAppList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatApp'
+
+    NewMessage:
+      type: object
+      additionalProperties: false
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        conversation_id:
+          type: string
+          format: uuid
+          description: Continue this Conversation; omit to start a new one.
+
+    ConversationSummary:
+      type: object
+      required: [id, app_id, first_question, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        app_id:
+          type: string
+          format: uuid
+        first_question:
+          type: string
+          description: The Conversation's first question, untrimmed; use it as the title.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: When the last question was asked.
+
+    ConversationPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConversationSummary'
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+
+    LogConversationSummary:
+      type: object
+      required: [id, user_id, user_email, first_question, message_count, feedback_up, feedback_down, no_context, total_tokens, latency_ms, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        user_email:
+          type: string
+        first_question:
+          type: string
+        message_count:
+          type: integer
+          description: Questions and answers together.
+        feedback_up:
+          type: integer
+        feedback_down:
+          type: integer
+        no_context:
+          type: boolean
+          description: At least one answer is the not-found reply.
+        total_tokens:
+          type: integer
+          description: Sum over the answers whose chat Model reported usage.
+        latency_ms:
+          type: integer
+          nullable: true
+          description: Mean response time of the answers (retrieval_ms + generation_ms), rounded down; null when no answer has timing.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    LogConversationPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LogConversationSummary'
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+
+    LogConversation:
+      type: object
+      required: [id, app_id, user_id, user_email, created_at, messages]
+      description: Each answer Message carries `trace` (every retrieved Chunk with its score, retrieval_ms, generation_ms) and `usage` when the chat Model reported it.
+      properties:
+        id:
+          type: string
+          format: uuid
+        app_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        user_email:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
 
     Conversation:
       type: object

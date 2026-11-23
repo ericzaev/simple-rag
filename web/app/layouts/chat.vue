@@ -1,7 +1,7 @@
 <template>
   <div class="flex min-h-svh flex-col">
     <LayoutAppHeader />
-    <main class="flex-1 px-4 py-6 sm:px-9">
+    <main class="flex flex-1 flex-col">
       <slot />
     </main>
   </div>
