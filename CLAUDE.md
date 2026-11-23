@@ -14,4 +14,4 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ### Agents
 
-Ticket work runs through `/orchestrate`, which dispatches the `backend` and `frontend` subagents (`.claude/agents/`) and owns ticket status and commits.
+Ticket work runs through `/orchestrate` (one ticket: dispatch the `backend` and `frontend` subagents from `.claude/agents/`, verify, review, commit) or `/ticket-loop` (the same, ticket after ticket).

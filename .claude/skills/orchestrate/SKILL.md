@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: Work RAG-core tickets from .scratch/rag-core/issues through the backend and frontend subagents. Argument is a ticket number, "next" (the default) or "all".
+description: Work one RAG-core ticket from .scratch/rag-core/issues through the backend and frontend subagents, review it and commit it. Argument is a ticket number or "next" (the default).
 disable-model-invocation: true
 ---
 
@@ -28,10 +28,19 @@ Split the ticket's acceptance criteria into backend-side (API, jobs, storage, pi
 
 Run `make test` and `make build` yourself, and `nuxt typecheck` if `web/` changed. Then go through the ticket's acceptance criteria one by one and check each against the diff and the agents' reports. The ticket is done only when the commands are green and **every** criterion has a test or a demonstrable behaviour behind it. A criterion you can't vouch for goes back to its agent.
 
-## 5. Close
+## 5. Review
+
+Review the ticket's uncommitted changes on two axes, both against the working tree:
+
+- **Correctness**: the `code-review` skill at `medium`.
+- **Standards and spec**: the `mattpocock-skills:code-review` skill. Standards are this repo's ADRs and the `go`, `postgres`, `nuxt` and `uiux` skills; the spec is the ticket file.
+
+Send every important finding (a bug, a broken ADR or skill rule, an unmet or misread criterion) back to the agent that owns the code, then repeat step 4 and this step. Nits don't block: list them in the ticket's Comments. If important findings remain after two review rounds, stop and ask the user.
+
+## 6. Close
 
 1. Tick every acceptance criterion in the ticket file (`- [x]`), set `**Status:** done`, and append a `## Comments` section with a few lines on what was built, which tests cover it, and any deviation from the spec.
 2. Commit everything on `rag-core` as one commit titled `NN: <ticket title>`, with the session's attribution lines.
 3. Report to the user: the ticket, what now works, deviations, and the tickets this one unblocked.
 
-With the argument `all`, return to step 1 until the frontier is empty or a ticket stops on a question. Otherwise stop after one ticket.
+Stop after one ticket. `/ticket-loop` runs this procedure ticket after ticket.
