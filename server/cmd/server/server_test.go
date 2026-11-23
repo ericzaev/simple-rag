@@ -82,7 +82,7 @@ func TestShutdown_SIGTERMLetsARunningJobFinish(t *testing.T) {
 	if _, err := lockTx.Exec(ctx, `LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
 	}
-	inserter, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool))
+	inserter, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,36 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for DocumentStatus.
+const (
+	Disabled      DocumentStatus = "disabled"
+	Failed        DocumentStatus = "failed"
+	Indexing      DocumentStatus = "indexing"
+	NeedsMetadata DocumentStatus = "needs_metadata"
+	Queued        DocumentStatus = "queued"
+	Ready         DocumentStatus = "ready"
+)
+
+// Valid indicates whether the value is a known member of the DocumentStatus enum.
+func (e DocumentStatus) Valid() bool {
+	switch e {
+	case Disabled:
+		return true
+	case Failed:
+		return true
+	case Indexing:
+		return true
+	case NeedsMetadata:
+		return true
+	case Queued:
+		return true
+	case Ready:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ModelType.
 const (
 	Chat         ModelType = "chat"
@@ -56,6 +86,27 @@ func (e Role) Valid() bool {
 	case Admin:
 		return true
 	case Member:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for Separator.
+const (
+	Line      Separator = "line"
+	Paragraph Separator = "paragraph"
+	Sentence  Separator = "sentence"
+)
+
+// Valid indicates whether the value is a known member of the Separator enum.
+func (e Separator) Valid() bool {
+	switch e {
+	case Line:
+		return true
+	case Paragraph:
+		return true
+	case Sentence:
 		return true
 	default:
 		return false
@@ -107,6 +158,31 @@ type AcceptInvite struct {
 	Token    string `json:"token"`
 }
 
+// Chunk defines model for Chunk.
+type Chunk struct {
+	// Id Stable across re-indexing of the same position.
+	Id openapi_types.UUID `json:"id"`
+
+	// Position 0-based order of the Chunk in its Document.
+	Position int    `json:"position"`
+	Text     string `json:"text"`
+
+	// TextHash Hex sha256 of the normalized text (NFKC, lower case, whitespace collapsed).
+	TextHash string `json:"text_hash"`
+
+	// TokenCount Estimated tokens, erring high: ¼ per ASCII character, ¾ per 2-byte one such as
+	// Cyrillic, 1½ per wider one such as CJK, rounded up.
+	TokenCount int `json:"token_count"`
+}
+
+// ChunkPage defines model for ChunkPage.
+type ChunkPage struct {
+	Items []Chunk `json:"items"`
+
+	// NextCursor Absent on the last page.
+	NextCursor *int `json:"next_cursor,omitempty"`
+}
+
 // ConnectionTest defines model for ConnectionTest.
 type ConnectionTest struct {
 	// ApiKey Omit or send `""` to call without a key.
@@ -140,12 +216,44 @@ type Credentials struct {
 	Password string `json:"password"`
 }
 
+// Document defines model for Document.
+type Document struct {
+	ChunkCount int `json:"chunk_count"`
+
+	// ContentHash Hex sha256 of the raw text.
+	ContentHash string    `json:"content_hash"`
+	CreatedAt   time.Time `json:"created_at"`
+
+	// Error Why indexing failed, in words an Admin can act on. Set only when status is `failed`.
+	Error           *string            `json:"error"`
+	Id              openapi_types.UUID `json:"id"`
+	KnowledgeBaseId openapi_types.UUID `json:"knowledge_base_id"`
+
+	// Status queued: waiting for the index job. indexing: being split and embedded. ready: searchable.
+	// failed: indexing gave up; `error` says why. needs_metadata and disabled come with later features.
+	Status    DocumentStatus `json:"status"`
+	Title     string         `json:"title"`
+	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+// DocumentPage defines model for DocumentPage.
+type DocumentPage struct {
+	Items []Document `json:"items"`
+
+	// NextCursor Absent on the last page.
+	NextCursor *openapi_types.UUID `json:"next_cursor,omitempty"`
+}
+
+// DocumentStatus queued: waiting for the index job. indexing: being split and embedded. ready: searchable.
+// failed: indexing gave up; `error` says why. needs_metadata and disabled come with later features.
+type DocumentStatus string
+
 // Error defines model for Error.
 type Error struct {
 	Error struct {
 		// Code Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
 		// email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-		// name_taken, in_use, bad_request, not_found, method_not_allowed, payload_too_large, internal.
+		// name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal.
 		Code string `json:"code"`
 
 		// ExistingId Set on 409 duplicates.
@@ -179,6 +287,57 @@ type Invite struct {
 	//
 	// Example: /invite#K3T5VXQ2N7HB4WQZ6R1MJP8DFE
 	Path string `json:"path"`
+}
+
+// KnowledgeBase defines model for KnowledgeBase.
+type KnowledgeBase struct {
+	ChunkOverlap     int                `json:"chunk_overlap"`
+	ChunkSize        int                `json:"chunk_size"`
+	CreatedAt        time.Time          `json:"created_at"`
+	Description      string             `json:"description"`
+	DocumentCount    int                `json:"document_count"`
+	EmbeddingModelId openapi_types.UUID `json:"embedding_model_id"`
+	Id               openapi_types.UUID `json:"id"`
+	Name             string             `json:"name"`
+	ScoreThreshold   float32            `json:"score_threshold"`
+
+	// Separator Where the recursive splitter prefers to cut. `paragraph` tries blank lines, then line
+	// breaks, then sentence ends, then spaces; `line` starts at line breaks; `sentence` at
+	// sentence ends. A piece that is still too long falls through to the next, finer cut.
+	Separator Separator `json:"separator"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// VectorSize The embedding Model's vector dimension, learned when the Knowledge Base was created.
+	VectorSize int `json:"vector_size"`
+
+	// Warnings Settings that work but are probably a mistake. Empty when there are none.
+	Warnings []Warning `json:"warnings"`
+}
+
+// KnowledgeBaseList defines model for KnowledgeBaseList.
+type KnowledgeBaseList struct {
+	Items []KnowledgeBase `json:"items"`
+}
+
+// KnowledgeBaseUpdate defines model for KnowledgeBaseUpdate.
+type KnowledgeBaseUpdate struct {
+	// ChunkOverlap Tokens repeated between neighbouring Chunks; below `chunk_size`.
+	ChunkOverlap int `json:"chunk_overlap"`
+
+	// ChunkSize Most tokens in one Chunk (estimated, see `Chunk.token_count`).
+	ChunkSize   int     `json:"chunk_size"`
+	Description *string `json:"description,omitempty"`
+
+	// Name Trimmed; must be unique.
+	Name string `json:"name"`
+
+	// ScoreThreshold Search results scoring below this are dropped.
+	ScoreThreshold float32 `json:"score_threshold"`
+
+	// Separator Where the recursive splitter prefers to cut. `paragraph` tries blank lines, then line
+	// breaks, then sentence ends, then spaces; `line` starts at line breaks; `sentence` at
+	// sentence ends. A piece that is still too long falls through to the next, finer cut.
+	Separator Separator `json:"separator"`
 }
 
 // Model defines model for Model.
@@ -230,6 +389,21 @@ type ModelUsage struct {
 	Name string `json:"name"`
 }
 
+// NewKnowledgeBase KnowledgeBaseUpdate plus the embedding Model, which is fixed once created.
+type NewKnowledgeBase struct {
+	ChunkOverlap     int                `json:"chunk_overlap"`
+	ChunkSize        int                `json:"chunk_size"`
+	Description      *string            `json:"description,omitempty"`
+	EmbeddingModelId openapi_types.UUID `json:"embedding_model_id"`
+	Name             string             `json:"name"`
+	ScoreThreshold   float32            `json:"score_threshold"`
+
+	// Separator Where the recursive splitter prefers to cut. `paragraph` tries blank lines, then line
+	// breaks, then sentence ends, then spaces; `line` starts at line breaks; `sentence` at
+	// sentence ends. A piece that is still too long falls through to the next, finer cut.
+	Separator Separator `json:"separator"`
+}
+
 // NewModel ModelUpdate plus the type, which is fixed once registered.
 type NewModel struct {
 	MaxFileSizeBytes *int64    `json:"max_file_size_bytes,omitempty"`
@@ -238,6 +412,12 @@ type NewModel struct {
 	StreamUsage      *bool     `json:"stream_usage,omitempty"`
 	StructuredOutput *bool     `json:"structured_output,omitempty"`
 	Type             ModelType `json:"type"`
+}
+
+// NewTextDocument defines model for NewTextDocument.
+type NewTextDocument struct {
+	Text  string `json:"text"`
+	Title string `json:"title"`
 }
 
 // NewUser defines model for NewUser.
@@ -283,6 +463,11 @@ type ProviderList struct {
 // Role defines model for Role.
 type Role string
 
+// Separator Where the recursive splitter prefers to cut. `paragraph` tries blank lines, then line
+// breaks, then sentence ends, then spaces; `line` starts at line breaks; `sentence` at
+// sentence ends. A piece that is still too long falls through to the next, finer cut.
+type Separator string
+
 // SetupStatus defines model for SetupStatus.
 type SetupStatus struct {
 	// SetupRequired True while no User exists; the SPA then shows the first-run screen.
@@ -326,6 +511,17 @@ type ValidationErrors struct {
 	Errors []FieldError `json:"errors"`
 }
 
+// Warning defines model for Warning.
+type Warning struct {
+	// Code `chunk_exceeds_model_limit`: chunk_size is above the embedding Model's
+	// max_input_tokens, so the provider may truncate or refuse long Chunks.
+	Code string `json:"code"`
+
+	// Field The setting it is about, e.g. `chunk_size`.
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
 // Id defines model for Id.
 type Id = openapi_types.UUID
 
@@ -335,6 +531,28 @@ type ValidationFailed = ValidationErrors
 // LogoutParams defines parameters for Logout.
 type LogoutParams struct {
 	RagSession *string `form:"rag_session,omitempty" json:"rag_session,omitempty"`
+}
+
+// ListChunksParams defines parameters for ListChunks.
+type ListChunksParams struct {
+	// Cursor The `next_cursor` of the previous page.
+	Cursor *int `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListDocumentsParams defines parameters for ListDocuments.
+type ListDocumentsParams struct {
+	Status *DocumentStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Cursor The `next_cursor` of the previous page.
+	Cursor *openapi_types.UUID `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int                `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListAllModelsParams defines parameters for ListAllModels.
+type ListAllModelsParams struct {
+	// Type Only Models of this type, e.g. `embedding` for a Knowledge Base's picker.
+	Type *ModelType `form:"type,omitempty" json:"type,omitempty"`
 }
 
 // ListUsersParams defines parameters for ListUsers.
@@ -349,6 +567,15 @@ type AcceptInviteJSONRequestBody = AcceptInvite
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = Credentials
+
+// CreateKnowledgeBaseJSONRequestBody defines body for CreateKnowledgeBase for application/json ContentType.
+type CreateKnowledgeBaseJSONRequestBody = NewKnowledgeBase
+
+// UpdateKnowledgeBaseJSONRequestBody defines body for UpdateKnowledgeBase for application/json ContentType.
+type UpdateKnowledgeBaseJSONRequestBody = KnowledgeBaseUpdate
+
+// CreateTextDocumentJSONRequestBody defines body for CreateTextDocument for application/json ContentType.
+type CreateTextDocumentJSONRequestBody = NewTextDocument
 
 // UpdateModelJSONRequestBody defines body for UpdateModel for application/json ContentType.
 type UpdateModelJSONRequestBody = ModelUpdate
@@ -388,6 +615,36 @@ type ServerInterface interface {
 	// GetMe The User behind the current session
 	// (GET /api/auth/me)
 	GetMe(w http.ResponseWriter, r *http.Request)
+	// GetDocument Get a Document with its status
+	// (GET /api/documents/{id})
+	GetDocument(w http.ResponseWriter, r *http.Request, id Id)
+	// ListChunks List a Document's Chunks in text order
+	// (GET /api/documents/{id}/chunks)
+	ListChunks(w http.ResponseWriter, r *http.Request, id Id, params ListChunksParams)
+	// ListKnowledgeBases List Knowledge Bases, oldest first
+	// (GET /api/knowledge-bases)
+	ListKnowledgeBases(w http.ResponseWriter, r *http.Request)
+	// CreateKnowledgeBase Create a Knowledge Base
+	// (POST /api/knowledge-bases)
+	CreateKnowledgeBase(w http.ResponseWriter, r *http.Request)
+	// DeleteKnowledgeBase Delete a Knowledge Base with its Documents, Chunks and vectors
+	// (DELETE /api/knowledge-bases/{id})
+	DeleteKnowledgeBase(w http.ResponseWriter, r *http.Request, id Id)
+	// GetKnowledgeBase Get a Knowledge Base
+	// (GET /api/knowledge-bases/{id})
+	GetKnowledgeBase(w http.ResponseWriter, r *http.Request, id Id)
+	// UpdateKnowledgeBase Replace a Knowledge Base's settings
+	// (PUT /api/knowledge-bases/{id})
+	UpdateKnowledgeBase(w http.ResponseWriter, r *http.Request, id Id)
+	// ListDocuments List a Knowledge Base's Documents, oldest first
+	// (GET /api/knowledge-bases/{id}/documents)
+	ListDocuments(w http.ResponseWriter, r *http.Request, id Id, params ListDocumentsParams)
+	// CreateTextDocument Add a raw-text Document
+	// (POST /api/knowledge-bases/{id}/documents)
+	CreateTextDocument(w http.ResponseWriter, r *http.Request, id Id)
+	// ListAllModels List the Models of every provider, oldest first, for Model pickers
+	// (GET /api/models)
+	ListAllModels(w http.ResponseWriter, r *http.Request, params ListAllModelsParams)
 	// DeleteModel Delete a Model
 	// (DELETE /api/models/{id})
 	DeleteModel(w http.ResponseWriter, r *http.Request, id Id)
@@ -515,6 +772,320 @@ func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request)
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDocument operation middleware
+func (siw *ServerInterfaceWrapper) GetDocument(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDocument(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListChunks operation middleware
+func (siw *ServerInterfaceWrapper) ListChunks(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListChunksParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListChunks(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListKnowledgeBases operation middleware
+func (siw *ServerInterfaceWrapper) ListKnowledgeBases(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListKnowledgeBases(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateKnowledgeBase operation middleware
+func (siw *ServerInterfaceWrapper) CreateKnowledgeBase(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateKnowledgeBase(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteKnowledgeBase operation middleware
+func (siw *ServerInterfaceWrapper) DeleteKnowledgeBase(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteKnowledgeBase(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetKnowledgeBase operation middleware
+func (siw *ServerInterfaceWrapper) GetKnowledgeBase(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetKnowledgeBase(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateKnowledgeBase operation middleware
+func (siw *ServerInterfaceWrapper) UpdateKnowledgeBase(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateKnowledgeBase(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListDocuments operation middleware
+func (siw *ServerInterfaceWrapper) ListDocuments(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDocumentsParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDocuments(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateTextDocument operation middleware
+func (siw *ServerInterfaceWrapper) CreateTextDocument(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateTextDocument(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAllModels operation middleware
+func (siw *ServerInterfaceWrapper) ListAllModels(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAllModelsParams
+
+	// ------------- Optional query parameter "type" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "type", r.URL.Query(), &params.Type, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "type"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "type", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAllModels(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1028,6 +1599,16 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/{id}/models", wrapper.CreateModel)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/models/{id}", wrapper.DeleteModel)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/models/{id}", wrapper.UpdateModel)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/models", wrapper.ListAllModels)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/knowledge-bases", wrapper.ListKnowledgeBases)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/knowledge-bases", wrapper.CreateKnowledgeBase)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/knowledge-bases/{id}", wrapper.DeleteKnowledgeBase)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/knowledge-bases/{id}", wrapper.GetKnowledgeBase)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/knowledge-bases/{id}", wrapper.UpdateKnowledgeBase)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/knowledge-bases/{id}/documents", wrapper.ListDocuments)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/knowledge-bases/{id}/documents", wrapper.CreateTextDocument)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/documents/{id}", wrapper.GetDocument)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/documents/{id}/chunks", wrapper.ListChunks)
 
 	return m
 }
@@ -1318,6 +1899,631 @@ type GetMedefaultJSONResponse struct {
 }
 
 func (response GetMedefaultJSONResponse) VisitGetMeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDocumentRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type GetDocumentResponseObject interface {
+	VisitGetDocumentResponse(w http.ResponseWriter) error
+}
+
+type GetDocument200JSONResponse Document
+
+func (response GetDocument200JSONResponse) VisitGetDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDocument404JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetDocument404JSONResponse) VisitGetDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDocumentdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetDocumentdefaultJSONResponse) VisitGetDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListChunksRequestObject struct {
+	Id     Id `json:"id"`
+	Params ListChunksParams
+}
+
+type ListChunksResponseObject interface {
+	VisitListChunksResponse(w http.ResponseWriter) error
+}
+
+type ListChunks200JSONResponse ChunkPage
+
+func (response ListChunks200JSONResponse) VisitListChunksResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListChunks404JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListChunks404JSONResponse) VisitListChunksResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListChunks422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response ListChunks422JSONResponse) VisitListChunksResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListChunksdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListChunksdefaultJSONResponse) VisitListChunksResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeBasesRequestObject struct {
+}
+
+type ListKnowledgeBasesResponseObject interface {
+	VisitListKnowledgeBasesResponse(w http.ResponseWriter) error
+}
+
+type ListKnowledgeBases200JSONResponse KnowledgeBaseList
+
+func (response ListKnowledgeBases200JSONResponse) VisitListKnowledgeBasesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeBasesdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListKnowledgeBasesdefaultJSONResponse) VisitListKnowledgeBasesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateKnowledgeBaseRequestObject struct {
+	Body *CreateKnowledgeBaseJSONRequestBody
+}
+
+type CreateKnowledgeBaseResponseObject interface {
+	VisitCreateKnowledgeBaseResponse(w http.ResponseWriter) error
+}
+
+type CreateKnowledgeBase201JSONResponse KnowledgeBase
+
+func (response CreateKnowledgeBase201JSONResponse) VisitCreateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateKnowledgeBase409JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateKnowledgeBase409JSONResponse) VisitCreateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateKnowledgeBase422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response CreateKnowledgeBase422JSONResponse) VisitCreateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateKnowledgeBase502JSONResponse Error
+
+func (response CreateKnowledgeBase502JSONResponse) VisitCreateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateKnowledgeBasedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateKnowledgeBasedefaultJSONResponse) VisitCreateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeBaseRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type DeleteKnowledgeBaseResponseObject interface {
+	VisitDeleteKnowledgeBaseResponse(w http.ResponseWriter) error
+}
+
+type DeleteKnowledgeBase204Response struct {
+}
+
+func (response DeleteKnowledgeBase204Response) VisitDeleteKnowledgeBaseResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteKnowledgeBase404JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeleteKnowledgeBase404JSONResponse) VisitDeleteKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeBasedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeleteKnowledgeBasedefaultJSONResponse) VisitDeleteKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeBaseRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type GetKnowledgeBaseResponseObject interface {
+	VisitGetKnowledgeBaseResponse(w http.ResponseWriter) error
+}
+
+type GetKnowledgeBase200JSONResponse KnowledgeBase
+
+func (response GetKnowledgeBase200JSONResponse) VisitGetKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeBase404JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetKnowledgeBase404JSONResponse) VisitGetKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeBasedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetKnowledgeBasedefaultJSONResponse) VisitGetKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateKnowledgeBaseRequestObject struct {
+	Id   Id `json:"id"`
+	Body *UpdateKnowledgeBaseJSONRequestBody
+}
+
+type UpdateKnowledgeBaseResponseObject interface {
+	VisitUpdateKnowledgeBaseResponse(w http.ResponseWriter) error
+}
+
+type UpdateKnowledgeBase200JSONResponse KnowledgeBase
+
+func (response UpdateKnowledgeBase200JSONResponse) VisitUpdateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateKnowledgeBase404JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateKnowledgeBase404JSONResponse) VisitUpdateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateKnowledgeBase409JSONResponse Error
+
+func (response UpdateKnowledgeBase409JSONResponse) VisitUpdateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateKnowledgeBase422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response UpdateKnowledgeBase422JSONResponse) VisitUpdateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateKnowledgeBasedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response UpdateKnowledgeBasedefaultJSONResponse) VisitUpdateKnowledgeBaseResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDocumentsRequestObject struct {
+	Id     Id `json:"id"`
+	Params ListDocumentsParams
+}
+
+type ListDocumentsResponseObject interface {
+	VisitListDocumentsResponse(w http.ResponseWriter) error
+}
+
+type ListDocuments200JSONResponse DocumentPage
+
+func (response ListDocuments200JSONResponse) VisitListDocumentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDocuments404JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListDocuments404JSONResponse) VisitListDocumentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDocuments422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response ListDocuments422JSONResponse) VisitListDocumentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDocumentsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListDocumentsdefaultJSONResponse) VisitListDocumentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateTextDocumentRequestObject struct {
+	Id   Id `json:"id"`
+	Body *CreateTextDocumentJSONRequestBody
+}
+
+type CreateTextDocumentResponseObject interface {
+	VisitCreateTextDocumentResponse(w http.ResponseWriter) error
+}
+
+type CreateTextDocument202JSONResponse Document
+
+func (response CreateTextDocument202JSONResponse) VisitCreateTextDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateTextDocument404JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateTextDocument404JSONResponse) VisitCreateTextDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateTextDocument413JSONResponse Error
+
+func (response CreateTextDocument413JSONResponse) VisitCreateTextDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateTextDocument422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response CreateTextDocument422JSONResponse) VisitCreateTextDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateTextDocumentdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateTextDocumentdefaultJSONResponse) VisitCreateTextDocumentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllModelsRequestObject struct {
+	Params ListAllModelsParams
+}
+
+type ListAllModelsResponseObject interface {
+	VisitListAllModelsResponse(w http.ResponseWriter) error
+}
+
+type ListAllModels200JSONResponse ModelList
+
+func (response ListAllModels200JSONResponse) VisitListAllModelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllModels422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response ListAllModels422JSONResponse) VisitListAllModelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAllModelsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListAllModelsdefaultJSONResponse) VisitListAllModelsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -2365,6 +3571,36 @@ type StrictServerInterface interface {
 	// GetMe The User behind the current session
 	// (GET /api/auth/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// GetDocument Get a Document with its status
+	// (GET /api/documents/{id})
+	GetDocument(ctx context.Context, request GetDocumentRequestObject) (GetDocumentResponseObject, error)
+	// ListChunks List a Document's Chunks in text order
+	// (GET /api/documents/{id}/chunks)
+	ListChunks(ctx context.Context, request ListChunksRequestObject) (ListChunksResponseObject, error)
+	// ListKnowledgeBases List Knowledge Bases, oldest first
+	// (GET /api/knowledge-bases)
+	ListKnowledgeBases(ctx context.Context, request ListKnowledgeBasesRequestObject) (ListKnowledgeBasesResponseObject, error)
+	// CreateKnowledgeBase Create a Knowledge Base
+	// (POST /api/knowledge-bases)
+	CreateKnowledgeBase(ctx context.Context, request CreateKnowledgeBaseRequestObject) (CreateKnowledgeBaseResponseObject, error)
+	// DeleteKnowledgeBase Delete a Knowledge Base with its Documents, Chunks and vectors
+	// (DELETE /api/knowledge-bases/{id})
+	DeleteKnowledgeBase(ctx context.Context, request DeleteKnowledgeBaseRequestObject) (DeleteKnowledgeBaseResponseObject, error)
+	// GetKnowledgeBase Get a Knowledge Base
+	// (GET /api/knowledge-bases/{id})
+	GetKnowledgeBase(ctx context.Context, request GetKnowledgeBaseRequestObject) (GetKnowledgeBaseResponseObject, error)
+	// UpdateKnowledgeBase Replace a Knowledge Base's settings
+	// (PUT /api/knowledge-bases/{id})
+	UpdateKnowledgeBase(ctx context.Context, request UpdateKnowledgeBaseRequestObject) (UpdateKnowledgeBaseResponseObject, error)
+	// ListDocuments List a Knowledge Base's Documents, oldest first
+	// (GET /api/knowledge-bases/{id}/documents)
+	ListDocuments(ctx context.Context, request ListDocumentsRequestObject) (ListDocumentsResponseObject, error)
+	// CreateTextDocument Add a raw-text Document
+	// (POST /api/knowledge-bases/{id}/documents)
+	CreateTextDocument(ctx context.Context, request CreateTextDocumentRequestObject) (CreateTextDocumentResponseObject, error)
+	// ListAllModels List the Models of every provider, oldest first, for Model pickers
+	// (GET /api/models)
+	ListAllModels(ctx context.Context, request ListAllModelsRequestObject) (ListAllModelsResponseObject, error)
 	// DeleteModel Delete a Model
 	// (DELETE /api/models/{id})
 	DeleteModel(ctx context.Context, request DeleteModelRequestObject) (DeleteModelResponseObject, error)
@@ -2562,6 +3798,285 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMeResponseObject); ok {
 		if err := validResponse.VisitGetMeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDocument operation middleware
+func (sh *strictHandler) GetDocument(w http.ResponseWriter, r *http.Request, id Id) {
+	var request GetDocumentRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetDocument(ctx, request.(GetDocumentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDocument")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDocumentResponseObject); ok {
+		if err := validResponse.VisitGetDocumentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListChunks operation middleware
+func (sh *strictHandler) ListChunks(w http.ResponseWriter, r *http.Request, id Id, params ListChunksParams) {
+	var request ListChunksRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListChunks(ctx, request.(ListChunksRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListChunks")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListChunksResponseObject); ok {
+		if err := validResponse.VisitListChunksResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListKnowledgeBases operation middleware
+func (sh *strictHandler) ListKnowledgeBases(w http.ResponseWriter, r *http.Request) {
+	var request ListKnowledgeBasesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListKnowledgeBases(ctx, request.(ListKnowledgeBasesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListKnowledgeBases")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListKnowledgeBasesResponseObject); ok {
+		if err := validResponse.VisitListKnowledgeBasesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateKnowledgeBase operation middleware
+func (sh *strictHandler) CreateKnowledgeBase(w http.ResponseWriter, r *http.Request) {
+	var request CreateKnowledgeBaseRequestObject
+
+	var body CreateKnowledgeBaseJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateKnowledgeBase(ctx, request.(CreateKnowledgeBaseRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateKnowledgeBase")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateKnowledgeBaseResponseObject); ok {
+		if err := validResponse.VisitCreateKnowledgeBaseResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteKnowledgeBase operation middleware
+func (sh *strictHandler) DeleteKnowledgeBase(w http.ResponseWriter, r *http.Request, id Id) {
+	var request DeleteKnowledgeBaseRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteKnowledgeBase(ctx, request.(DeleteKnowledgeBaseRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteKnowledgeBase")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteKnowledgeBaseResponseObject); ok {
+		if err := validResponse.VisitDeleteKnowledgeBaseResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetKnowledgeBase operation middleware
+func (sh *strictHandler) GetKnowledgeBase(w http.ResponseWriter, r *http.Request, id Id) {
+	var request GetKnowledgeBaseRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetKnowledgeBase(ctx, request.(GetKnowledgeBaseRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetKnowledgeBase")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetKnowledgeBaseResponseObject); ok {
+		if err := validResponse.VisitGetKnowledgeBaseResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateKnowledgeBase operation middleware
+func (sh *strictHandler) UpdateKnowledgeBase(w http.ResponseWriter, r *http.Request, id Id) {
+	var request UpdateKnowledgeBaseRequestObject
+
+	request.Id = id
+
+	var body UpdateKnowledgeBaseJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateKnowledgeBase(ctx, request.(UpdateKnowledgeBaseRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateKnowledgeBase")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateKnowledgeBaseResponseObject); ok {
+		if err := validResponse.VisitUpdateKnowledgeBaseResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListDocuments operation middleware
+func (sh *strictHandler) ListDocuments(w http.ResponseWriter, r *http.Request, id Id, params ListDocumentsParams) {
+	var request ListDocumentsRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListDocuments(ctx, request.(ListDocumentsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListDocuments")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListDocumentsResponseObject); ok {
+		if err := validResponse.VisitListDocumentsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateTextDocument operation middleware
+func (sh *strictHandler) CreateTextDocument(w http.ResponseWriter, r *http.Request, id Id) {
+	var request CreateTextDocumentRequestObject
+
+	request.Id = id
+
+	var body CreateTextDocumentJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateTextDocument(ctx, request.(CreateTextDocumentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateTextDocument")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateTextDocumentResponseObject); ok {
+		if err := validResponse.VisitCreateTextDocumentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAllModels operation middleware
+func (sh *strictHandler) ListAllModels(w http.ResponseWriter, r *http.Request, params ListAllModelsParams) {
+	var request ListAllModelsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAllModels(ctx, request.(ListAllModelsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAllModels")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAllModelsResponseObject); ok {
+		if err := validResponse.VisitListAllModelsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3034,85 +4549,121 @@ func (sh *strictHandler) RegenerateInvite(w http.ResponseWriter, r *http.Request
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"AwA=",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

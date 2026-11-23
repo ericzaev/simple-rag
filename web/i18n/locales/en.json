@@ -72,7 +72,8 @@
     "invite_used": "This invite has already been used",
     "invite_expired": "This invite link has expired",
     "name_taken": "This name is already taken.",
-    "in_use": "In use, cannot be deleted."
+    "in_use": "In use, cannot be deleted.",
+    "upstream_error": "The Model Provider returned an error."
   },
   "common": {
     "retry": "Retry",
@@ -272,5 +273,132 @@
         "done": "Model “{name}” deleted"
       }
     }
+  },
+  "knowledgeBases": {
+    "title": "Knowledge Bases",
+    "add": "Knowledge Base",
+    "loadFailed": "Could not load Knowledge Bases.",
+    "loadOneFailed": "Could not load the Knowledge Base.",
+    "notFound": "Knowledge Base not found: it may have been deleted.",
+    "backToList": "To Knowledge Bases",
+    "empty": "No Knowledge Bases yet",
+    "emptyHint": "A Knowledge Base holds the Documents that apps search for answers.",
+    "emptyAction": "Create a Knowledge Base",
+    "total": "Total: {n}",
+    "subtitle": "Embedding Model: {model} · threshold {threshold}",
+    "showSettings": "Show",
+    "fields": {
+      "name": "Name",
+      "description": "Description",
+      "embeddingModel": "Embedding Model",
+      "documentCount": "Documents",
+      "state": "State",
+      "chunkSize": "Chunk size, tokens",
+      "chunkOverlap": "Overlap, tokens",
+      "separator": "Separator",
+      "scoreThreshold": "Score threshold"
+    },
+    "state": {
+      "ready": "Ready",
+      "warnings": "Check settings"
+    },
+    "separator": {
+      "paragraph": "Paragraph (blank line)",
+      "line": "Line",
+      "sentence": "Sentence"
+    },
+    "warnings": {
+      "chunk_exceeds_model_limit": "Chunk size {size} is above the Embedding Model's max input of {max} tokens: long Chunks may be truncated or refused."
+    },
+    "tabs": {
+      "label": "Knowledge Base sections",
+      "documents": "Documents",
+      "metadataFields": "Metadata Fields",
+      "settings": "Chunking and model",
+      "apiKeys": "API Keys",
+      "soon": "Coming soon"
+    },
+    "form": {
+      "newTitle": "New Knowledge Base",
+      "namePlaceholder": "For example, “Tenders”",
+      "nameTaken": "A Knowledge Base with this name already exists",
+      "showExisting": "Show",
+      "modelHint": "Sets the vector size. Cannot be changed after creation.",
+      "modelLimit": "The Embedding Model accepts up to {n} tokens",
+      "thresholdHint": "0 to 1. Depends on the Embedding Model: e5 typically 0.75–0.9, text-embedding-3 0.2–0.6",
+      "overlapTooBig": "Overlap must be smaller than the chunk size",
+      "noModels": "There is no embedding Model yet. Add one to a Model Provider.",
+      "probeFailed": "The Embedding Model did not answer a probe request. The Knowledge Base was not created.",
+      "create": "Create",
+      "created": "Knowledge Base “{name}” created"
+    },
+    "settings": {
+      "general": "General",
+      "chunking": "Chunking",
+      "search": "Search",
+      "save": "Save",
+      "saved": "Knowledge Base “{name}” saved",
+      "withinLimit": "The Embedding Model accepts up to {n} tokens: the size is within the limit.",
+      "appliesLater": "New chunking settings apply to Documents indexed after saving. Documents already indexed are not re-indexed.",
+      "currentModel": "Current",
+      "dimensions": "Dimensions",
+      "maxInput": "Max tokens",
+      "unknown": "not set",
+      "modelFixed": "Fixed for now. Changing the Embedding Model with re-indexing arrives later."
+    },
+    "delete": {
+      "section": "Delete",
+      "hint": "Deletes all Documents, Chunks and their vectors in Qdrant. This cannot be undone.",
+      "action": "Delete Knowledge Base",
+      "title": "Delete Knowledge Base “{name}”?",
+      "body": "Deletes the Knowledge Base, its Documents ({n}), their Chunks and vectors in Qdrant. This cannot be undone.",
+      "done": "Knowledge Base “{name}” deleted"
+    }
+  },
+  "documents": {
+    "title": "Document",
+    "knowledgeBase": "Knowledge Base",
+    "loadFailed": "Could not load Documents.",
+    "loadOneFailed": "Could not load the Document.",
+    "notFound": "Document not found: it may have been deleted.",
+    "empty": "No Documents yet",
+    "emptyFiltered": "No Documents with this status",
+    "allStatuses": "All statuses",
+    "addText": "Add text",
+    "shown": "Shown: {n}",
+    "chunkCount": "Chunks: {n}",
+    "failed": "Indexing failed",
+    "systemFields": "System Fields",
+    "fields": {
+      "title": "Title",
+      "status": "Status",
+      "chunks": "Chunks",
+      "updated": "Updated"
+    },
+    "status": {
+      "queued": "Queued",
+      "indexing": "Indexing",
+      "ready": "Ready",
+      "failed": "Failed",
+      "needs_metadata": "Needs metadata",
+      "disabled": "Disabled"
+    },
+    "textForm": {
+      "title": "Add text",
+      "description": "A Document from raw text. It is queued for indexing.",
+      "titlePlaceholder": "For example, “Purchasing policy”",
+      "text": "Text",
+      "textHint": "Up to 1,000,000 characters",
+      "submit": "Add",
+      "queued": "Document “{title}” queued for indexing"
+    }
+  },
+  "chunks": {
+    "title": "Chunks",
+    "loadFailed": "Could not load Chunks.",
+    "pending": "Chunks appear once indexing is done.",
+    "empty": "No Chunks",
+    "n": "Chunk {n}",
+    "tokens": "{n} tokens"
   }
 }

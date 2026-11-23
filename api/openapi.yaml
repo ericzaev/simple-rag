@@ -12,7 +12,8 @@ info:
 # Every operation needs a session unless it says `security: []`, and a session
 # operation is admin-only unless it says `x-access: any-session` (open to Admins
 # and Members). Any other or missing `x-access` value means admin-only. A Member
-# calling an admin operation gets 403 `forbidden`.
+# calling an admin operation gets 403 `forbidden`. Request bodies are capped at 1 MiB
+# unless the operation sets `x-max-body-bytes`.
 security:
   - cookieAuth: []
 
@@ -469,7 +470,10 @@ paths:
     put:
       operationId: updateModel
       summary: Replace a Model's name and capabilities
-      description: The type cannot change. Omitted capabilities reset to their defaults. Same rules as `createModel`.
+      description: |
+        The type cannot change. Omitted capabilities reset to their defaults. Same rules as `createModel`.
+        Renaming a Model that Knowledge Bases index with is 409 `in_use` with those Knowledge Bases
+        in `used_by`: their stored vectors came from the old name.
       parameters:
         - $ref: '#/components/parameters/Id'
       requestBody:
@@ -506,6 +510,261 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/models:
+    get:
+      operationId: listAllModels
+      summary: List the Models of every provider, oldest first, for Model pickers
+      parameters:
+        - in: query
+          name: type
+          required: false
+          description: Only Models of this type, e.g. `embedding` for a Knowledge Base's picker.
+          schema:
+            $ref: '#/components/schemas/ModelType'
+      responses:
+        '200':
+          description: The Models
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelList'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/knowledge-bases:
+    get:
+      operationId: listKnowledgeBases
+      summary: List Knowledge Bases, oldest first
+      responses:
+        '200':
+          description: Every Knowledge Base
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeBaseList'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createKnowledgeBase
+      summary: Create a Knowledge Base
+      description: |
+        Embeds a short probe text with the embedding Model to learn its vector size, then creates
+        the Knowledge Base's vector collection. If the probe fails the response is 502
+        `upstream_error` with the provider's reason, and nothing is created.
+        `embedding_model_id` must name an embedding Model (422 `invalid_option` for an unknown id,
+        `not_applicable` for another type). `chunk_overlap` must be below `chunk_size`
+        (422 `out_of_range`). 409 `name_taken` with `existing_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewKnowledgeBase'
+      responses:
+        '201':
+          description: Knowledge Base created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeBase'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '502':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/knowledge-bases/{id}:
+    get:
+      operationId: getKnowledgeBase
+      summary: Get a Knowledge Base
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The Knowledge Base
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeBase'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: updateKnowledgeBase
+      summary: Replace a Knowledge Base's settings
+      description: |
+        The embedding Model cannot be changed here (sending `embedding_model_id` is 422
+        `unknown_field`). New chunking settings apply to Documents indexed from now on;
+        existing Chunks are not re-split. Same rules and errors as `createKnowledgeBase`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KnowledgeBaseUpdate'
+      responses:
+        '200':
+          description: The updated Knowledge Base
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeBase'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteKnowledgeBase
+      summary: Delete a Knowledge Base with its Documents, Chunks and vectors
+      description: Documents and Chunks go at once; the vector collection is dropped by a background job.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/knowledge-bases/{id}/documents:
+    get:
+      operationId: listDocuments
+      summary: List a Knowledge Base's Documents, oldest first
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - in: query
+          name: status
+          required: false
+          schema:
+            $ref: '#/components/schemas/DocumentStatus'
+        - in: query
+          name: cursor
+          required: false
+          description: The `next_cursor` of the previous page.
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of Documents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentPage'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createTextDocument
+      summary: Add a raw-text Document
+      description: |
+        The Document is created `queued` and indexed in the background: poll `getDocument` until
+        its status is `ready` or `failed`. A blank title or text is 422 `required`.
+        The body may be up to 8 MiB (other JSON bodies: 1 MiB), room for the 1,000,000-character
+        text in any script; past it the answer is 413 `payload_too_large`.
+      # A million 3-byte characters plus JSON escapes; read by httpapi's body limit.
+      x-max-body-bytes: 8388608
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewTextDocument'
+      responses:
+        '202':
+          description: Document created and queued for indexing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/documents/{id}:
+    get:
+      operationId: getDocument
+      summary: Get a Document with its status
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The Document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/documents/{id}/chunks:
+    get:
+      operationId: listChunks
+      summary: List a Document's Chunks in text order
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - in: query
+          name: cursor
+          required: false
+          description: The `next_cursor` of the previous page.
+          schema:
+            type: integer
+            minimum: 0
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: One page of Chunks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChunkPage'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
         default:
           $ref: '#/components/responses/Error'
 
@@ -893,7 +1152,7 @@ components:
               description: |
                 Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                 email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                name_taken, in_use, bad_request, not_found, method_not_allowed, payload_too_large, internal.
+                name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal.
             message:
               type: string
             request_id:
@@ -907,6 +1166,242 @@ components:
               items:
                 $ref: '#/components/schemas/ModelUsage'
               description: Set on 409 `in_use`. It can be empty when the database refused the delete before the list could name the user.
+
+    Separator:
+      type: string
+      enum: [paragraph, line, sentence]
+      description: |
+        Where the recursive splitter prefers to cut. `paragraph` tries blank lines, then line
+        breaks, then sentence ends, then spaces; `line` starts at line breaks; `sentence` at
+        sentence ends. A piece that is still too long falls through to the next, finer cut.
+
+    KnowledgeBaseUpdate:
+      type: object
+      additionalProperties: false
+      required: [name, chunk_size, chunk_overlap, separator, score_threshold]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Trimmed; must be unique.
+        description:
+          type: string
+          maxLength: 2000
+          default: ''
+        chunk_size:
+          type: integer
+          minimum: 1
+          maximum: 32768
+          description: Most tokens in one Chunk (estimated, see `Chunk.token_count`).
+        chunk_overlap:
+          type: integer
+          minimum: 0
+          maximum: 32767
+          description: Tokens repeated between neighbouring Chunks; below `chunk_size`.
+        separator:
+          $ref: '#/components/schemas/Separator'
+        score_threshold:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: Search results scoring below this are dropped.
+
+    NewKnowledgeBase:
+      type: object
+      additionalProperties: false
+      required: [name, embedding_model_id, chunk_size, chunk_overlap, separator, score_threshold]
+      description: KnowledgeBaseUpdate plus the embedding Model, which is fixed once created.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+          default: ''
+        embedding_model_id:
+          type: string
+          format: uuid
+        chunk_size:
+          type: integer
+          minimum: 1
+          maximum: 32768
+        chunk_overlap:
+          type: integer
+          minimum: 0
+          maximum: 32767
+        separator:
+          $ref: '#/components/schemas/Separator'
+        score_threshold:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+
+    KnowledgeBase:
+      type: object
+      required: [id, name, description, embedding_model_id, vector_size, chunk_size, chunk_overlap, separator, score_threshold, document_count, warnings, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        embedding_model_id:
+          type: string
+          format: uuid
+        vector_size:
+          type: integer
+          description: The embedding Model's vector dimension, learned when the Knowledge Base was created.
+        chunk_size:
+          type: integer
+        chunk_overlap:
+          type: integer
+        separator:
+          $ref: '#/components/schemas/Separator'
+        score_threshold:
+          type: number
+          format: float
+        document_count:
+          type: integer
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Warning'
+          description: Settings that work but are probably a mistake. Empty when there are none.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Warning:
+      type: object
+      required: [code, field, message]
+      properties:
+        code:
+          type: string
+          description: |
+            `chunk_exceeds_model_limit`: chunk_size is above the embedding Model's
+            max_input_tokens, so the provider may truncate or refuse long Chunks.
+        field:
+          type: string
+          description: The setting it is about, e.g. `chunk_size`.
+        message:
+          type: string
+
+    KnowledgeBaseList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeBase'
+
+    DocumentStatus:
+      type: string
+      enum: [queued, indexing, ready, failed, needs_metadata, disabled]
+      description: |
+        queued: waiting for the index job. indexing: being split and embedded. ready: searchable.
+        failed: indexing gave up; `error` says why. needs_metadata and disabled come with later features.
+
+    NewTextDocument:
+      type: object
+      additionalProperties: false
+      required: [title, text]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000000
+
+    Document:
+      type: object
+      required: [id, knowledge_base_id, title, status, error, chunk_count, content_hash, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        knowledge_base_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        status:
+          $ref: '#/components/schemas/DocumentStatus'
+        error:
+          type: string
+          nullable: true
+          description: Why indexing failed, in words an Admin can act on. Set only when status is `failed`.
+        chunk_count:
+          type: integer
+        content_hash:
+          type: string
+          description: Hex sha256 of the raw text.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    DocumentPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+        next_cursor:
+          type: string
+          format: uuid
+          description: Absent on the last page.
+
+    Chunk:
+      type: object
+      required: [id, position, text, token_count, text_hash]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Stable across re-indexing of the same position.
+        position:
+          type: integer
+          description: 0-based order of the Chunk in its Document.
+        text:
+          type: string
+        token_count:
+          type: integer
+          description: |
+            Estimated tokens, erring high: ¼ per ASCII character, ¾ per 2-byte one such as
+            Cyrillic, 1½ per wider one such as CJK, rounded up.
+        text_hash:
+          type: string
+          description: Hex sha256 of the normalized text (NFKC, lower case, whitespace collapsed).
+
+    ChunkPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Chunk'
+        next_cursor:
+          type: integer
+          description: Absent on the last page.
 
     ValidationErrors:
       type: object

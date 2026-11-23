@@ -1,0 +1,582 @@
+// Package knowledge owns Knowledge Bases, their Documents and Chunks, and indexing:
+// a Document change commits together with its River job, and the job splits, embeds
+// and writes the vectors.
+package knowledge
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
+	"rag-assistant/server/internal/chunk"
+	"rag-assistant/server/internal/db"
+	"rag-assistant/server/internal/provider"
+	"rag-assistant/server/internal/vector"
+)
+
+// ProbeTimeout bounds the embedding call that learns a new Knowledge Base's vector size.
+const ProbeTimeout = 30 * time.Second
+
+// embedBatch is how many Chunks go into one embeddings request.
+const embedBatch = 64
+
+type KnowledgeBase struct {
+	ID               uuid.UUID
+	EmbeddingModelID uuid.UUID
+	VectorSize       int
+	Settings
+	DocumentCount int
+	Warnings      []Warning
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// Settings are what an Admin can change on a Knowledge Base.
+type Settings struct {
+	Name           string
+	Description    string
+	ChunkSize      int // tokens
+	ChunkOverlap   int // tokens
+	Separator      string
+	ScoreThreshold float32
+}
+
+// Warning flags a setting that works but is probably a mistake.
+type Warning struct{ Code, Field, Message string }
+
+type Document struct {
+	ID              uuid.UUID
+	KnowledgeBaseID uuid.UUID
+	Title           string
+	Status          string
+	Error           *string
+	ChunkCount      int
+	ContentHash     string // hex sha256 of the text
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type Chunk struct {
+	ID         uuid.UUID
+	Position   int
+	Text       string
+	TokenCount int
+	TextHash   string // hex
+}
+
+var ErrNotFound = errors.New("not found")
+
+// ErrNameTaken means another Knowledge Base has the name. ExistingID is uuid.Nil when the
+// conflicting row vanished before it could be looked up.
+type ErrNameTaken struct{ ExistingID uuid.UUID }
+
+func (e ErrNameTaken) Error() string { return "a Knowledge Base with this name already exists" }
+
+// ErrEmbedding means the embedding Model could not be called; Message says why.
+type ErrEmbedding struct{ Message string }
+
+func (e ErrEmbedding) Error() string { return e.Message }
+
+type FieldError struct{ Field, Code, Message string }
+
+// ValidationError lists every invalid field at once.
+type ValidationError struct{ Fields []FieldError }
+
+func (e ValidationError) Error() string { return fmt.Sprintf("%d invalid fields", len(e.Fields)) }
+
+type Service struct {
+	pool      *pgxpool.Pool
+	q         *db.Queries
+	providers *provider.Service
+	vectors   *vector.Client
+	queue     *river.Client[pgx.Tx] // insert-only; the jobs package runs the workers
+}
+
+func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client) (*Service, error) {
+	queue, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
+	if err != nil {
+		return nil, fmt.Errorf("creating river insert client: %w", err)
+	}
+	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue}, nil
+}
+
+// IndexDocumentArgs (re)indexes one Document. Re-running it is safe.
+type IndexDocumentArgs struct {
+	DocumentID uuid.UUID `json:"document_id"`
+}
+
+func (IndexDocumentArgs) Kind() string { return "index_document" }
+
+// MaxAttempts: a failure that may pass (Qdrant or the provider briefly down) is retried
+// twice before the Document is marked failed.
+func (IndexDocumentArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
+
+// DropVectorsArgs drops a deleted Knowledge Base's collections and alias.
+type DropVectorsArgs struct {
+	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
+}
+
+func (DropVectorsArgs) Kind() string { return "drop_knowledge_base_vectors" }
+
+func (s *Service) List(ctx context.Context) ([]KnowledgeBase, error) {
+	rows, err := s.q.ListKnowledgeBases(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing knowledge bases: %w", err)
+	}
+	out := make([]KnowledgeBase, len(rows))
+	for i, r := range rows {
+		out[i] = toKnowledgeBase(r.KnowledgeBase, r.MaxInputTokens, r.DocumentCount)
+	}
+	return out, nil
+}
+
+func (s *Service) Get(ctx context.Context, id uuid.UUID) (KnowledgeBase, error) {
+	r, err := s.q.GetKnowledgeBase(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return KnowledgeBase{}, ErrNotFound
+	}
+	if err != nil {
+		return KnowledgeBase{}, fmt.Errorf("loading knowledge base: %w", err)
+	}
+	return toKnowledgeBase(r.KnowledgeBase, r.MaxInputTokens, r.DocumentCount), nil
+}
+
+// Create learns the vector size by embedding a probe text, creates the collection and
+// its alias, then the row. If any step fails nothing is left behind.
+func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (KnowledgeBase, error) {
+	fields := validate(&in)
+	m, target, err := s.providers.Resolve(ctx, modelID)
+	switch {
+	case errors.Is(err, provider.ErrNotFound):
+		fields = append(fields, FieldError{"embedding_model_id", "invalid_option", "no Model has this id"})
+	case err != nil:
+		return KnowledgeBase{}, err
+	case m.Type != provider.TypeEmbedding:
+		fields = append(fields, FieldError{"embedding_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick an embedding Model", m.Name, m.Type)})
+	}
+	if len(fields) > 0 {
+		return KnowledgeBase{}, ValidationError{fields}
+	}
+	if err := s.nameFree(ctx, in.Name); err != nil {
+		return KnowledgeBase{}, err
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+	defer cancel()
+	vecs, err := provider.Embed(pctx, target, []string{"dimension probe"})
+	if err != nil {
+		return KnowledgeBase{}, ErrEmbedding{fmt.Sprintf("could not embed a probe text with %s: %s", m.Name, embedReason(err))}
+	}
+
+	id, err := uuid.NewV7()
+	if err != nil {
+		return KnowledgeBase{}, err
+	}
+	if err := s.vectors.CreateCollection(ctx, id, len(vecs[0])); err != nil {
+		return KnowledgeBase{}, errors.Join(err, s.vectors.DropKnowledgeBase(context.WithoutCancel(ctx), id))
+	}
+	_, err = s.q.CreateKnowledgeBase(ctx, db.CreateKnowledgeBaseParams{
+		ID: id, Name: in.Name, Description: in.Description, EmbeddingModelID: modelID, VectorSize: int32(len(vecs[0])),
+		ChunkSize: int32(in.ChunkSize), ChunkOverlap: int32(in.ChunkOverlap), Separator: in.Separator, ScoreThreshold: in.ScoreThreshold,
+	})
+	if err != nil {
+		if dropErr := s.vectors.DropKnowledgeBase(context.WithoutCancel(ctx), id); dropErr != nil {
+			return KnowledgeBase{}, errors.Join(err, dropErr)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return KnowledgeBase{}, s.nameTaken(ctx, in.Name)
+		}
+		return KnowledgeBase{}, fmt.Errorf("creating knowledge base: %w", err)
+	}
+	return s.Get(ctx, id)
+}
+
+// Update replaces the settings. The embedding Model cannot change here.
+func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (KnowledgeBase, error) {
+	if fields := validate(&in); len(fields) > 0 {
+		return KnowledgeBase{}, ValidationError{fields}
+	}
+	n, err := s.q.UpdateKnowledgeBase(ctx, db.UpdateKnowledgeBaseParams{
+		ID: id, Name: in.Name, Description: in.Description,
+		ChunkSize: int32(in.ChunkSize), ChunkOverlap: int32(in.ChunkOverlap), Separator: in.Separator, ScoreThreshold: in.ScoreThreshold,
+	})
+	if isViolation(err, "23505") {
+		return KnowledgeBase{}, s.nameTaken(ctx, in.Name)
+	}
+	if err != nil {
+		return KnowledgeBase{}, fmt.Errorf("updating knowledge base: %w", err)
+	}
+	if n == 0 {
+		return KnowledgeBase{}, ErrNotFound
+	}
+	return s.Get(ctx, id)
+}
+
+// Delete removes the Knowledge Base with its Documents and Chunks at once, and enqueues
+// dropping its vectors, so a Qdrant outage neither blocks it nor orphans anything.
+func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		n, err := s.q.WithTx(tx).DeleteKnowledgeBase(ctx, id)
+		if err != nil {
+			return fmt.Errorf("deleting knowledge base: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := s.queue.InsertTx(ctx, tx, DropVectorsArgs{id}, nil); err != nil {
+			return fmt.Errorf("enqueueing vector cleanup: %w", err)
+		}
+		return nil
+	})
+}
+
+// DropVectors is the work of a DropVectorsArgs job.
+func (s *Service) DropVectors(ctx context.Context, kbID uuid.UUID) error {
+	return s.vectors.DropKnowledgeBase(ctx, kbID)
+}
+
+// ListDocuments returns up to limit Documents (clamped to 1..200) after cursor, oldest
+// first, only those in status when set, and the cursor of the next page.
+func (s *Service) ListDocuments(ctx context.Context, kbID uuid.UUID, status *string, cursor *uuid.UUID, limit int) ([]Document, *uuid.UUID, error) {
+	if _, err := s.Get(ctx, kbID); err != nil {
+		return nil, nil, err
+	}
+	limit = min(max(limit, 1), 200)
+	rows, err := s.q.ListDocuments(ctx, db.ListDocumentsParams{KbID: kbID, Status: status, Cursor: cursor, Lim: int32(limit + 1)})
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing documents: %w", err)
+	}
+	var next *uuid.UUID
+	if len(rows) > limit {
+		rows = rows[:limit]
+		next = &rows[limit-1].ID
+	}
+	out := make([]Document, len(rows))
+	for i, r := range rows {
+		out[i] = toDocument(db.GetDocumentRow(r))
+	}
+	return out, next, nil
+}
+
+// CreateTextDocument stores a raw-text Document as queued and enqueues its indexing in
+// the same transaction.
+func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title, text string) (Document, error) {
+	title = strings.TrimSpace(title)
+	var fields []FieldError
+	if title == "" {
+		fields = append(fields, FieldError{"title", "required", "title must not be blank"})
+	}
+	if strings.TrimSpace(text) == "" {
+		fields = append(fields, FieldError{"text", "required", "text must not be blank"})
+	}
+	if len(fields) > 0 {
+		return Document{}, ValidationError{fields}
+	}
+	hash := sha256Sum(text)
+	var id uuid.UUID
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		id, err = s.q.WithTx(tx).CreateDocument(ctx, db.CreateDocumentParams{KbID: kbID, Title: title, Text: text, ContentHash: hash})
+		if isViolation(err, "23503") {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("creating document: %w", err)
+		}
+		if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{id}, nil); err != nil {
+			return fmt.Errorf("enqueueing indexing: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Document{}, err
+	}
+	return s.GetDocument(ctx, id)
+}
+
+func (s *Service) GetDocument(ctx context.Context, id uuid.UUID) (Document, error) {
+	r, err := s.q.GetDocument(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Document{}, ErrNotFound
+	}
+	if err != nil {
+		return Document{}, fmt.Errorf("loading document: %w", err)
+	}
+	return toDocument(r), nil
+}
+
+// ListChunks returns up to limit Chunks (clamped to 1..500) after the position cursor, in
+// text order, and the cursor of the next page.
+func (s *Service) ListChunks(ctx context.Context, documentID uuid.UUID, cursor *int, limit int) ([]Chunk, *int, error) {
+	if _, err := s.GetDocument(ctx, documentID); err != nil {
+		return nil, nil, err
+	}
+	limit = min(max(limit, 1), 500)
+	var c *int32
+	if cursor != nil {
+		v := int32(*cursor)
+		c = &v
+	}
+	rows, err := s.q.ListChunks(ctx, db.ListChunksParams{DocumentID: documentID, Cursor: c, Lim: int32(limit + 1)})
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing chunks: %w", err)
+	}
+	var next *int
+	if len(rows) > limit {
+		rows = rows[:limit]
+		p := int(rows[limit-1].Position)
+		next = &p
+	}
+	out := make([]Chunk, len(rows))
+	for i, r := range rows {
+		out[i] = Chunk{r.ID, int(r.Position), r.Text, int(r.TokenCount), hex.EncodeToString(r.TextHash)}
+	}
+	return out, next, nil
+}
+
+// errPermanent marks an indexing failure that retrying cannot fix.
+type errPermanent struct{ reason string }
+
+func (e errPermanent) Error() string { return e.reason }
+
+// IndexDocument is the work of an IndexDocumentArgs job. When indexing fails for good, or
+// on the job's last attempt, it marks the Document failed with a reason and cancels the
+// job; other failures are returned so River retries them.
+func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
+	err := s.index(ctx, id)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// The worker is shutting down: work the job again at the next start, without using up an attempt.
+		return river.JobSnooze(0)
+	}
+	var perm errPermanent
+	if !errors.As(err, &perm) && !lastAttempt {
+		return err
+	}
+	reason := embedReason(err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		reason = "indexing took too long and was stopped"
+	}
+	// The job's context may be what ran out; recording the failure gets its own.
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	// A failed Document keeps no Chunks: some may have been stored without their vectors.
+	ferr := pgx.BeginFunc(fctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.FinishIndexing(fctx, db.FinishIndexingParams{ID: id, Status: "failed", Error: &reason}); err != nil {
+			return err
+		}
+		return q.DeleteChunksFrom(fctx, db.DeleteChunksFromParams{DocumentID: id, Position: 0})
+	})
+	if ferr != nil {
+		return errors.Join(err, ferr)
+	}
+	return river.JobCancel(err)
+}
+
+// InterruptedReason is the error of a Document whose indexing stopped and won't resume.
+const InterruptedReason = "indexing was interrupted; add the Document again"
+
+// FailInterruptedIndexing marks failed, without Chunks, every queued or indexing Document
+// that no index_document job will work any more: its job was discarded because the process
+// died during the last attempt, or finished without settling the status. A job still
+// running in a dead process is first rescued by River, after an hour.
+// River's tables are outside sqlc's schema, so this is plain SQL (ADR 0005).
+func (s *Service) FailInterruptedIndexing(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+WITH failed AS (
+    UPDATE documents d SET status = 'failed', error = $1, updated_at = now()
+    WHERE d.status IN ('queued', 'indexing')
+      AND NOT EXISTS (
+          SELECT 1 FROM river_job j
+          WHERE j.kind = 'index_document' AND j.args->>'document_id' = d.id::text
+            AND j.state NOT IN ('completed', 'cancelled', 'discarded'))
+    RETURNING d.id
+), _ AS (
+    DELETE FROM chunks WHERE document_id IN (SELECT id FROM failed)
+)
+SELECT 1 FROM failed`, InterruptedReason)
+	if err != nil {
+		return 0, fmt.Errorf("failing interrupted indexing: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+func (s *Service) index(ctx context.Context, id uuid.UUID) error {
+	doc, err := s.q.StartIndexing(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // deleted since the job was enqueued
+	}
+	if err != nil {
+		return fmt.Errorf("starting indexing: %w", err)
+	}
+	m, target, err := s.providers.Resolve(ctx, doc.EmbeddingModelID)
+	if err != nil {
+		return fmt.Errorf("resolving the embedding model: %w", err)
+	}
+	chunks := chunk.Split(doc.Text, int(doc.ChunkSize), int(doc.ChunkOverlap), doc.Separator)
+	if len(chunks) == 0 {
+		return errPermanent{"the text has nothing to index"}
+	}
+
+	vecs := make([][]float32, 0, len(chunks))
+	for batch := range slices.Chunk(chunks, embedBatch) {
+		inputs := make([]string, len(batch))
+		for i, c := range batch {
+			inputs[i] = c.Text
+		}
+		v, err := provider.Embed(ctx, target, inputs)
+		if err != nil {
+			var up *provider.UpstreamError
+			if errors.As(err, &up) && up.Status/100 == 4 && up.Status != 408 && up.Status != 429 {
+				return errPermanent{fmt.Sprintf("embedding with %s failed: %s", m.Name, up.Error())}
+			}
+			return fmt.Errorf("embedding with %s: %w", m.Name, err)
+		}
+		vecs = append(vecs, v...)
+	}
+
+	p := db.UpsertChunksParams{DocumentID: id}
+	for i, c := range chunks {
+		p.Positions = append(p.Positions, int32(i))
+		p.Texts = append(p.Texts, c.Text)
+		p.TextHashes = append(p.TextHashes, c.Hash)
+		p.TokenCounts = append(p.TokenCounts, int32(c.Tokens))
+	}
+	points := make([]vector.Point, len(chunks))
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		rows, err := q.UpsertChunks(ctx, p)
+		if err != nil {
+			return fmt.Errorf("storing chunks: %w", err)
+		}
+		for _, r := range rows {
+			points[r.Position] = vector.Point{ChunkID: r.ID, DocumentID: id, Vector: vecs[r.Position]}
+		}
+		return q.DeleteChunksFrom(ctx, db.DeleteChunksFromParams{DocumentID: id, Position: int32(len(chunks))})
+	})
+	if isViolation(err, "23503") {
+		return nil // the Document was deleted mid-way
+	}
+	if err != nil {
+		return err
+	}
+
+	keep := make([]uuid.UUID, len(points))
+	for i, pt := range points {
+		keep[i] = pt.ChunkID
+	}
+	err = s.vectors.Upsert(ctx, doc.KbID, points)
+	if err == nil {
+		err = s.vectors.DeleteDocumentExcept(ctx, doc.KbID, id, keep)
+	}
+	if vector.IsRejected(err) {
+		return errPermanent{fmt.Sprintf("storing the vectors failed: %s", err)}
+	}
+	if err != nil {
+		return err
+	}
+	return s.q.FinishIndexing(ctx, db.FinishIndexingParams{ID: id, Status: "ready"})
+}
+
+// validate trims the settings and checks what the OpenAPI schema cannot.
+func validate(in *Settings) []FieldError {
+	var fields []FieldError
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	if in.Name == "" {
+		fields = append(fields, FieldError{"name", "required", "name must not be blank"})
+	}
+	if in.ChunkOverlap >= in.ChunkSize {
+		fields = append(fields, FieldError{"chunk_overlap", "out_of_range", "chunk_overlap must be below chunk_size"})
+	}
+	return fields
+}
+
+func warnings(chunkSize int, maxInputTokens *int32) []Warning {
+	out := []Warning{}
+	if maxInputTokens != nil && chunkSize > int(*maxInputTokens) {
+		out = append(out, Warning{"chunk_exceeds_model_limit", "chunk_size", fmt.Sprintf(
+			"chunk_size %d is above the embedding Model's max input of %d tokens, so long Chunks may be truncated or refused", chunkSize, *maxInputTokens)})
+	}
+	return out
+}
+
+// embedReason describes a failed model call in words an Admin can act on.
+func embedReason(err error) string {
+	var up *provider.UpstreamError
+	var perm errPermanent
+	switch {
+	case errors.As(err, &perm):
+		return perm.reason
+	case errors.As(err, &up):
+		return up.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the provider did not answer in time"
+	default:
+		return err.Error()
+	}
+}
+
+// nameFree returns ErrNameTaken when a Knowledge Base has the name.
+func (s *Service) nameFree(ctx context.Context, name string) error {
+	id, err := s.q.GetKnowledgeBaseByName(ctx, name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("loading knowledge base by name: %w", err)
+	}
+	return ErrNameTaken{id}
+}
+
+func (s *Service) nameTaken(ctx context.Context, name string) error {
+	if err := s.nameFree(ctx, name); err != nil {
+		return err
+	}
+	return ErrNameTaken{}
+}
+
+func sha256Sum(s string) []byte {
+	h := sha256.Sum256([]byte(s))
+	return h[:]
+}
+
+func isViolation(err error, code string) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == code
+}
+
+func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) KnowledgeBase {
+	return KnowledgeBase{
+		ID: r.ID, EmbeddingModelID: r.EmbeddingModelID, VectorSize: int(r.VectorSize),
+		Settings: Settings{
+			Name: r.Name, Description: r.Description, ChunkSize: int(r.ChunkSize), ChunkOverlap: int(r.ChunkOverlap),
+			Separator: r.Separator, ScoreThreshold: r.ScoreThreshold,
+		},
+		DocumentCount: int(docs), Warnings: warnings(int(r.ChunkSize), maxInputTokens),
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+}
+
+func toDocument(r db.GetDocumentRow) Document {
+	return Document{
+		ID: r.ID, KnowledgeBaseID: r.KbID, Title: r.Title, Status: r.Status, Error: r.Error,
+		ChunkCount: int(r.ChunkCount), ContentHash: hex.EncodeToString(r.ContentHash),
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+}

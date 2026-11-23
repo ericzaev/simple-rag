@@ -22,3 +22,8 @@
 - Add an `UNION ALL` arm with kind `app` to `ListModelUsages` in `server/queries/provider.sql`.
 - Add a test like the one in 04, with `kind:"app"`.
 - Temperature and max tokens are not yet sent by `provider.StreamChat`; add them here.
+- From 04:
+  - Postgres Chunks are written before Qdrant, so a `failed` Document can still have Chunks. Retrieval must keep only Chunks whose Document is `ready`.
+  - Use `provider.Service.Resolve(ctx, modelID)` to get a `Target`.
+  - The models picker is `GET /api/models?type=`.
+- From 04 review: a failed Document may leave Qdrant points behind after its Chunks are deleted. Retrieval must drop any point whose chunk id has no Chunk row of a `ready` Document (spec: "returned chunk ids are checked against Postgres").

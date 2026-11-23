@@ -31,7 +31,8 @@ type FakeOpenAI struct {
 	noStreamUsage      bool
 	apiKey             string
 	stalled            chan string
-	streamError        string // sent mid-stream when set
+	held               chan struct{} // embeddings wait until it is closed
+	streamError        string        // sent mid-stream when set
 	streamCut          bool
 }
 
@@ -108,6 +109,21 @@ func (f *FakeOpenAI) Stall() <-chan string {
 	defer f.mu.Unlock()
 	f.stalled = make(chan string, 16)
 	return f.stalled
+}
+
+// HoldEmbeddings makes every later embeddings request wait until release is called, so a
+// test can observe work in progress (a Document `indexing`).
+func (f *FakeOpenAI) HoldEmbeddings() (release func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := make(chan struct{})
+	f.held = ch
+	return sync.OnceFunc(func() {
+		f.mu.Lock()
+		f.held = nil
+		f.mu.Unlock()
+		close(ch)
+	})
 }
 
 // stall blocks until the client disconnects when Stall is on, and reports whether it did.
@@ -200,6 +216,16 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.stall(r) {
 		return
+	}
+	f.mu.Lock()
+	held := f.held
+	f.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-r.Context().Done():
+			return
+		}
 	}
 	dim := EmbeddingDim
 	if req.Dimensions > 0 {

@@ -13,3 +13,7 @@
 - [ ] Files over the upload limit (50 MB by default) are rejected with 413; Go enforces the body limit itself
 - [ ] Uploading a file whose bytes hash matches an existing Document without External ID in the same Knowledge Base is refused with 409 and the existing id; the UI shows "already uploaded" with a link; a unique index stops concurrent double uploads
 - [ ] The upload form lets the Admin select several files at once
+
+## Comments
+
+- From 04: `documents.content_hash` (hex sha256 of the raw text) is stored, but there is no unique index yet. The dedupe partial unique index `(kb_id, content_hash) WHERE external_id IS NULL` belongs to this ticket.

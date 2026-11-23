@@ -11,6 +11,7 @@ import (
 
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/jobs"
+	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/testkit"
 )
 
@@ -32,7 +33,11 @@ func TestJobEnqueuedInTransactionIsWorkedInProcess(t *testing.T) {
 		SELECT 'old'::bytea, id, now() - interval '1 hour' FROM users UNION ALL
 		SELECT 'new'::bytea, id, now() + interval '1 hour' FROM users`)
 
-	client, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool))
+	kn, err := knowledge.New(pool, nil, nil) // the interrupted-indexing sweep runs on start
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool), kn)
 	if err != nil {
 		t.Fatal(err)
 	}

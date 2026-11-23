@@ -342,8 +342,8 @@ func TestModels_RegisteredWithOneTypeAndFittingCapabilities(t *testing.T) {
 	}
 }
 
-// Nothing references Models until Knowledge Bases (04) and Apps (05) land, so this
-// plants a referencing table to show the RESTRICT backstop turns into 409 in_use.
+// Plants a referencing table the usage list doesn't know, to show the RESTRICT
+// backstop alone still turns into 409 in_use.
 func TestDeletingAModelInUse_IsRefusedEvenWhenOnlyTheDatabaseKnows(t *testing.T) {
 	t.Parallel()
 	a := newAdmin(t)
@@ -415,5 +415,69 @@ func TestRotateMasterKey_ReencryptsEveryProviderKey(t *testing.T) {
 		if !r.Ok {
 			t.Errorf("provider %s under the new master key: %+v", id, r)
 		}
+	}
+}
+
+func TestDeletingOrRenamingAnEmbeddingModelUsedByAKnowledgeBase_IsRefusedWithIt(t *testing.T) {
+	t.Parallel()
+	a := newAdmin(t)
+	p := a.createProvider(map[string]any{"name": "Fake", "base_url": a.app.OpenAI.URL})
+	m := a.createModel(p.Id, map[string]any{"name": "fake-embedding", "type": "embedding"})
+	kb := testkit.Decode[httpapi.KnowledgeBase](t, a.must(http.StatusCreated, "POST", "/api/knowledge-bases", map[string]any{
+		"name": "Contracts", "embedding_model_id": m.Id, "chunk_size": 256, "chunk_overlap": 0, "separator": "paragraph", "score_threshold": 0.5,
+	}))
+	want := []httpapi.ModelUsage{{Kind: "knowledge_base", Id: kb.Id, Name: "Contracts"}}
+
+	for _, path := range []string{"/api/models/" + m.Id.String(), "/api/providers/" + p.Id.String()} {
+		status, b := a.call("DELETE", path, nil)
+		if e := errorOf(t, b); status != http.StatusConflict || e.Error.Code != "in_use" || e.Error.UsedBy == nil || !slices.Equal(*e.Error.UsedBy, want) {
+			t.Errorf("DELETE %s: want 409 in_use used_by %+v, got %d %s", path, want, status, b)
+		}
+	}
+	if list := testkit.Decode[httpapi.ModelList](t, a.must(http.StatusOK, "GET", "/api/providers/"+p.Id.String()+"/models", nil)).Items; len(list) != 1 || !slices.Equal(list[0].UsedBy, want) {
+		t.Errorf("the Model's used_by should list the Knowledge Base: %+v", list)
+	}
+
+	// Renaming would point the stored vectors at another upstream model; other changes are fine.
+	status, b := a.call("PUT", "/api/models/"+m.Id.String(), map[string]any{"name": "text-embedding-3-large"})
+	if e := errorOf(t, b); status != http.StatusConflict || e.Error.Code != "in_use" || e.Error.UsedBy == nil || !slices.Equal(*e.Error.UsedBy, want) {
+		t.Errorf("renaming an indexed Model: want 409 in_use used_by %+v, got %d %s", want, status, b)
+	}
+	if got := testkit.Decode[httpapi.Model](t, a.must(http.StatusOK, "PUT", "/api/models/"+m.Id.String(), map[string]any{"name": "fake-embedding", "max_input_tokens": 8191})); got.MaxInputTokens == nil || *got.MaxInputTokens != 8191 {
+		t.Errorf("changing capabilities without renaming is allowed: %+v", got)
+	}
+	a.must(http.StatusOK, "PUT", "/api/providers/"+p.Id.String(), map[string]any{"name": "Fake", "base_url": "http://other-host:8000/v1"})
+
+	a.must(http.StatusNoContent, "DELETE", "/api/knowledge-bases/"+kb.Id.String(), nil)
+	a.must(http.StatusOK, "PUT", "/api/models/"+m.Id.String(), map[string]any{"name": "text-embedding-3-large"})
+	a.must(http.StatusNoContent, "DELETE", "/api/models/"+m.Id.String(), nil)
+	a.must(http.StatusNoContent, "DELETE", "/api/providers/"+p.Id.String(), nil)
+}
+
+func TestModelPicker_ListsModelsOfEveryProviderFilteredByType(t *testing.T) {
+	t.Parallel()
+	a := newAdmin(t)
+	p1 := a.createProvider(map[string]any{"name": "OpenAI", "base_url": "https://api.openai.com/v1"})
+	p2 := a.createProvider(map[string]any{"name": "Local", "base_url": "http://ollama:11434/v1"})
+	e1 := a.createModel(p1.Id, map[string]any{"name": "text-embedding-3-small", "type": "embedding"})
+	a.createModel(p1.Id, map[string]any{"name": "gpt-4o-mini", "type": "chat"})
+	e2 := a.createModel(p2.Id, map[string]any{"name": "bge-m3", "type": "embedding"})
+
+	ids := func(ms []httpapi.Model) []uuid.UUID {
+		out := make([]uuid.UUID, len(ms))
+		for i, m := range ms {
+			out[i] = m.Id
+		}
+		return out
+	}
+	got := testkit.Decode[httpapi.ModelList](t, a.must(http.StatusOK, "GET", "/api/models?type=embedding", nil)).Items
+	if !slices.Equal(ids(got), []uuid.UUID{e1.Id, e2.Id}) || got[1].ProviderId != p2.Id {
+		t.Errorf("want both embedding Models, oldest first: %+v", got)
+	}
+	if all := testkit.Decode[httpapi.ModelList](t, a.must(http.StatusOK, "GET", "/api/models", nil)).Items; len(all) != 3 {
+		t.Errorf("without a type every Model is listed: %+v", all)
+	}
+	if status, b := a.call("GET", "/api/models?type=rerank", nil); status != http.StatusUnprocessableEntity || fieldCodes(t, b)["type"] != "invalid_option" {
+		t.Errorf("unknown type: want 422, got %d %s", status, b)
 	}
 }

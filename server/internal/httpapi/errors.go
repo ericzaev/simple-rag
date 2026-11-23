@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
 
@@ -124,6 +125,9 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		nameTaken  provider.ErrNameTaken
 		inUse      provider.ErrInUse
 		usedBy     *[]ModelUsage
+		kve        knowledge.ValidationError
+		kbTaken    knowledge.ErrNameTaken
+		embedErr   knowledge.ErrEmbedding
 	)
 	switch {
 	case errors.As(err, &fes):
@@ -132,6 +136,13 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &pve):
 		out := make(fieldErrors, len(pve.Fields))
 		for i, f := range pve.Fields {
+			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: out})
+		return
+	case errors.As(err, &kve):
+		out := make(fieldErrors, len(kve.Fields))
+		for i, f := range kve.Fields {
 			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
 		}
 		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: out})
@@ -164,9 +175,21 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		if nameTaken.ExistingID != uuid.Nil {
 			existingID = &nameTaken.ExistingID
 		}
+	case errors.Is(err, knowledge.ErrNotFound):
+		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
+	case errors.As(err, &kbTaken):
+		he = &httpError{http.StatusConflict, "name_taken", err.Error()}
+		if kbTaken.ExistingID != uuid.Nil {
+			existingID = &kbTaken.ExistingID
+		}
+	case errors.As(err, &embedErr):
+		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
 	case errors.As(err, &inUse):
-		u := toUsages(inUse.UsedBy)
-		he, usedBy = &httpError{http.StatusConflict, "in_use", "in use; remove it from everything listed in used_by first"}, &u
+		u, msg := toUsages(inUse.UsedBy), inUse.Message
+		if msg == "" {
+			msg = "in use; remove it from everything listed in used_by first"
+		}
+		he, usedBy = &httpError{http.StatusConflict, "in_use", msg}, &u
 	default:
 		logger(r.Context()).Error("request failed", "err", err)
 		he = &httpError{http.StatusInternalServerError, "internal", "internal error; quote the request id when reporting it"}

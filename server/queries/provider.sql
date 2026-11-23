@@ -70,14 +70,23 @@ RETURNING *;
 -- name: DeleteModel :execrows
 DELETE FROM models WHERE id = $1;
 
--- Everything that uses one of the given Models, which blocks deleting it. Nothing does yet:
--- each table that gets a RESTRICT foreign key to models replaces or extends the placeholder
--- arm with a UNION ALL, e.g.
---   SELECT embedding_model_id, 'knowledge_base', id, name FROM knowledge_bases
+-- Everything that uses one of the given Models, which blocks deleting it. Each table that
+-- gets a RESTRICT foreign key to models adds an arm with UNION ALL.
 -- name: ListModelUsages :many
 SELECT u.model_id::uuid AS model_id, u.kind::text AS kind, u.id::uuid AS id, u.name::text AS name
 FROM (
-    SELECT NULL::uuid AS model_id, NULL::text AS kind, NULL::uuid AS id, NULL::text AS name WHERE false
+    SELECT embedding_model_id AS model_id, 'knowledge_base' AS kind, id, name FROM knowledge_bases
 ) AS u
 WHERE u.model_id = ANY (sqlc.arg(model_ids)::uuid[])
 ORDER BY u.kind, u.name;
+
+-- Every Model of every provider, for pickers; type filters when set.
+-- name: ListAllModels :many
+SELECT * FROM models
+WHERE sqlc.narg(type)::text IS NULL OR type = sqlc.narg(type)::text
+ORDER BY id;
+
+-- name: GetModelWithProvider :one
+SELECT sqlc.embed(m), p.base_url, p.api_key
+FROM models m JOIN model_providers p ON p.id = m.provider_id
+WHERE m.id = $1;

@@ -2,11 +2,12 @@
 import type { NavigationMenuItem } from '@nuxt/ui'
 
 const { t } = useI18n()
+const route = useRoute()
 
-// The other sections switch on with their tickets.
+// The other sections switch on with their tickets. A Document page belongs to Knowledge Bases too.
 const nav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.apps'), icon: 'i-lucide-layout-grid', to: '/apps' },
-  { label: t('nav.knowledgeBases'), icon: 'i-lucide-book-open', disabled: true },
+  { label: t('nav.knowledgeBases'), icon: 'i-lucide-book-open', to: '/knowledge-bases', active: /^\/(knowledge-bases|documents)(\/|$)/.test(route.path) },
   { label: t('nav.providers'), icon: 'i-lucide-server', to: '/providers' },
   { label: t('nav.users'), icon: 'i-lucide-users', to: '/users' },
 ])

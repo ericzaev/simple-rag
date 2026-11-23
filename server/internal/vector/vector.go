@@ -1,0 +1,167 @@
+// Package vector is the Qdrant access over its REST API. Each Knowledge Base has its own
+// collection, kb_<id>_v<n>, and everything but creating and dropping it goes through the
+// alias kb_<id> (ADR 0004), so a re-index can build v<n+1> and switch the alias.
+package vector
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Point is one Chunk's vector. Its id is the Chunk id.
+type Point struct {
+	ChunkID    uuid.UUID
+	DocumentID uuid.UUID
+	Vector     []float32
+}
+
+type Client struct {
+	base string
+	http *http.Client
+}
+
+func New(baseURL string) *Client {
+	return &Client{base: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: time.Minute}}
+}
+
+func alias(kbID uuid.UUID) string { return "kb_" + kbID.String() }
+
+// CreateCollection creates a new Knowledge Base's first collection and its alias.
+func (c *Client) CreateCollection(ctx context.Context, kbID uuid.UUID, size int) error {
+	name := alias(kbID) + "_v1"
+	err := c.do(ctx, http.MethodPut, "/collections/"+name, map[string]any{
+		"vectors": map[string]any{"size": size, "distance": "Cosine"},
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("creating collection %s: %w", name, err)
+	}
+	err = c.do(ctx, http.MethodPost, "/collections/aliases", map[string]any{
+		"actions": []any{map[string]any{"create_alias": map[string]string{"collection_name": name, "alias_name": alias(kbID)}}},
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("creating alias %s: %w", alias(kbID), err)
+	}
+	return nil
+}
+
+// Upsert writes the points, overwriting any with the same Chunk id.
+func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) error {
+	type point struct {
+		ID      uuid.UUID      `json:"id"`
+		Vector  []float32      `json:"vector"`
+		Payload map[string]any `json:"payload"`
+	}
+	ps := make([]point, len(points))
+	for i, p := range points {
+		ps[i] = point{p.ChunkID, p.Vector, map[string]any{
+			"kb_id": kbID, "document_id": p.DocumentID, "chunk_id": p.ChunkID,
+			"enabled": true, // ponytail: Chunks and Documents can't be disabled yet (ticket 16)
+		}}
+	}
+	for batch := range slices.Chunk(ps, 256) { // keeps each request a few MB even for large vectors
+		if err := c.do(ctx, http.MethodPut, "/collections/"+alias(kbID)+"/points?wait=true", map[string]any{"points": batch}, nil); err != nil {
+			return fmt.Errorf("upserting %d points: %w", len(batch), err)
+		}
+	}
+	return nil
+}
+
+// DeleteDocumentExcept deletes the Document's points other than keep: the Chunks a
+// re-index no longer produces. An empty keep deletes all of them.
+func (c *Client) DeleteDocumentExcept(ctx context.Context, kbID, documentID uuid.UUID, keep []uuid.UUID) error {
+	filter := map[string]any{"must": []any{map[string]any{"key": "document_id", "match": map[string]any{"value": documentID}}}}
+	if len(keep) > 0 {
+		filter["must_not"] = []any{map[string]any{"has_id": keep}}
+	}
+	if err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/delete?wait=true", map[string]any{"filter": filter}, nil); err != nil {
+		return fmt.Errorf("deleting stale points: %w", err)
+	}
+	return nil
+}
+
+// DropKnowledgeBase deletes every collection of the Knowledge Base, which takes its alias
+// with it. Dropping one that is already gone succeeds.
+func (c *Client) DropKnowledgeBase(ctx context.Context, kbID uuid.UUID) error {
+	var out struct {
+		Result struct {
+			Collections []struct{ Name string } `json:"collections"`
+		} `json:"result"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/collections", nil, &out); err != nil {
+		return fmt.Errorf("listing collections: %w", err)
+	}
+	for _, col := range out.Result.Collections {
+		if !strings.HasPrefix(col.Name, alias(kbID)+"_v") {
+			continue
+		}
+		if err := c.do(ctx, http.MethodDelete, "/collections/"+col.Name, nil, nil); err != nil && !isStatus(err, http.StatusNotFound) {
+			return fmt.Errorf("dropping collection %s: %w", col.Name, err)
+		}
+	}
+	return nil
+}
+
+type statusError struct {
+	status int
+	msg    string
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("qdrant answered %d: %s", e.status, e.msg) }
+
+// IsRejected reports whether Qdrant refused the request itself (a 4xx, such as a missing
+// collection or a wrong vector size), which retrying won't fix.
+func IsRejected(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.status/100 == 4
+}
+
+func isStatus(err error, status int) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.status == status
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+		var e struct {
+			Status struct{ Error string } `json:"status"`
+		}
+		msg := strings.TrimSpace(string(raw))
+		if json.Unmarshal(raw, &e) == nil && e.Status.Error != "" {
+			msg = e.Status.Error
+		}
+		return &statusError{res.StatusCode, msg}
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(res.Body).Decode(out)
+}

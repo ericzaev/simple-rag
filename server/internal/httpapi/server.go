@@ -16,6 +16,7 @@ import (
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
 
@@ -28,6 +29,7 @@ type Deps struct {
 	Logger       *slog.Logger
 	Auth         *auth.Service
 	Providers    *provider.Service
+	Knowledge    *knowledge.Service
 	SPA          fs.FS // must hold index.html
 	CookieSecure bool
 }
@@ -43,7 +45,7 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 
-	s := &server{auth: d.Auth, providers: d.Providers, cookieSecure: d.CookieSecure}
+	s := &server{auth: d.Auth, providers: d.Providers, knowledge: d.Knowledge, cookieSecure: d.CookieSecure}
 	strict := NewStrictHandlerWithOptions(s, nil, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 		ResponseErrorHandlerFunc: writeError,
@@ -87,6 +89,7 @@ func chain(h http.Handler, links ...func(http.Handler) http.Handler) http.Handle
 type server struct {
 	auth         *auth.Service
 	providers    *provider.Service
+	knowledge    *knowledge.Service
 	cookieSecure bool
 }
 
@@ -177,10 +180,15 @@ func validate(next http.Handler) http.Handler {
 	})
 }
 
-// ponytail: one JSON limit for the whole API; uploads get their own limit when they land.
+// limitBody caps the request body at maxJSONBody, or at the operation's
+// `x-max-body-bytes` when the spec sets one.
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+		limit := int64(maxJSONBody)
+		if v, ok := routeFrom(r.Context()).route.Operation.Extensions["x-max-body-bytes"].(float64); ok {
+			limit = int64(v)
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }

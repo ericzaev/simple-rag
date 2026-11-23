@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import type { FormSubmitEvent } from '@nuxt/ui'
+import type { z } from 'zod'
+
+// "Нарезка и модель" tab: name, description, chunking and threshold. The embedding Model is fixed for now.
+const props = defineProps<{ knowledgeBase: KnowledgeBase, model?: Model, modelLabel: string }>()
+const emit = defineEmits<{ saved: [kb: KnowledgeBase] }>()
+
+const { t } = useI18n()
+const api = useApi()
+const toast = useToast()
+const showError = useApiErrors()
+
+const schema = computed(() => kbSchema(t).refine(...overlapRule(t)))
+type State = z.output<typeof schema.value>
+const kb = props.knowledgeBase
+const state = reactive({
+  name: kb.name,
+  description: kb.description,
+  chunk_size: kb.chunk_size,
+  chunk_overlap: kb.chunk_overlap,
+  separator: kb.separator,
+  score_threshold: kb.score_threshold,
+})
+const separatorItems = computed(() => separators.map(value => ({ value, label: t(`knowledgeBases.separator.${value}`) })))
+// The chunk-size warning follows the value being edited when the Model's limit is known;
+// otherwise (or for other codes) the server's warnings for the saved settings are shown.
+const liveWarning = computed(() => exceedsLimit(state.chunk_size, props.model))
+const serverWarnings = computed(() => props.knowledgeBase.warnings
+  .filter(w => !(w.code === 'chunk_exceeds_model_limit' && props.model?.max_input_tokens))
+  .map(w => warningText(t, w, props.knowledgeBase.chunk_size, props.model)))
+
+const form = useTemplateRef('form')
+const duplicateId = ref<string>()
+watch(() => state.name, () => (duplicateId.value = undefined))
+
+async function save(e: FormSubmitEvent<State>) {
+  const { data, error } = await api.PUT('/api/knowledge-bases/{id}', { params: { path: { id: props.knowledgeBase.id } }, body: e.data })
+  if (!data) {
+    const body = errorBody(error)
+    if (body?.code === 'name_taken') {
+      form.value?.setErrors([{ name: 'name', message: t('knowledgeBases.form.nameTaken') }])
+      duplicateId.value = body.existing_id
+    }
+    else showError(error, form.value ?? undefined)
+    return
+  }
+  toast.add({ color: 'success', title: t('knowledgeBases.settings.saved', { name: data.name }) })
+  emit('saved', data)
+}
+
+const deleteOpen = ref(false)
+async function deleted() {
+  toast.add({ color: 'success', title: t('knowledgeBases.delete.done', { name: props.knowledgeBase.name }) })
+  await navigateTo('/knowledge-bases')
+}
+</script>
+
+<template>
+  <div class="mt-6 flex flex-wrap items-start gap-6">
+    <UForm
+      ref="form"
+      novalidate
+      :schema="schema"
+      :state="state"
+      class="flex min-w-0 flex-[999_1_560px] flex-col gap-6"
+      @submit="save"
+    >
+      <UCard variant="outline">
+        <template #header>
+          <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.settings.general') }}</h2>
+        </template>
+        <div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+          <UFormField :label="t('knowledgeBases.fields.name')" name="name">
+            <UInput v-model="state.name" autocomplete="off" class="w-full" />
+            <template #error="{ error }">
+              {{ error }}
+              <ULink v-if="duplicateId" :to="`/knowledge-bases/${duplicateId}`" raw class="link">{{ t('knowledgeBases.form.showExisting') }}</ULink>
+            </template>
+          </UFormField>
+          <UFormField :label="t('knowledgeBases.fields.description')" name="description">
+            <UInput v-model="state.description" autocomplete="off" class="w-full" />
+          </UFormField>
+        </div>
+      </UCard>
+
+      <UCard variant="outline">
+        <template #header>
+          <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.settings.chunking') }}</h2>
+        </template>
+        <div class="grid grid-cols-1 gap-5 sm:grid-cols-3">
+          <UFormField :label="t('knowledgeBases.fields.chunkSize')" name="chunk_size">
+            <UInput v-model="state.chunk_size" type="number" min="1" max="32768" step="1" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('knowledgeBases.fields.chunkOverlap')" name="chunk_overlap">
+            <UInput v-model="state.chunk_overlap" type="number" min="0" step="1" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('knowledgeBases.fields.separator')" name="separator">
+            <USelect v-model="state.separator" :items="separatorItems" class="w-full" />
+          </UFormField>
+        </div>
+        <UAlert
+          v-if="liveWarning"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="t('knowledgeBases.warnings.chunk_exceeds_model_limit', { size: state.chunk_size, max: model?.max_input_tokens })"
+          class="mt-4"
+          role="status"
+        />
+        <UAlert
+          v-for="text in serverWarnings"
+          :key="text"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="text"
+          class="mt-4"
+          role="status"
+        />
+        <p v-if="!liveWarning && model?.max_input_tokens" class="mt-4 text-xs text-muted">
+          {{ t('knowledgeBases.settings.withinLimit', { n: model.max_input_tokens }) }}
+        </p>
+        <UAlert color="info" variant="subtle" icon="i-lucide-info" :description="t('knowledgeBases.settings.appliesLater')" class="mt-4" role="status" />
+      </UCard>
+
+      <UCard variant="outline">
+        <template #header>
+          <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.settings.search') }}</h2>
+        </template>
+        <div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+          <UFormField :label="t('knowledgeBases.fields.scoreThreshold')" name="score_threshold" :help="t('knowledgeBases.form.thresholdHint')">
+            <UInput v-model="state.score_threshold" type="number" min="0" max="1" step="0.01" class="w-full" />
+          </UFormField>
+        </div>
+      </UCard>
+
+      <div>
+        <UButton type="submit" loading-auto>{{ t('knowledgeBases.settings.save') }}</UButton>
+      </div>
+
+      <UCard variant="outline">
+        <template #header>
+          <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.delete.section') }}</h2>
+        </template>
+        <p class="mb-4 text-[13px] text-toned">{{ t('knowledgeBases.delete.hint') }}</p>
+        <UButton color="error" variant="outline" @click="deleteOpen = true">{{ t('knowledgeBases.delete.action') }}</UButton>
+      </UCard>
+    </UForm>
+
+    <UCard variant="outline" class="min-w-0 flex-[1_1_360px]" :ui="{ body: 'p-0 sm:p-0' }">
+      <template #header>
+        <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.fields.embeddingModel') }}</h2>
+      </template>
+      <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.currentModel') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2">{{ modelLabel }}</dd>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.dimensions') }}</dt>
+        <dd class="border-t border-default px-3.5 py-2 tabular-nums">{{ knowledgeBase.vector_size }}</dd>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.maxInput') }}</dt>
+        <dd class="border-t border-default px-3.5 py-2 tabular-nums">{{ model?.max_input_tokens ?? t('knowledgeBases.settings.unknown') }}</dd>
+      </dl>
+      <p class="border-t border-default px-5 py-4 text-xs text-muted">{{ t('knowledgeBases.settings.modelFixed') }}</p>
+    </UCard>
+
+    <ProvidersDeleteConfirm
+      v-model:open="deleteOpen"
+      :title="t('knowledgeBases.delete.title', { name: knowledgeBase.name })"
+      :description="t('knowledgeBases.delete.body', { n: knowledgeBase.document_count })"
+      :remove="() => api.DELETE('/api/knowledge-bases/{id}', { params: { path: { id: knowledgeBase.id } } })"
+      @deleted="deleted"
+    />
+  </div>
+</template>

@@ -72,7 +72,8 @@
     "invite_used": "Приглашение уже использовано",
     "invite_expired": "Срок действия ссылки истёк",
     "name_taken": "Такое название уже есть.",
-    "in_use": "Используется — удалить нельзя."
+    "in_use": "Используется — удалить нельзя.",
+    "upstream_error": "Провайдер моделей вернул ошибку."
   },
   "common": {
     "retry": "Повторить",
@@ -272,5 +273,132 @@
         "done": "Модель «{name}» удалена"
       }
     }
+  },
+  "knowledgeBases": {
+    "title": "Базы знаний",
+    "add": "База знаний",
+    "loadFailed": "Не удалось загрузить базы знаний.",
+    "loadOneFailed": "Не удалось загрузить базу знаний.",
+    "notFound": "База знаний не найдена: возможно, её удалили.",
+    "backToList": "К базам знаний",
+    "empty": "Баз знаний пока нет",
+    "emptyHint": "База знаний хранит документы, по которым приложения ищут ответы.",
+    "emptyAction": "Создать базу знаний",
+    "total": "Всего: {n}",
+    "subtitle": "Embedding Model: {model} · threshold {threshold}",
+    "showSettings": "Показать",
+    "fields": {
+      "name": "Название",
+      "description": "Описание",
+      "embeddingModel": "Embedding Model",
+      "documentCount": "Документов",
+      "state": "Состояние",
+      "chunkSize": "Размер Chunk, токенов",
+      "chunkOverlap": "Перекрытие, токенов",
+      "separator": "Разделитель",
+      "scoreThreshold": "Score threshold"
+    },
+    "state": {
+      "ready": "Готова",
+      "warnings": "Проверьте настройки"
+    },
+    "separator": {
+      "paragraph": "Абзац (пустая строка)",
+      "line": "Строка",
+      "sentence": "Предложение"
+    },
+    "warnings": {
+      "chunk_exceeds_model_limit": "Размер Chunk {size} токенов больше, чем принимает Embedding Model ({max}): длинные Chunk могут обрезаться или не приниматься."
+    },
+    "tabs": {
+      "label": "Разделы базы знаний",
+      "documents": "Документы",
+      "metadataFields": "Поля метаданных",
+      "settings": "Нарезка и модель",
+      "apiKeys": "API-ключи",
+      "soon": "Скоро"
+    },
+    "form": {
+      "newTitle": "Новая база знаний",
+      "namePlaceholder": "Например, «Тендеры»",
+      "nameTaken": "База знаний с таким названием уже есть",
+      "showExisting": "Показать",
+      "modelHint": "Определяет размерность векторов. После создания не меняется.",
+      "modelLimit": "Embedding Model принимает до {n} токенов",
+      "thresholdHint": "От 0 до 1. Порог зависит от Embedding Model: у e5 типичные значения 0.75–0.9, у text-embedding-3 — 0.2–0.6",
+      "overlapTooBig": "Перекрытие должно быть меньше размера Chunk",
+      "noModels": "Нет ни одной embedding-модели. Добавьте её у провайдера моделей.",
+      "probeFailed": "Embedding Model не ответила на пробный запрос. База знаний не создана.",
+      "create": "Создать",
+      "created": "База знаний «{name}» создана"
+    },
+    "settings": {
+      "general": "Основное",
+      "chunking": "Нарезка",
+      "search": "Поиск",
+      "save": "Сохранить",
+      "saved": "База знаний «{name}» сохранена",
+      "withinLimit": "Embedding Model принимает до {n} токенов — размер в пределах лимита.",
+      "appliesLater": "Новые настройки нарезки применятся к документам, проиндексированным после сохранения. Уже готовые документы не переиндексируются.",
+      "currentModel": "Текущая",
+      "dimensions": "Измерений",
+      "maxInput": "Макс. токенов",
+      "unknown": "не указано",
+      "modelFixed": "Не меняется. Смена Embedding Model с переиндексацией появится позже."
+    },
+    "delete": {
+      "section": "Удаление",
+      "hint": "Удалит все документы, Chunk и векторы в Qdrant. Это нельзя отменить.",
+      "action": "Удалить базу знаний",
+      "title": "Удалить базу знаний «{name}»?",
+      "body": "Удалит базу знаний, её документы ({n}), их Chunk и векторы в Qdrant. Это нельзя отменить.",
+      "done": "База знаний «{name}» удалена"
+    }
+  },
+  "documents": {
+    "title": "Документ",
+    "knowledgeBase": "База знаний",
+    "loadFailed": "Не удалось загрузить документы.",
+    "loadOneFailed": "Не удалось загрузить документ.",
+    "notFound": "Документ не найден: возможно, его удалили.",
+    "empty": "Документов пока нет",
+    "emptyFiltered": "Нет документов с этим статусом",
+    "allStatuses": "Все статусы",
+    "addText": "Добавить текст",
+    "shown": "Показано: {n}",
+    "chunkCount": "Chunk: {n}",
+    "failed": "Индексация не удалась",
+    "systemFields": "Системные поля",
+    "fields": {
+      "title": "Название",
+      "status": "Статус",
+      "chunks": "Chunk",
+      "updated": "Обновлён"
+    },
+    "status": {
+      "queued": "В очереди",
+      "indexing": "Индексируется",
+      "ready": "Готов",
+      "failed": "Ошибка",
+      "needs_metadata": "Требует метаданных",
+      "disabled": "Отключён"
+    },
+    "textForm": {
+      "title": "Добавить текст",
+      "description": "Документ из текста: он встанет в очередь на индексацию.",
+      "titlePlaceholder": "Например, «Регламент закупок»",
+      "text": "Текст",
+      "textHint": "До 1 000 000 символов",
+      "submit": "Добавить",
+      "queued": "Документ «{title}» в очереди на индексацию"
+    }
+  },
+  "chunks": {
+    "title": "Chunk",
+    "loadFailed": "Не удалось загрузить Chunk.",
+    "pending": "Chunk появятся после индексации.",
+    "empty": "Chunk нет",
+    "n": "Chunk {n}",
+    "tokens": "токенов: {n}"
   }
 }

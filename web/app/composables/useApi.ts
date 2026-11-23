@@ -5,6 +5,10 @@ export type Provider = components['schemas']['Provider']
 export type Model = components['schemas']['Model']
 export type ModelUsage = components['schemas']['ModelUsage']
 export type ConnectionTestResult = components['schemas']['ConnectionTestResult']
+export type KnowledgeBase = components['schemas']['KnowledgeBase']
+// Not `Document`: that name is the DOM's global type.
+export type KbDocument = components['schemas']['Document']
+export type Chunk = components['schemas']['Chunk']
 type ErrorBody = components['schemas']['Error']['error']
 type FieldError = components['schemas']['FieldError']
 

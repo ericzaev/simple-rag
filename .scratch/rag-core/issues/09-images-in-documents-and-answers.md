@@ -13,3 +13,7 @@
 - [ ] The chat context includes markers and the prompt tells the model to copy a relevant marker; markers in the answer that don't belong to retrieved Chunks are removed
 - [ ] The UI renders markers as images inside answers and shows Image thumbnails in citations
 - [ ] Deleting a Document deletes its Images
+
+## Comments
+
+- From 04: the splitter in the `chunk` module has no Image-marker protection yet; it belongs to this ticket.

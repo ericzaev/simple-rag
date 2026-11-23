@@ -1,0 +1,81 @@
+-- name: ListKnowledgeBases :many
+SELECT sqlc.embed(kb), m.max_input_tokens,
+       (SELECT count(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count
+FROM knowledge_bases kb JOIN models m ON m.id = kb.embedding_model_id
+ORDER BY kb.id;
+
+-- name: GetKnowledgeBase :one
+SELECT sqlc.embed(kb), m.max_input_tokens,
+       (SELECT count(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count
+FROM knowledge_bases kb JOIN models m ON m.id = kb.embedding_model_id
+WHERE kb.id = $1;
+
+-- name: GetKnowledgeBaseByName :one
+SELECT id FROM knowledge_bases WHERE name = $1;
+
+-- name: CreateKnowledgeBase :one
+INSERT INTO knowledge_bases (id, name, description, embedding_model_id, vector_size, chunk_size, chunk_overlap, separator, score_threshold)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (name) DO NOTHING
+RETURNING id;
+
+-- name: UpdateKnowledgeBase :execrows
+UPDATE knowledge_bases SET
+    name = $2, description = $3, chunk_size = $4, chunk_overlap = $5, separator = $6, score_threshold = $7,
+    updated_at = now()
+WHERE id = $1;
+
+-- name: DeleteKnowledgeBase :execrows
+DELETE FROM knowledge_bases WHERE id = $1;
+
+-- name: ListDocuments :many
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.status, d.error, d.created_at, d.updated_at,
+       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
+FROM documents d
+WHERE d.kb_id = sqlc.arg(kb_id)
+  AND (sqlc.narg(status)::text IS NULL OR d.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(cursor)::uuid IS NULL OR d.id > sqlc.narg(cursor)::uuid)
+ORDER BY d.id
+LIMIT sqlc.arg(lim);
+
+-- name: GetDocument :one
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.status, d.error, d.created_at, d.updated_at,
+       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
+FROM documents d
+WHERE d.id = $1;
+
+-- name: CreateDocument :one
+INSERT INTO documents (kb_id, title, text, content_hash)
+VALUES ($1, $2, $3, $4)
+RETURNING id;
+
+-- Everything the index job needs, or no row when the Document is gone.
+-- name: StartIndexing :one
+UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
+FROM knowledge_bases kb
+WHERE d.id = $1 AND kb.id = d.kb_id
+RETURNING d.text, d.kb_id, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator;
+
+-- name: FinishIndexing :exec
+UPDATE documents SET status = sqlc.arg(status), error = sqlc.narg(error), updated_at = now()
+WHERE id = sqlc.arg(id);
+
+-- Re-indexing keeps each position's id, so its vector is overwritten rather than duplicated.
+-- name: UpsertChunks :many
+INSERT INTO chunks (document_id, position, text, text_hash, token_count)
+-- Set-returning functions in one SELECT list advance together, zipping the arrays.
+SELECT sqlc.arg(document_id)::uuid, unnest(sqlc.arg(positions)::int[]), unnest(sqlc.arg(texts)::text[]),
+       unnest(sqlc.arg(text_hashes)::bytea[]), unnest(sqlc.arg(token_counts)::int[])
+ON CONFLICT (document_id, position) DO UPDATE SET
+    text = excluded.text, text_hash = excluded.text_hash, token_count = excluded.token_count, updated_at = now()
+RETURNING id, position;
+
+-- name: DeleteChunksFrom :exec
+DELETE FROM chunks WHERE document_id = $1 AND position >= $2;
+
+-- name: ListChunks :many
+SELECT id, position, text, text_hash, token_count FROM chunks
+WHERE document_id = sqlc.arg(document_id)
+  AND (sqlc.narg(cursor)::int IS NULL OR position > sqlc.narg(cursor)::int)
+ORDER BY position
+LIMIT sqlc.arg(lim);

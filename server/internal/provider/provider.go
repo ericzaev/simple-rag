@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,8 +101,12 @@ type ErrNameTaken struct{ ExistingID uuid.UUID }
 
 func (e ErrNameTaken) Error() string { return "the name is already taken" }
 
-// ErrInUse refuses a delete. UsedBy can be empty when only the database's foreign key caught it.
-type ErrInUse struct{ UsedBy []Usage }
+// ErrInUse refuses a delete, or a rename of a Model Knowledge Bases index with. UsedBy can
+// be empty when only the database's foreign key caught it. Message, when set, says why.
+type ErrInUse struct {
+	UsedBy  []Usage
+	Message string
+}
 
 func (e ErrInUse) Error() string { return "the Model is in use" }
 
@@ -284,6 +289,36 @@ func (s *Service) ListModels(ctx context.Context, providerID uuid.UUID) ([]Model
 	if err != nil {
 		return nil, fmt.Errorf("listing models: %w", err)
 	}
+	return s.withUsages(ctx, rows)
+}
+
+// ListAllModels lists the Models of every provider, only those of typ when it is set.
+func (s *Service) ListAllModels(ctx context.Context, typ *ModelType) ([]Model, error) {
+	rows, err := s.q.ListAllModels(ctx, (*string)(typ))
+	if err != nil {
+		return nil, fmt.Errorf("listing models: %w", err)
+	}
+	return s.withUsages(ctx, rows)
+}
+
+// Resolve returns the Model and the Target that reaches it, with its provider's key decrypted.
+func (s *Service) Resolve(ctx context.Context, modelID uuid.UUID) (Model, Target, error) {
+	r, err := s.q.GetModelWithProvider(ctx, modelID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Model{}, Target{}, ErrNotFound
+	}
+	if err != nil {
+		return Model{}, Target{}, fmt.Errorf("loading model: %w", err)
+	}
+	key, err := s.open(r.Model.ProviderID, r.ApiKey)
+	if err != nil {
+		return Model{}, Target{}, err
+	}
+	m := toModel(r.Model)
+	return m, Target{BaseURL: r.BaseUrl, APIKey: key, Model: m.Name, StructuredOutput: m.StructuredOutput, StreamUsage: m.StreamUsage}, nil
+}
+
+func (s *Service) withUsages(ctx context.Context, rows []db.Model) ([]Model, error) {
 	ids := make([]uuid.UUID, len(rows))
 	for i, r := range rows {
 		ids[i] = r.ID
@@ -337,6 +372,11 @@ func (s *Service) UpdateModel(ctx context.Context, id uuid.UUID, in ModelInput) 
 	if err := validateModel(&in); err != nil {
 		return Model{}, err
 	}
+	if in.Name != cur.Name {
+		if err := s.refuseRenameOfIndexed(ctx, id); err != nil {
+			return Model{}, err
+		}
+	}
 	row, err := s.q.UpdateModel(ctx, db.UpdateModelParams{
 		ID: id, Name: in.Name, StructuredOutput: in.StructuredOutput, StreamUsage: in.StreamUsage,
 		MaxInputTokens: int32p(in.MaxInputTokens), MaxFileSizeBytes: in.MaxFileSizeBytes,
@@ -385,6 +425,21 @@ func (s *Service) deleteUnlessUsed(ctx context.Context, modelIDs []uuid.UUID, de
 		return ErrNotFound
 	}
 	return nil
+}
+
+// refuseRenameOfIndexed refuses renaming a Model that Knowledge Bases index with: another
+// upstream model would give vectors of another meaning, or size, than those stored.
+// Changing the provider's base URL stays allowed: the same model on a new host.
+func (s *Service) refuseRenameOfIndexed(ctx context.Context, id uuid.UUID) error {
+	used, err := s.modelUsages(ctx, id)
+	if err != nil {
+		return err
+	}
+	kbs := slices.DeleteFunc(used, func(u Usage) bool { return u.Kind != "knowledge_base" })
+	if len(kbs) == 0 {
+		return nil
+	}
+	return ErrInUse{UsedBy: kbs, Message: "Knowledge Bases are indexed with this Model, so its name cannot change; change their embedding Model instead"}
 }
 
 func inUse(rows []db.ListModelUsagesRow) ErrInUse {

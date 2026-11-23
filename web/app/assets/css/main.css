@@ -64,3 +64,17 @@ body {
   font-size: 14px;
   line-height: 1.6;
 }
+
+/* Shared looks for plain links, route tabs and a failed row's reason, so pages carry no colors of their own. */
+@utility link {
+  @apply text-primary hover:text-clarity-700;
+}
+@utility tab-active {
+  @apply font-medium text-highlighted shadow-[inset_0_-3px_0_var(--ui-primary)];
+}
+@utility tab-inactive {
+  @apply text-muted hover:text-highlighted;
+}
+@utility text-failure {
+  @apply text-bad-text;
+}

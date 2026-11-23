@@ -175,6 +175,38 @@ func (q *Queries) GetModelByName(ctx context.Context, arg GetModelByNameParams) 
 	return i, err
 }
 
+const getModelWithProvider = `-- name: GetModelWithProvider :one
+SELECT m.id, m.provider_id, m.name, m.type, m.structured_output, m.stream_usage, m.max_input_tokens, m.max_file_size_bytes, m.created_at, m.updated_at, p.base_url, p.api_key
+FROM models m JOIN model_providers p ON p.id = m.provider_id
+WHERE m.id = $1
+`
+
+type GetModelWithProviderRow struct {
+	Model   Model
+	BaseUrl string
+	ApiKey  []byte
+}
+
+func (q *Queries) GetModelWithProvider(ctx context.Context, id uuid.UUID) (GetModelWithProviderRow, error) {
+	row := q.db.QueryRow(ctx, getModelWithProvider, id)
+	var i GetModelWithProviderRow
+	err := row.Scan(
+		&i.Model.ID,
+		&i.Model.ProviderID,
+		&i.Model.Name,
+		&i.Model.Type,
+		&i.Model.StructuredOutput,
+		&i.Model.StreamUsage,
+		&i.Model.MaxInputTokens,
+		&i.Model.MaxFileSizeBytes,
+		&i.Model.CreatedAt,
+		&i.Model.UpdatedAt,
+		&i.BaseUrl,
+		&i.ApiKey,
+	)
+	return i, err
+}
+
 const getProvider = `-- name: GetProvider :one
 SELECT id, name, base_url, api_key, api_key_mask, created_at, updated_at FROM model_providers WHERE id = $1
 `
@@ -213,6 +245,44 @@ func (q *Queries) GetProviderByName(ctx context.Context, name string) (ModelProv
 	return i, err
 }
 
+const listAllModels = `-- name: ListAllModels :many
+SELECT id, provider_id, name, type, structured_output, stream_usage, max_input_tokens, max_file_size_bytes, created_at, updated_at FROM models
+WHERE $1::text IS NULL OR type = $1::text
+ORDER BY id
+`
+
+// Every Model of every provider, for pickers; type filters when set.
+func (q *Queries) ListAllModels(ctx context.Context, type_ *string) ([]Model, error) {
+	rows, err := q.db.Query(ctx, listAllModels, type_)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Model
+	for rows.Next() {
+		var i Model
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProviderID,
+			&i.Name,
+			&i.Type,
+			&i.StructuredOutput,
+			&i.StreamUsage,
+			&i.MaxInputTokens,
+			&i.MaxFileSizeBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listModelIDs = `-- name: ListModelIDs :many
 SELECT id FROM models WHERE provider_id = $1
 `
@@ -240,7 +310,7 @@ func (q *Queries) ListModelIDs(ctx context.Context, providerID uuid.UUID) ([]uui
 const listModelUsages = `-- name: ListModelUsages :many
 SELECT u.model_id::uuid AS model_id, u.kind::text AS kind, u.id::uuid AS id, u.name::text AS name
 FROM (
-    SELECT NULL::uuid AS model_id, NULL::text AS kind, NULL::uuid AS id, NULL::text AS name WHERE false
+    SELECT embedding_model_id AS model_id, 'knowledge_base' AS kind, id, name FROM knowledge_bases
 ) AS u
 WHERE u.model_id = ANY ($1::uuid[])
 ORDER BY u.kind, u.name
@@ -253,11 +323,8 @@ type ListModelUsagesRow struct {
 	Name    string
 }
 
-// Everything that uses one of the given Models, which blocks deleting it. Nothing does yet:
-// each table that gets a RESTRICT foreign key to models replaces or extends the placeholder
-// arm with a UNION ALL, e.g.
-//
-//	SELECT embedding_model_id, 'knowledge_base', id, name FROM knowledge_bases
+// Everything that uses one of the given Models, which blocks deleting it. Each table that
+// gets a RESTRICT foreign key to models adds an arm with UNION ALL.
 func (q *Queries) ListModelUsages(ctx context.Context, modelIds []uuid.UUID) ([]ListModelUsagesRow, error) {
 	rows, err := q.db.Query(ctx, listModelUsages, modelIds)
 	if err != nil {

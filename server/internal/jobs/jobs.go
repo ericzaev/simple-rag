@@ -14,13 +14,17 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/knowledge"
 )
 
 // New builds the River client with every worker registered. Call Start to work jobs.
 // On Stop, running jobs get SoftStopTimeout to finish before their contexts are cancelled.
-func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service) (*river.Client[pgx.Tx], error) {
+func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *knowledge.Service) (*river.Client[pgx.Tx], error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &purgeSessionsWorker{auth: authSvc})
+	river.AddWorker(workers, &indexDocumentWorker{kn: kn})
+	river.AddWorker(workers, &dropVectorsWorker{kn: kn})
+	river.AddWorker(workers, &failInterruptedWorker{kn: kn})
 	c, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger:          logger,
 		SoftStopTimeout: SoftStopTimeout,
@@ -29,6 +33,9 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service) (*river
 		PeriodicJobs: []*river.PeriodicJob{
 			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
 				return PurgeSessionsArgs{}, nil
+			}, &river.PeriodicJobOpts{RunOnStart: true}),
+			river.NewPeriodicJob(river.PeriodicInterval(5*time.Minute), func() (river.JobArgs, *river.InsertOpts) {
+				return FailInterruptedIndexingArgs{}, nil
 			}, &river.PeriodicJobOpts{RunOnStart: true}),
 		},
 	})
@@ -57,5 +64,51 @@ func (w *purgeSessionsWorker) Timeout(*river.Job[PurgeSessionsArgs]) time.Durati
 
 func (w *purgeSessionsWorker) Work(ctx context.Context, _ *river.Job[PurgeSessionsArgs]) error {
 	_, err := w.auth.PurgeExpiredSessions(ctx)
+	return err
+}
+
+type indexDocumentWorker struct {
+	river.WorkerDefaults[knowledge.IndexDocumentArgs]
+	kn *knowledge.Service
+}
+
+// Timeout leaves room for a large Document's embedding batches.
+func (w *indexDocumentWorker) Timeout(*river.Job[knowledge.IndexDocumentArgs]) time.Duration {
+	return 10 * time.Minute
+}
+
+func (w *indexDocumentWorker) Work(ctx context.Context, job *river.Job[knowledge.IndexDocumentArgs]) error {
+	return w.kn.IndexDocument(ctx, job.Args.DocumentID, job.Attempt >= job.MaxAttempts)
+}
+
+type dropVectorsWorker struct {
+	river.WorkerDefaults[knowledge.DropVectorsArgs]
+	kn *knowledge.Service
+}
+
+func (w *dropVectorsWorker) Timeout(*river.Job[knowledge.DropVectorsArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *dropVectorsWorker) Work(ctx context.Context, job *river.Job[knowledge.DropVectorsArgs]) error {
+	return w.kn.DropVectors(ctx, job.Args.KnowledgeBaseID)
+}
+
+// FailInterruptedIndexingArgs fails Documents left queued or indexing with no job to finish them.
+type FailInterruptedIndexingArgs struct{}
+
+func (FailInterruptedIndexingArgs) Kind() string { return "fail_interrupted_indexing" }
+
+type failInterruptedWorker struct {
+	river.WorkerDefaults[FailInterruptedIndexingArgs]
+	kn *knowledge.Service
+}
+
+func (w *failInterruptedWorker) Timeout(*river.Job[FailInterruptedIndexingArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *failInterruptedWorker) Work(ctx context.Context, _ *river.Job[FailInterruptedIndexingArgs]) error {
+	_, err := w.kn.FailInterruptedIndexing(ctx)
 	return err
 }

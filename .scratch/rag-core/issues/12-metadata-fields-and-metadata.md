@@ -15,3 +15,7 @@
 - [ ] Admin can filter the Document list by status, Metadata and System Fields, and set one field's value on several selected Documents
 - [ ] The upload form shows the schema fields and applies them to every selected file
 - [ ] Chunk context sent to the chat Model and citations include the Document's Metadata
+
+## Comments
+
+- From 04: Qdrant payloads carry `kb_id`, `document_id`, `chunk_id` and `enabled`, and there are no payload indexes yet. Add indexes for the filterable fields here, or in 15.

@@ -11,3 +11,7 @@
 - [ ] Deleting a Document returns immediately and a background job removes its vectors, original file and Images
 - [ ] A nightly reconcile job deletes vectors whose Chunk no longer exists in Postgres (tested by planting an orphan)
 - [ ] All these changes are enqueued as idempotent jobs in the same transaction as the change
+
+## Comments
+
+- From 04: Chunks have no `enabled` column yet, and the Qdrant payload `enabled` is always true. Both belong to this ticket.

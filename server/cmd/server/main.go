@@ -23,14 +23,16 @@ import (
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/httpapi"
 	"rag-assistant/server/internal/jobs"
+	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 	"rag-assistant/server/internal/spa"
+	"rag-assistant/server/internal/vector"
 	"rag-assistant/server/migrations"
 )
 
 type config struct {
 	DatabaseURL  string
-	QdrantURL    string // used once Knowledge Bases land (vector module)
+	QdrantURL    string
 	ListenAddr   string
 	CookieSecure bool
 	MasterKey    []byte
@@ -170,10 +172,15 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	kn, err := knowledge.New(pool, providers, vector.New(cfg.QdrantURL))
+	if err != nil {
+		return err
+	}
 	handler, err := httpapi.New(httpapi.Deps{
 		Logger:       logger,
 		Auth:         authSvc,
 		Providers:    providers,
+		Knowledge:    kn,
 		SPA:          spa.FS(),
 		CookieSecure: cfg.CookieSecure,
 	})
@@ -185,7 +192,7 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("listening: %w", err)
 	}
 
-	worker, err := jobs.New(pool, logger, authSvc)
+	worker, err := jobs.New(pool, logger, authSvc, kn)
 	if err != nil {
 		ln.Close()
 		return err

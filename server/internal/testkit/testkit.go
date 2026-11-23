@@ -152,6 +152,7 @@ func NewPool(t *testing.T) *pgxpool.Pool {
 type App struct {
 	URL         string
 	DatabaseURL string // for fault injection; assert on what clients observe, not on rows
+	QdrantURL   string // for checking that vectors are created and cleaned up
 	OpenAI      *FakeOpenAI
 	stop        func() error
 	env         []string
@@ -233,7 +234,7 @@ func start(t *testing.T, dsn string, env []string) *App {
 		}
 	})
 
-	app := &App{URL: "http://" + addr, DatabaseURL: dsn, OpenAI: NewFakeOpenAI(t), stop: stop, env: env}
+	app := &App{URL: "http://" + addr, DatabaseURL: dsn, QdrantURL: shared.qdrantURL, OpenAI: NewFakeOpenAI(t), stop: stop, env: env}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		select {
@@ -313,4 +314,15 @@ func Decode[T any](t *testing.T, body []byte) T {
 		t.Fatalf("decoding %s: %v", body, err)
 	}
 	return v
+}
+
+// Eventually polls cond every 50ms until it holds, failing the test with what after 20s.
+// Use it to wait for background jobs, e.g. a Document reaching `ready`.
+func Eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !cond(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within 20s: %s", what)
+		}
+	}
 }

@@ -10,6 +10,43 @@ import (
 	"github.com/google/uuid"
 )
 
+type Chunk struct {
+	ID         uuid.UUID
+	DocumentID uuid.UUID
+	Position   int32
+	Text       string
+	TextHash   []byte
+	TokenCount int32
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type Document struct {
+	ID          uuid.UUID
+	KbID        uuid.UUID
+	Title       string
+	Text        string
+	ContentHash []byte
+	Status      string
+	Error       *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type KnowledgeBase struct {
+	ID               uuid.UUID
+	Name             string
+	Description      string
+	EmbeddingModelID uuid.UUID
+	VectorSize       int32
+	ChunkSize        int32
+	ChunkOverlap     int32
+	Separator        string
+	ScoreThreshold   float32
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 type Model struct {
 	ID               uuid.UUID
 	ProviderID       uuid.UUID

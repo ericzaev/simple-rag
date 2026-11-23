@@ -293,6 +293,8 @@ export interface paths {
         /**
          * Replace a Model's name and capabilities
          * @description The type cannot change. Omitted capabilities reset to their defaults. Same rules as `createModel`.
+         *     Renaming a Model that Knowledge Bases index with is 409 `in_use` with those Knowledge Bases
+         *     in `used_by`: their stored vectors came from the old name.
          */
         put: operations["updateModel"];
         post?: never;
@@ -301,6 +303,134 @@ export interface paths {
          * @description Refused with 409 `in_use` and `used_by` while anything uses it.
          */
         delete: operations["deleteModel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the Models of every provider, oldest first, for Model pickers */
+        get: operations["listAllModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-bases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Knowledge Bases, oldest first */
+        get: operations["listKnowledgeBases"];
+        put?: never;
+        /**
+         * Create a Knowledge Base
+         * @description Embeds a short probe text with the embedding Model to learn its vector size, then creates
+         *     the Knowledge Base's vector collection. If the probe fails the response is 502
+         *     `upstream_error` with the provider's reason, and nothing is created.
+         *     `embedding_model_id` must name an embedding Model (422 `invalid_option` for an unknown id,
+         *     `not_applicable` for another type). `chunk_overlap` must be below `chunk_size`
+         *     (422 `out_of_range`). 409 `name_taken` with `existing_id`.
+         */
+        post: operations["createKnowledgeBase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-bases/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a Knowledge Base */
+        get: operations["getKnowledgeBase"];
+        /**
+         * Replace a Knowledge Base's settings
+         * @description The embedding Model cannot be changed here (sending `embedding_model_id` is 422
+         *     `unknown_field`). New chunking settings apply to Documents indexed from now on;
+         *     existing Chunks are not re-split. Same rules and errors as `createKnowledgeBase`.
+         */
+        put: operations["updateKnowledgeBase"];
+        post?: never;
+        /**
+         * Delete a Knowledge Base with its Documents, Chunks and vectors
+         * @description Documents and Chunks go at once; the vector collection is dropped by a background job.
+         */
+        delete: operations["deleteKnowledgeBase"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-bases/{id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a Knowledge Base's Documents, oldest first */
+        get: operations["listDocuments"];
+        put?: never;
+        /**
+         * Add a raw-text Document
+         * @description The Document is created `queued` and indexed in the background: poll `getDocument` until
+         *     its status is `ready` or `failed`. A blank title or text is 422 `required`.
+         *     The body may be up to 8 MiB (other JSON bodies: 1 MiB), room for the 1,000,000-character
+         *     text in any script; past it the answer is 413 `payload_too_large`.
+         */
+        post: operations["createTextDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a Document with its status */
+        get: operations["getDocument"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{id}/chunks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a Document's Chunks in text order */
+        get: operations["listChunks"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -486,7 +616,7 @@ export interface components {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     name_taken, in_use, bad_request, not_found, method_not_allowed, payload_too_large, internal.
+                 *     name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal.
                  */
                 code: string;
                 message: string;
@@ -499,6 +629,134 @@ export interface components {
                 /** @description Set on 409 `in_use`. It can be empty when the database refused the delete before the list could name the user. */
                 used_by?: components["schemas"]["ModelUsage"][];
             };
+        };
+        /**
+         * @description Where the recursive splitter prefers to cut. `paragraph` tries blank lines, then line
+         *     breaks, then sentence ends, then spaces; `line` starts at line breaks; `sentence` at
+         *     sentence ends. A piece that is still too long falls through to the next, finer cut.
+         * @enum {string}
+         */
+        Separator: "paragraph" | "line" | "sentence";
+        KnowledgeBaseUpdate: {
+            /** @description Trimmed; must be unique. */
+            name: string;
+            /** @default  */
+            description: string;
+            /** @description Most tokens in one Chunk (estimated, see `Chunk.token_count`). */
+            chunk_size: number;
+            /** @description Tokens repeated between neighbouring Chunks; below `chunk_size`. */
+            chunk_overlap: number;
+            separator: components["schemas"]["Separator"];
+            /**
+             * Format: float
+             * @description Search results scoring below this are dropped.
+             */
+            score_threshold: number;
+        };
+        /** @description KnowledgeBaseUpdate plus the embedding Model, which is fixed once created. */
+        NewKnowledgeBase: {
+            name: string;
+            /** @default  */
+            description: string;
+            /** Format: uuid */
+            embedding_model_id: string;
+            chunk_size: number;
+            chunk_overlap: number;
+            separator: components["schemas"]["Separator"];
+            /** Format: float */
+            score_threshold: number;
+        };
+        KnowledgeBase: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            description: string;
+            /** Format: uuid */
+            embedding_model_id: string;
+            /** @description The embedding Model's vector dimension, learned when the Knowledge Base was created. */
+            vector_size: number;
+            chunk_size: number;
+            chunk_overlap: number;
+            separator: components["schemas"]["Separator"];
+            /** Format: float */
+            score_threshold: number;
+            document_count: number;
+            /** @description Settings that work but are probably a mistake. Empty when there are none. */
+            warnings: components["schemas"]["Warning"][];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        Warning: {
+            /**
+             * @description `chunk_exceeds_model_limit`: chunk_size is above the embedding Model's
+             *     max_input_tokens, so the provider may truncate or refuse long Chunks.
+             */
+            code: string;
+            /** @description The setting it is about, e.g. `chunk_size`. */
+            field: string;
+            message: string;
+        };
+        KnowledgeBaseList: {
+            items: components["schemas"]["KnowledgeBase"][];
+        };
+        /**
+         * @description queued: waiting for the index job. indexing: being split and embedded. ready: searchable.
+         *     failed: indexing gave up; `error` says why. needs_metadata and disabled come with later features.
+         * @enum {string}
+         */
+        DocumentStatus: "queued" | "indexing" | "ready" | "failed" | "needs_metadata" | "disabled";
+        NewTextDocument: {
+            title: string;
+            text: string;
+        };
+        Document: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            knowledge_base_id: string;
+            title: string;
+            status: components["schemas"]["DocumentStatus"];
+            /** @description Why indexing failed, in words an Admin can act on. Set only when status is `failed`. */
+            error: string | null;
+            chunk_count: number;
+            /** @description Hex sha256 of the raw text. */
+            content_hash: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        DocumentPage: {
+            items: components["schemas"]["Document"][];
+            /**
+             * Format: uuid
+             * @description Absent on the last page.
+             */
+            next_cursor?: string;
+        };
+        Chunk: {
+            /**
+             * Format: uuid
+             * @description Stable across re-indexing of the same position.
+             */
+            id: string;
+            /** @description 0-based order of the Chunk in its Document. */
+            position: number;
+            text: string;
+            /**
+             * @description Estimated tokens, erring high: ¼ per ASCII character, ¾ per 2-byte one such as
+             *     Cyrillic, 1½ per wider one such as CJK, rounded up.
+             */
+            token_count: number;
+            /** @description Hex sha256 of the normalized text (NFKC, lower case, whitespace collapsed). */
+            text_hash: string;
+        };
+        ChunkPage: {
+            items: components["schemas"]["Chunk"][];
+            /** @description Absent on the last page. */
+            next_cursor?: number;
         };
         ValidationErrors: {
             errors: components["schemas"]["FieldError"][];
@@ -1057,6 +1315,269 @@ export interface operations {
             };
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listAllModels: {
+        parameters: {
+            query?: {
+                /** @description Only Models of this type, e.g. `embedding` for a Knowledge Base's picker. */
+                type?: components["schemas"]["ModelType"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Models */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelList"];
+                };
+            };
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listKnowledgeBases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every Knowledge Base */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBaseList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createKnowledgeBase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewKnowledgeBase"];
+            };
+        };
+        responses: {
+            /** @description Knowledge Base created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBase"];
+                };
+            };
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getKnowledgeBase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Knowledge Base */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBase"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateKnowledgeBase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeBaseUpdate"];
+            };
+        };
+        responses: {
+            /** @description The updated Knowledge Base */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBase"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteKnowledgeBase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listDocuments: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["DocumentStatus"];
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Documents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentPage"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createTextDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewTextDocument"];
+            };
+        };
+        responses: {
+            /** @description Document created and queued for indexing */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            404: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listChunks: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Chunks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChunkPage"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
             default: components["responses"]["Error"];
         };
     };
