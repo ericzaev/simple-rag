@@ -92,8 +92,11 @@ func TestFakeOpenAI_ScriptedChatStreamsWithSwitchableUsage(t *testing.T) {
 		t.Errorf("stream: got %q usage=%v", content, usage)
 	}
 	f.DisableStreamUsage()
-	if content, usage := stream(); content != "again" || usage {
-		t.Errorf("stream without usage: got %q usage=%v", content, usage)
+	if status, _ := postJSON(t, f.URL+"/chat/completions", map[string]any{"model": "c", "stream": true, "stream_options": map[string]bool{"include_usage": true}}); status != 400 {
+		t.Errorf("stream_options without stream usage: want 400, got %d", status)
+	}
+	if status, _ := postJSON(t, f.URL+"/chat/completions", map[string]any{"model": "c"}); status != 200 {
+		t.Errorf("leftover scripted reply: want 200, got %d", status)
 	}
 	if status, _ := postJSON(t, f.URL+"/chat/completions", map[string]any{"model": "c"}); status != 500 {
 		t.Errorf("unscripted call: want 500, got %d", status)

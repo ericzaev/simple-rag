@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -31,14 +32,17 @@ import (
 	"rag-assistant/server/migrations"
 )
 
+// MasterKey is the MASTER_KEY every App gets unless Restart overrides it.
+const MasterKey = "dGVzdGtpdC1tYXN0ZXIta2V5LTMyLWJ5dGVzLWxvbmc="
+
 const (
 	postgresImage = "postgres:18"
 	qdrantImage   = "qdrant/qdrant:v1.16.3"
 	templateDB    = "rag_template"
 )
 
-// env is shared by the tests of one package; Main sets it before any test runs.
-var env struct {
+// shared is used by the tests of one package; Main sets it before any test runs.
+var shared struct {
 	adminDSN  *url.URL // points at the "postgres" database
 	qdrantURL string
 	tmpDir    string
@@ -89,15 +93,15 @@ func run(m *testing.M) int {
 	if err := migrateTemplate(ctx, dsn); err != nil {
 		return failed("migrating template database", err)
 	}
-	env.adminDSN, _ = url.Parse(dsn)
-	env.adminDSN.Path = "/postgres"
-	if env.qdrantURL, err = qd.RESTEndpoint(ctx); err != nil {
+	shared.adminDSN, _ = url.Parse(dsn)
+	shared.adminDSN.Path = "/postgres"
+	if shared.qdrantURL, err = qd.RESTEndpoint(ctx); err != nil {
 		return failed("qdrant endpoint", err)
 	}
-	if env.tmpDir, err = os.MkdirTemp("", "testkit"); err != nil {
+	if shared.tmpDir, err = os.MkdirTemp("", "testkit"); err != nil {
 		return failed("temp dir", err)
 	}
-	defer os.RemoveAll(env.tmpDir)
+	defer os.RemoveAll(shared.tmpDir)
 	return m.Run()
 }
 
@@ -113,14 +117,14 @@ func migrateTemplate(ctx context.Context, dsn string) error {
 // NewDatabase returns the URL of a fresh database cloned from the migrated template.
 func NewDatabase(t *testing.T) string {
 	t.Helper()
-	if env.adminDSN == nil {
+	if shared.adminDSN == nil {
 		t.Fatal("testkit: call testkit.Main from TestMain")
 	}
 	ctx := context.Background()
-	name := fmt.Sprintf("test_%d", env.dbSeq.Add(1))
-	env.createMu.Lock()
-	defer env.createMu.Unlock()
-	conn, err := pgx.Connect(ctx, env.adminDSN.String())
+	name := fmt.Sprintf("test_%d", shared.dbSeq.Add(1))
+	shared.createMu.Lock()
+	defer shared.createMu.Unlock()
+	conn, err := pgx.Connect(ctx, shared.adminDSN.String())
 	if err != nil {
 		t.Fatalf("testkit: connecting to postgres: %v", err)
 	}
@@ -128,7 +132,7 @@ func NewDatabase(t *testing.T) string {
 	if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, templateDB)); err != nil {
 		t.Fatalf("testkit: creating database: %v", err)
 	}
-	u := *env.adminDSN
+	u := *shared.adminDSN
 	u.Path = "/" + name
 	return u.String()
 }
@@ -150,6 +154,7 @@ type App struct {
 	DatabaseURL string // for fault injection; assert on what clients observe, not on rows
 	OpenAI      *FakeOpenAI
 	stop        func() error
+	env         []string
 }
 
 // Stop sends SIGTERM and waits for the binary to exit, returning its exit error
@@ -159,7 +164,33 @@ func (a *App) Stop() error { return a.stop() }
 // NewApp starts the real server binary on its own database and waits until it serves.
 func NewApp(t *testing.T) *App {
 	t.Helper()
-	bin := binary(t)
+	return start(t, NewDatabase(t), nil)
+}
+
+// Restart stops the App and starts a new binary on the same database, with env
+// ("KEY=value") overriding the App's environment. The new App has its own fake server.
+func (a *App) Restart(t *testing.T, env ...string) *App {
+	t.Helper()
+	if err := a.Stop(); err != nil {
+		t.Fatalf("testkit: stopping app: %v", err)
+	}
+	return start(t, a.DatabaseURL, slices.Concat(a.env, env))
+}
+
+// SetupAdmin creates the first Admin and returns a client logged in as them.
+func (a *App) SetupAdmin(t *testing.T) *http.Client {
+	t.Helper()
+	c := a.Client()
+	res, body := a.Call(t, c, "POST", "/api/setup", map[string]string{"email": "admin@example.com", "password": "correct horse battery"})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("testkit: setup: %d %s", res.StatusCode, body)
+	}
+	return c
+}
+
+func start(t *testing.T, dsn string, env []string) *App {
+	t.Helper()
+	bin := Binary(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("testkit: picking a port: %v", err)
@@ -167,14 +198,15 @@ func NewApp(t *testing.T) *App {
 	addr := ln.Addr().String()
 	ln.Close()
 
-	dsn := NewDatabase(t)
 	cmd := exec.Command(bin)
 	cmd.Env = append(os.Environ(),
 		"DATABASE_URL="+dsn,
-		"QDRANT_URL="+env.qdrantURL,
+		"QDRANT_URL="+shared.qdrantURL,
 		"LISTEN_ADDR="+addr,
 		"COOKIE_SECURE=false",
+		"MASTER_KEY="+MasterKey,
 	)
+	cmd.Env = append(cmd.Env, env...) // the last value of a key wins
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
@@ -201,7 +233,7 @@ func NewApp(t *testing.T) *App {
 		}
 	})
 
-	app := &App{URL: "http://" + addr, DatabaseURL: dsn, OpenAI: NewFakeOpenAI(t), stop: stop}
+	app := &App{URL: "http://" + addr, DatabaseURL: dsn, OpenAI: NewFakeOpenAI(t), stop: stop, env: env}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		select {
@@ -222,18 +254,19 @@ func NewApp(t *testing.T) *App {
 	}
 }
 
-func binary(t *testing.T) string {
-	env.buildOnce.Do(func() {
-		env.binPath = filepath.Join(env.tmpDir, "server")
-		out, err := exec.Command("go", "build", "-o", env.binPath, "rag-assistant/server/cmd/server").CombinedOutput()
+// Binary returns the path of the server binary, built once per test package.
+func Binary(t *testing.T) string {
+	shared.buildOnce.Do(func() {
+		shared.binPath = filepath.Join(shared.tmpDir, "server")
+		out, err := exec.Command("go", "build", "-o", shared.binPath, "rag-assistant/server/cmd/server").CombinedOutput()
 		if err != nil {
-			env.buildErr = fmt.Errorf("%v\n%s", err, out)
+			shared.buildErr = fmt.Errorf("%v\n%s", err, out)
 		}
 	})
-	if env.buildErr != nil {
-		t.Fatalf("testkit: building server: %v", env.buildErr)
+	if shared.buildErr != nil {
+		t.Fatalf("testkit: building server: %v", shared.buildErr)
 	}
-	return env.binPath
+	return shared.binPath
 }
 
 // Client returns an HTTP client with its own cookie jar: one browser.

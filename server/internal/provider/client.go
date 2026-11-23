@@ -1,0 +1,299 @@
+package provider
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"strings"
+)
+
+// Target is one Model reached through its Model Provider: everything a call needs.
+type Target struct {
+	BaseURL          string
+	APIKey           string
+	Model            string
+	StructuredOutput bool
+	StreamUsage      bool
+}
+
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type TokenUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+// UpstreamError is a non-2xx answer from the provider.
+type UpstreamError struct {
+	Status  int
+	Message string
+}
+
+func (e *UpstreamError) Error() string {
+	return fmt.Sprintf("provider answered %d: %s", e.Status, e.Message)
+}
+
+// ErrNotJSON means ChatJSON got a reply that does not parse as JSON.
+var ErrNotJSON = errors.New("the model's reply is not valid JSON")
+
+// ErrStreamCut means a chat stream ended without [DONE], so the answer may be cut off.
+var ErrStreamCut = errors.New("the chat stream ended before it was complete")
+
+// StreamChat streams a chat completion, calling onDelta with each piece of content.
+// It returns the usage when the Target supports streamed usage, and nil otherwise.
+// An error from onDelta stops the stream and is returned. An error the server sends
+// mid-stream is an UpstreamError, and a stream that ends without [DONE] is ErrStreamCut;
+// in both cases the deltas already delivered are a partial answer.
+func StreamChat(ctx context.Context, t Target, msgs []Message, onDelta func(string) error) (*TokenUsage, error) {
+	body := map[string]any{"model": t.Model, "messages": msgs, "stream": true}
+	if t.StreamUsage {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
+	res, err := postJSON(ctx, t, "/chat/completions", body)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	var usage *TokenUsage
+	sc := bufio.NewScanner(res.Body)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	for sc.Scan() {
+		data, ok := strings.CutPrefix(sc.Text(), "data:")
+		if !ok {
+			continue
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			return usage, nil
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct{ Content string } `json:"delta"`
+			} `json:"choices"`
+			Usage *TokenUsage `json:"usage"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return nil, fmt.Errorf("decoding stream chunk: %w", err)
+		}
+		if chunk.Error != nil {
+			return nil, &UpstreamError{Status: res.StatusCode, Message: redact(t, chunk.Error.Message)}
+		}
+		if chunk.Usage != nil {
+			usage = chunk.Usage
+		}
+		for _, c := range chunk.Choices {
+			if c.Delta.Content == "" {
+				continue
+			}
+			if err := onDelta(c.Delta.Content); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("reading stream: %w", err)
+	}
+	return nil, ErrStreamCut
+}
+
+// ChatJSON asks for a reply in JSON matching schema: with response_format json_schema
+// when the Target supports structured output, and otherwise with JSON mode and the
+// schema spelled out in a system message. The caller validates the reply against the
+// schema; a reply that is not JSON at all is ErrNotJSON.
+func ChatJSON(ctx context.Context, t Target, msgs []Message, name string, schema json.RawMessage) (json.RawMessage, error) {
+	body := map[string]any{"model": t.Model}
+	if t.StructuredOutput {
+		body["messages"] = msgs
+		body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": name, "schema": schema, "strict": true}}
+	} else {
+		hint := Message{Role: "system", Content: "Reply with one JSON object that matches this JSON Schema:\n" + string(schema)}
+		body["messages"] = append([]Message{hint}, msgs...)
+		body["response_format"] = map[string]string{"type": "json_object"}
+	}
+	var out struct {
+		Choices []struct {
+			Message struct{ Content string } `json:"message"`
+		} `json:"choices"`
+	}
+	if err := callJSON(ctx, t, "/chat/completions", body, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Choices) == 0 {
+		return nil, errors.New("provider returned no choices")
+	}
+	content := strings.TrimSpace(out.Choices[0].Message.Content)
+	if !json.Valid([]byte(content)) {
+		return nil, ErrNotJSON
+	}
+	return json.RawMessage(content), nil
+}
+
+// Embed returns one vector per input, in input order.
+func Embed(ctx context.Context, t Target, inputs []string) ([][]float32, error) {
+	var out struct {
+		Data []struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := callJSON(ctx, t, "/embeddings", map[string]any{"model": t.Model, "input": inputs}, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Data) != len(inputs) {
+		return nil, fmt.Errorf("provider returned %d embeddings for %d inputs", len(out.Data), len(inputs))
+	}
+	vecs := make([][]float32, len(inputs))
+	for _, d := range out.Data {
+		if d.Index < 0 || d.Index >= len(vecs) || vecs[d.Index] != nil || len(d.Embedding) == 0 {
+			return nil, fmt.Errorf("provider returned a missing, repeated or out-of-range embedding at index %d", d.Index)
+		}
+		vecs[d.Index] = d.Embedding
+	}
+	return vecs, nil // len(Data) == len(inputs) and no repeats, so every slot is filled
+}
+
+// Transcribe uploads audio as multipart to the speech-to-text Model and returns its
+// Transcript. The audio is streamed, never held in memory whole.
+func Transcribe(ctx context.Context, t Target, filename string, audio io.Reader) (string, error) {
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		pw.CloseWithError(func() error {
+			if err := mw.WriteField("model", t.Model); err != nil {
+				return err
+			}
+			fw, err := mw.CreateFormFile("file", filename)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(fw, audio); err != nil {
+				return err
+			}
+			return mw.Close()
+		}())
+	}()
+	res, err := send(ctx, t, http.MethodPost, "/audio/transcriptions", mw.FormDataContentType(), pr)
+	if err != nil {
+		pr.Close()
+		return "", err
+	}
+	defer res.Body.Close()
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return "", fmt.Errorf("decoding the transcript: %w", err)
+	}
+	return out.Text, nil
+}
+
+// listModels returns the model ids at GET {base_url}/models.
+func listModels(ctx context.Context, t Target) ([]string, error) {
+	res, err := send(ctx, t, http.MethodGet, "/models", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decoding model list: %w", err)
+	}
+	ids := make([]string, len(out.Data))
+	for i, d := range out.Data {
+		ids[i] = d.ID
+	}
+	return ids, nil
+}
+
+func callJSON(ctx context.Context, t Target, path string, body, out any) error {
+	res, err := postJSON(ctx, t, path, body)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if err := json.NewDecoder(res.Body).Decode(out); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("decoding %s: %w", path, err)
+	}
+	return nil
+}
+
+func postJSON(ctx context.Context, t Target, path string, body any) (*http.Response, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encoding %s request: %w", path, err)
+	}
+	return send(ctx, t, http.MethodPost, path, "application/json", bytes.NewReader(b))
+}
+
+// send makes the request and turns a non-2xx answer into an UpstreamError. The caller closes the body.
+func send(ctx context.Context, t Target, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, t.BaseURL+path, body)
+	if err != nil {
+		return nil, fmt.Errorf("building %s request: %w", path, err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if t.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+t.APIKey)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if res.StatusCode/100 == 2 {
+		return res, nil
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+	var e struct {
+		Error struct{ Message string } `json:"error"`
+	}
+	msg := strings.TrimSpace(string(raw))
+	if json.Unmarshal(raw, &e) == nil && e.Error.Message != "" {
+		msg = e.Error.Message
+	}
+	if msg == "" {
+		msg = http.StatusText(res.StatusCode)
+	}
+	return nil, &UpstreamError{Status: res.StatusCode, Message: redact(t, msg)}
+}
+
+// redact masks the API key where a server echoes it back, and shortens the message.
+// Keys under 8 characters are left alone: replacing them would garble ordinary words.
+func redact(t Target, msg string) string {
+	if len(t.APIKey) >= 8 {
+		msg = strings.ReplaceAll(msg, t.APIKey, maskKey(t.APIKey))
+	}
+	if r := []rune(msg); len(r) > 300 {
+		msg = string(r[:300]) + "…"
+	}
+	return msg
+}

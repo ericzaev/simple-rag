@@ -1,8 +1,12 @@
 // Command server runs migrations, then serves the API, the embedded SPA and the River worker.
+//
+// `server rotate-master-key` instead re-encrypts every provider API key from
+// OLD_MASTER_KEY to NEW_MASTER_KEY (both base64, 32 bytes) in the database at DATABASE_URL.
 package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +23,7 @@ import (
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/httpapi"
 	"rag-assistant/server/internal/jobs"
+	"rag-assistant/server/internal/provider"
 	"rag-assistant/server/internal/spa"
 	"rag-assistant/server/migrations"
 )
@@ -28,22 +33,68 @@ type config struct {
 	QdrantURL    string // used once Knowledge Bases land (vector module)
 	ListenAddr   string
 	CookieSecure bool
+	MasterKey    []byte
+}
+
+// rotateConfig is what `rotate-master-key` reads from env.
+type rotateConfig struct {
+	DatabaseURL    string
+	OldKey, NewKey []byte
+}
+
+// env reads required variables and names every missing one in a single error.
+type env struct{ missing []string }
+
+func (e *env) need(k string) string {
+	v, ok := os.LookupEnv(k)
+	if !ok || v == "" {
+		e.missing = append(e.missing, k)
+	}
+	return v
+}
+
+func (e *env) err() error {
+	if len(e.missing) > 0 {
+		return fmt.Errorf("missing required env: %v", e.missing)
+	}
+	return nil
+}
+
+func loadRotateConfig() (rotateConfig, error) {
+	var e env
+	c := rotateConfig{DatabaseURL: e.need("DATABASE_URL")}
+	oldKey, newKey := e.need("OLD_MASTER_KEY"), e.need("NEW_MASTER_KEY")
+	if err := e.err(); err != nil {
+		return c, err
+	}
+	var err error
+	if c.OldKey, err = masterKey("OLD_MASTER_KEY", oldKey); err != nil {
+		return c, err
+	}
+	c.NewKey, err = masterKey("NEW_MASTER_KEY", newKey)
+	return c, err
+}
+
+// masterKey decodes a base64 master key and checks it is 32 bytes.
+func masterKey(name, v string) ([]byte, error) {
+	k, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not base64: %w", name, err)
+	}
+	if len(k) != 32 {
+		return nil, fmt.Errorf("%s must be 32 bytes, got %d (generate one with `openssl rand -base64 32`)", name, len(k))
+	}
+	return k, nil
 }
 
 func loadConfig() (config, error) {
-	var missing []string
-	need := func(k string) string {
-		v, ok := os.LookupEnv(k)
-		if !ok || v == "" {
-			missing = append(missing, k)
-		}
-		return v
-	}
+	var e env
 	c := config{
-		DatabaseURL: need("DATABASE_URL"),
-		QdrantURL:   need("QDRANT_URL"),
+		DatabaseURL: e.need("DATABASE_URL"),
+		QdrantURL:   e.need("QDRANT_URL"),
 		ListenAddr:  ":8080",
 	}
+	mk := e.need("MASTER_KEY")
 	if v, ok := os.LookupEnv("LISTEN_ADDR"); ok {
 		c.ListenAddr = v
 	}
@@ -54,19 +105,47 @@ func loadConfig() (config, error) {
 		}
 		c.CookieSecure = b
 	}
-	if len(missing) > 0 {
-		return c, fmt.Errorf("missing required env: %v", missing)
+	if err := e.err(); err != nil {
+		return c, err
 	}
-	return c, nil
+	var err error
+	c.MasterKey, err = masterKey("MASTER_KEY", mk)
+	return c, err
 }
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
+	if len(os.Args) > 1 && os.Args[1] == "rotate-master-key" {
+		if err := rotateMasterKey(logger); err != nil {
+			logger.Error("rotating the master key failed; nothing was changed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(logger); err != nil {
 		logger.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+func rotateMasterKey(logger *slog.Logger) error {
+	cfg, err := loadRotateConfig()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	defer pool.Close()
+	n, err := provider.RotateMasterKey(ctx, pool, cfg.OldKey, cfg.NewKey)
+	if err != nil {
+		return err
+	}
+	logger.Info("re-encrypted provider API keys; start the server with the new MASTER_KEY", "count", n)
+	return nil
 }
 
 func run(logger *slog.Logger) error {
@@ -87,9 +166,14 @@ func run(logger *slog.Logger) error {
 	}
 
 	authSvc := auth.New(pool)
+	providers, err := provider.New(pool, cfg.MasterKey)
+	if err != nil {
+		return err
+	}
 	handler, err := httpapi.New(httpapi.Deps{
 		Logger:       logger,
 		Auth:         authSvc,
+		Providers:    providers,
 		SPA:          spa.FS(),
 		CookieSecure: cfg.CookieSecure,
 	})

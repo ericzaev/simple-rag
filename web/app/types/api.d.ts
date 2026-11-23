@@ -169,6 +169,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Model Providers, oldest first */
+        get: operations["listProviders"];
+        put?: never;
+        /**
+         * Add a Model Provider
+         * @description The API key is stored encrypted and never returned; responses carry only `api_key_mask`.
+         *     409 `name_taken` with `existing_id`.
+         */
+        post: operations["createProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/test-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test unsaved provider settings
+         * @description Calls `GET {base_url}/models` with the key (10 s timeout). Always 200: the outcome is in the body.
+         */
+        post: operations["testConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace a Model Provider's settings
+         * @description Omit `api_key` to keep the stored key, send `""` to clear it, or send a new one.
+         *     Changing `base_url` while a key is stored requires `api_key` in the same request
+         *     (422 `api_key` `required`), so a stored key is never sent to a new host.
+         *     409 `name_taken` with `existing_id`.
+         */
+        put: operations["updateProvider"];
+        post?: never;
+        /**
+         * Delete a Model Provider and its Models
+         * @description Refused with 409 `in_use` and `used_by` while any of its Models is in use.
+         */
+        delete: operations["deleteProvider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/{id}/test-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a saved Model Provider with its stored key
+         * @description Like `testConnection`, with the saved base URL and key. Always 200 for a known provider.
+         */
+        post: operations["testProviderConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/{id}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a provider's Models, oldest first */
+        get: operations["listModels"];
+        put?: never;
+        /**
+         * Register a Model under a provider
+         * @description Capabilities must fit the type: `structured_output` and `stream_usage` only for chat,
+         *     `max_input_tokens` only for embedding, `max_file_size_bytes` only for speech-to-text
+         *     (default 25 MB). A misfit is a 422 with code `not_applicable`.
+         *     409 `name_taken` with `existing_id` when the provider already has a Model with this name.
+         */
+        post: operations["createModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace a Model's name and capabilities
+         * @description The type cannot change. Omitted capabilities reset to their defaults. Same rules as `createModel`.
+         */
+        put: operations["updateModel"];
+        post?: never;
+        /**
+         * Delete a Model
+         * @description Refused with 409 `in_use` and `used_by` while anything uses it.
+         */
+        delete: operations["deleteModel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -240,12 +377,116 @@ export interface components {
             /** @enum {string} */
             status?: "active" | "deactivated";
         };
+        ProviderInput: {
+            name: string;
+            /** @description The OpenAI-compatible API root, e.g. `https://api.openai.com/v1`. A trailing `/` is dropped. */
+            base_url: string;
+            /**
+             * @description Write-only. On create, omit it or send `""` for none. On update, omit it to keep the
+             *     stored key, send `""` to clear it, or send a new one.
+             */
+            api_key?: string;
+        };
+        Provider: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            base_url: string;
+            /**
+             * @description Null when no key is set. Otherwise the first 3 and last 4 characters around `…`
+             *     (`sk-…3f2a`), or just `…` for a key under 16 characters.
+             * @example sk-…3f2a
+             */
+            api_key_mask: string | null;
+            model_count: number;
+            /** Format: date-time */
+            created_at: string;
+        };
+        ProviderList: {
+            items: components["schemas"]["Provider"][];
+        };
+        ConnectionTest: {
+            base_url: string;
+            /** @description Omit or send `""` to call without a key. */
+            api_key?: string;
+        };
+        ConnectionTestResult: {
+            ok: boolean;
+            /** @description The upstream HTTP status when it answered with an error; absent when it could not be reached. */
+            status?: number;
+            /** @description Short reason when `ok` is false, e.g. the upstream error message or "connection refused". */
+            message?: string;
+            /** @description Model ids the provider lists, when `ok` is true. Handy as name suggestions. */
+            models?: string[];
+        };
+        /** @enum {string} */
+        ModelType: "chat" | "embedding" | "speech-to-text";
+        ModelUpdate: {
+            /** @description The upstream model id, e.g. `gpt-4o-mini`. */
+            name: string;
+            /**
+             * @description Chat only. Whether the server supports `response_format` `json_schema`; JSON mode is used otherwise.
+             * @default false
+             */
+            structured_output: boolean;
+            /**
+             * @description Chat only. Whether the server reports token usage at the end of a stream.
+             * @default false
+             */
+            stream_usage: boolean;
+            /** @description Embedding only. Omit when unknown. */
+            max_input_tokens?: number;
+            /**
+             * Format: int64
+             * @description Speech-to-text only. Defaults to 26214400 (25 MB).
+             */
+            max_file_size_bytes?: number;
+        };
+        /** @description ModelUpdate plus the type, which is fixed once registered. */
+        NewModel: {
+            name: string;
+            type: components["schemas"]["ModelType"];
+            /** @default false */
+            structured_output: boolean;
+            /** @default false */
+            stream_usage: boolean;
+            max_input_tokens?: number;
+            /** Format: int64 */
+            max_file_size_bytes?: number;
+        };
+        Model: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            provider_id: string;
+            name: string;
+            type: components["schemas"]["ModelType"];
+            structured_output: boolean;
+            stream_usage: boolean;
+            max_input_tokens: number | null;
+            /** Format: int64 */
+            max_file_size_bytes: number | null;
+            used_by: components["schemas"]["ModelUsage"][];
+            /** Format: date-time */
+            created_at: string;
+        };
+        ModelList: {
+            items: components["schemas"]["Model"][];
+        };
+        /** @description Something that uses a Model and so blocks its deletion. */
+        ModelUsage: {
+            /** @description knowledge_base or app. */
+            kind: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
         Error: {
             error: {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     bad_request, not_found, method_not_allowed, payload_too_large, internal.
+                 *     name_taken, in_use, bad_request, not_found, method_not_allowed, payload_too_large, internal.
                  */
                 code: string;
                 message: string;
@@ -255,6 +496,8 @@ export interface components {
                  * @description Set on 409 duplicates.
                  */
                 existing_id?: string;
+                /** @description Set on 409 `in_use`. It can be empty when the database refused the delete before the list could name the user. */
+                used_by?: components["schemas"]["ModelUsage"][];
             };
         };
         ValidationErrors: {
@@ -263,7 +506,7 @@ export interface components {
         FieldError: {
             /** @description Dotted path of the field in the request body, e.g. `email` or `metadata.signed_at`. */
             field: string;
-            /** @description required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, invalid. */
+            /** @description required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, not_applicable, invalid. */
             code: string;
             message: string;
         };
@@ -288,7 +531,9 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        Id: string;
+    };
     requestBodies: never;
     headers: {
         /** @description The httpOnly `rag_session` cookie (cleared with Max-Age=0 on logout). */
@@ -554,6 +799,264 @@ export interface operations {
                 };
             };
             401: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every Model Provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderInput"];
+            };
+        };
+        responses: {
+            /** @description Provider created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Provider"];
+                };
+            };
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    testConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionTest"];
+            };
+        };
+        responses: {
+            /** @description Outcome of the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTestResult"];
+                };
+            };
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderInput"];
+            };
+        };
+        responses: {
+            /** @description The updated Provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Provider"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    testProviderConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outcome of the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTestResult"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider's Models */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelList"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewModel"];
+            };
+        };
+        responses: {
+            /** @description Model registered */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Model"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelUpdate"];
+            };
+        };
+        responses: {
+            /** @description The updated Model */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Model"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

@@ -16,6 +16,7 @@ import (
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/provider"
 )
 
 const (
@@ -26,6 +27,7 @@ const (
 type Deps struct {
 	Logger       *slog.Logger
 	Auth         *auth.Service
+	Providers    *provider.Service
 	SPA          fs.FS // must hold index.html
 	CookieSecure bool
 }
@@ -41,7 +43,7 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 
-	s := &server{auth: d.Auth, cookieSecure: d.CookieSecure}
+	s := &server{auth: d.Auth, providers: d.Providers, cookieSecure: d.CookieSecure}
 	strict := NewStrictHandlerWithOptions(s, nil, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 		ResponseErrorHandlerFunc: writeError,
@@ -84,6 +86,7 @@ func chain(h http.Handler, links ...func(http.Handler) http.Handler) http.Handle
 
 type server struct {
 	auth         *auth.Service
+	providers    *provider.Service
 	cookieSecure bool
 }
 

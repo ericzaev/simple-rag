@@ -42,6 +42,10 @@
   --color-bad-bg: #F5DBD9;
   --color-bad-text: #A32100;
   --color-quiet-bg: #F2F2F2;
+  /* Embedding Model type label (Providers mockup). */
+  --color-purple-line: #9460B8;
+  --color-purple-bg: #EBDEF6;
+  --color-purple-text: #4D007A;
 }
 
 :root {

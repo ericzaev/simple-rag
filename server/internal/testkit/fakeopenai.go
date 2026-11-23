@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -27,15 +29,20 @@ type FakeOpenAI struct {
 	transcript         string
 	noStructuredOutput bool
 	noStreamUsage      bool
+	apiKey             string
+	stalled            chan string
+	streamError        string // sent mid-stream when set
+	streamCut          bool
 }
 
 func NewFakeOpenAI(t *testing.T) *FakeOpenAI {
 	f := &FakeOpenAI{transcript: "canned transcript"}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/models", f.models)
 	mux.HandleFunc("POST /v1/embeddings", f.embeddings)
 	mux.HandleFunc("POST /v1/chat/completions", f.chat)
 	mux.HandleFunc("POST /v1/audio/transcriptions", f.transcription)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(f.checkKey(mux))
 	t.Cleanup(srv.Close)
 	f.URL = srv.URL + "/v1"
 	return f
@@ -63,11 +70,87 @@ func (f *FakeOpenAI) DisableStructuredOutput() {
 	f.noStructuredOutput = true
 }
 
-// DisableStreamUsage drops the usage chunk from streams even when stream_options asks for it.
+// DisableStreamUsage makes requests with stream_options fail with a 400, like servers that
+// cannot report usage at the end of a stream.
 func (f *FakeOpenAI) DisableStreamUsage() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.noStreamUsage = true
+}
+
+// FailStreams makes every later chat stream send its first delta, then an error chunk
+// with message, and end, as vLLM, LiteLLM and OpenRouter do when generation fails.
+func (f *FakeOpenAI) FailStreams(message string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.streamError = message
+}
+
+// CutStreams makes every later chat stream end after its first delta, without [DONE].
+func (f *FakeOpenAI) CutStreams() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.streamCut = true
+}
+
+// RequireAPIKey makes every request without `Authorization: Bearer <key>` fail with a 401.
+func (f *FakeOpenAI) RequireAPIKey(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.apiKey = key
+}
+
+// Stall makes every later request hang before answering (a chat stream after its first
+// delta) until its client goes away. The path of each abandoned request arrives on the
+// returned channel, so a test can see that the upstream call was really cancelled.
+func (f *FakeOpenAI) Stall() <-chan string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stalled = make(chan string, 16)
+	return f.stalled
+}
+
+// stall blocks until the client disconnects when Stall is on, and reports whether it did.
+func (f *FakeOpenAI) stall(r *http.Request) bool {
+	f.mu.Lock()
+	ch := f.stalled
+	f.mu.Unlock()
+	if ch == nil {
+		return false
+	}
+	// net/http notices a disconnect only once the body has been read to EOF, and the
+	// JSON and multipart readers can stop just short of it.
+	_, _ = io.Copy(io.Discard, r.Body)
+	select {
+	case <-r.Context().Done():
+		ch <- r.URL.Path
+	case <-time.After(30 * time.Second): // the client never left: the test sees no cancellation
+	}
+	return true
+}
+
+func (f *FakeOpenAI) checkKey(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		key := f.apiKey
+		f.mu.Unlock()
+		if key != "" && r.Header.Get("Authorization") != "Bearer "+key {
+			openAIError(w, http.StatusUnauthorized, "Incorrect API key provided")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (f *FakeOpenAI) models(w http.ResponseWriter, r *http.Request) {
+	if f.stall(r) {
+		return
+	}
+	data := []any{}
+	for _, id := range []string{"fake-chat", "fake-embedding", "fake-whisper"} {
+		data = append(data, map[string]string{"id": id, "object": "model", "owned_by": "fake"})
+	}
+	writeJSONBody(w, map[string]any{"object": "list", "data": data})
 }
 
 // Embed is the fake's embedding function, exported so tests can reason about similarity.
@@ -115,6 +198,9 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 		}
 		inputs = []string{one}
 	}
+	if f.stall(r) {
+		return
+	}
 	dim := EmbeddingDim
 	if req.Dimensions > 0 {
 		dim = req.Dimensions
@@ -157,6 +243,11 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 		openAIError(w, http.StatusBadRequest, "response_format type json_schema is not supported")
 		return
 	}
+	if req.StreamOptions != nil && f.noStreamUsage {
+		f.mu.Unlock()
+		openAIError(w, http.StatusBadRequest, "stream_options is not supported")
+		return
+	}
 	if len(f.replies) == 0 {
 		f.mu.Unlock()
 		openAIError(w, http.StatusInternalServerError, "fake: no scripted chat reply left")
@@ -164,9 +255,13 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := f.replies[0]
 	f.replies = f.replies[1:]
-	wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage && !f.noStreamUsage
+	wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
+	streamError, streamCut := f.streamError, f.streamCut
 	f.mu.Unlock()
 
+	if !req.Stream && f.stall(r) {
+		return
+	}
 	usage := map[string]int{"prompt_tokens": 10, "completion_tokens": len(words(reply)), "total_tokens": 10 + len(words(reply))}
 	if !req.Stream {
 		writeJSONBody(w, map[string]any{
@@ -191,9 +286,19 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	send(chunk(map[string]string{"role": "assistant"}, nil))
-	for _, piece := range strings.SplitAfter(reply, " ") {
+	for i, piece := range strings.SplitAfter(reply, " ") {
 		if piece != "" {
 			send(chunk(map[string]string{"content": piece}, nil))
+		}
+		if i == 0 && f.stall(r) {
+			return
+		}
+		if i == 0 && streamError != "" {
+			send(map[string]any{"error": map[string]string{"message": streamError, "type": "server_error"}})
+			return
+		}
+		if i == 0 && streamCut {
+			return
 		}
 	}
 	send(chunk(map[string]string{}, "stop"))
@@ -207,6 +312,9 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 func (f *FakeOpenAI) transcription(w http.ResponseWriter, r *http.Request) {
 	if _, _, err := r.FormFile("file"); err != nil {
 		openAIError(w, http.StatusBadRequest, "file is required")
+		return
+	}
+	if f.stall(r) {
 		return
 	}
 	f.mu.Lock()

@@ -10,6 +10,29 @@ import (
 	"github.com/google/uuid"
 )
 
+type Model struct {
+	ID               uuid.UUID
+	ProviderID       uuid.UUID
+	Name             string
+	Type             string
+	StructuredOutput bool
+	StreamUsage      bool
+	MaxInputTokens   *int32
+	MaxFileSizeBytes *int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type ModelProvider struct {
+	ID         uuid.UUID
+	Name       string
+	BaseUrl    string
+	ApiKey     []byte
+	ApiKeyMask *string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 type Session struct {
 	ID        uuid.UUID
 	TokenHash []byte

@@ -23,6 +23,27 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ModelType.
+const (
+	Chat         ModelType = "chat"
+	Embedding    ModelType = "embedding"
+	SpeechToText ModelType = "speech-to-text"
+)
+
+// Valid indicates whether the value is a known member of the ModelType enum.
+func (e ModelType) Valid() bool {
+	switch e {
+	case Chat:
+		return true
+	case Embedding:
+		return true
+	case SpeechToText:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Role.
 const (
 	Admin  Role = "admin"
@@ -86,6 +107,26 @@ type AcceptInvite struct {
 	Token    string `json:"token"`
 }
 
+// ConnectionTest defines model for ConnectionTest.
+type ConnectionTest struct {
+	// ApiKey Omit or send `""` to call without a key.
+	ApiKey  *string `json:"api_key,omitempty"`
+	BaseUrl string  `json:"base_url"`
+}
+
+// ConnectionTestResult defines model for ConnectionTestResult.
+type ConnectionTestResult struct {
+	// Message Short reason when `ok` is false, e.g. the upstream error message or "connection refused".
+	Message *string `json:"message,omitempty"`
+
+	// Models Model ids the provider lists, when `ok` is true. Handy as name suggestions.
+	Models *[]string `json:"models,omitempty"`
+	Ok     bool      `json:"ok"`
+
+	// Status The upstream HTTP status when it answered with an error; absent when it could not be reached.
+	Status *int `json:"status,omitempty"`
+}
+
 // CreatedUser defines model for CreatedUser.
 type CreatedUser struct {
 	// Invite Returned once, when an invited User is created or their invite is regenerated. Only a hash of the token is stored.
@@ -104,19 +145,22 @@ type Error struct {
 	Error struct {
 		// Code Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
 		// email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-		// bad_request, not_found, method_not_allowed, payload_too_large, internal.
+		// name_taken, in_use, bad_request, not_found, method_not_allowed, payload_too_large, internal.
 		Code string `json:"code"`
 
 		// ExistingId Set on 409 duplicates.
 		ExistingId *openapi_types.UUID `json:"existing_id,omitempty"`
 		Message    string              `json:"message"`
 		RequestId  string              `json:"request_id"`
+
+		// UsedBy Set on 409 `in_use`. It can be empty when the database refused the delete before the list could name the user.
+		UsedBy *[]ModelUsage `json:"used_by,omitempty"`
 	} `json:"error"`
 }
 
 // FieldError defines model for FieldError.
 type FieldError struct {
-	// Code required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, invalid.
+	// Code required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, not_applicable, invalid.
 	Code string `json:"code"`
 
 	// Field Dotted path of the field in the request body, e.g. `email` or `metadata.signed_at`.
@@ -137,6 +181,65 @@ type Invite struct {
 	Path string `json:"path"`
 }
 
+// Model defines model for Model.
+type Model struct {
+	CreatedAt        time.Time          `json:"created_at"`
+	Id               openapi_types.UUID `json:"id"`
+	MaxFileSizeBytes *int64             `json:"max_file_size_bytes"`
+	MaxInputTokens   *int               `json:"max_input_tokens"`
+	Name             string             `json:"name"`
+	ProviderId       openapi_types.UUID `json:"provider_id"`
+	StreamUsage      bool               `json:"stream_usage"`
+	StructuredOutput bool               `json:"structured_output"`
+	Type             ModelType          `json:"type"`
+	UsedBy           []ModelUsage       `json:"used_by"`
+}
+
+// ModelList defines model for ModelList.
+type ModelList struct {
+	Items []Model `json:"items"`
+}
+
+// ModelType defines model for ModelType.
+type ModelType string
+
+// ModelUpdate defines model for ModelUpdate.
+type ModelUpdate struct {
+	// MaxFileSizeBytes Speech-to-text only. Defaults to 26214400 (25 MB).
+	MaxFileSizeBytes *int64 `json:"max_file_size_bytes,omitempty"`
+
+	// MaxInputTokens Embedding only. Omit when unknown.
+	MaxInputTokens *int `json:"max_input_tokens,omitempty"`
+
+	// Name The upstream model id, e.g. `gpt-4o-mini`.
+	Name string `json:"name"`
+
+	// StreamUsage Chat only. Whether the server reports token usage at the end of a stream.
+	StreamUsage *bool `json:"stream_usage,omitempty"`
+
+	// StructuredOutput Chat only. Whether the server supports `response_format` `json_schema`; JSON mode is used otherwise.
+	StructuredOutput *bool `json:"structured_output,omitempty"`
+}
+
+// ModelUsage Something that uses a Model and so blocks its deletion.
+type ModelUsage struct {
+	Id openapi_types.UUID `json:"id"`
+
+	// Kind knowledge_base or app.
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// NewModel ModelUpdate plus the type, which is fixed once registered.
+type NewModel struct {
+	MaxFileSizeBytes *int64    `json:"max_file_size_bytes,omitempty"`
+	MaxInputTokens   *int      `json:"max_input_tokens,omitempty"`
+	Name             string    `json:"name"`
+	StreamUsage      *bool     `json:"stream_usage,omitempty"`
+	StructuredOutput *bool     `json:"structured_output,omitempty"`
+	Type             ModelType `json:"type"`
+}
+
 // NewUser defines model for NewUser.
 type NewUser struct {
 	Email string `json:"email"`
@@ -144,6 +247,37 @@ type NewUser struct {
 	// Password Omit to invite the User instead.
 	Password *string `json:"password,omitempty"`
 	Role     Role    `json:"role"`
+}
+
+// Provider defines model for Provider.
+type Provider struct {
+	// ApiKeyMask Null when no key is set. Otherwise the first 3 and last 4 characters around `…`
+	// (`sk-…3f2a`), or just `…` for a key under 16 characters.
+	//
+	//
+	// Example: sk-…3f2a
+	ApiKeyMask *string            `json:"api_key_mask"`
+	BaseUrl    string             `json:"base_url"`
+	CreatedAt  time.Time          `json:"created_at"`
+	Id         openapi_types.UUID `json:"id"`
+	ModelCount int                `json:"model_count"`
+	Name       string             `json:"name"`
+}
+
+// ProviderInput defines model for ProviderInput.
+type ProviderInput struct {
+	// ApiKey Write-only. On create, omit it or send `""` for none. On update, omit it to keep the
+	// stored key, send `""` to clear it, or send a new one.
+	ApiKey *string `json:"api_key,omitempty"`
+
+	// BaseUrl The OpenAI-compatible API root, e.g. `https://api.openai.com/v1`. A trailing `/` is dropped.
+	BaseUrl string `json:"base_url"`
+	Name    string `json:"name"`
+}
+
+// ProviderList defines model for ProviderList.
+type ProviderList struct {
+	Items []Provider `json:"items"`
 }
 
 // Role defines model for Role.
@@ -192,6 +326,9 @@ type ValidationErrors struct {
 	Errors []FieldError `json:"errors"`
 }
 
+// Id defines model for Id.
+type Id = openapi_types.UUID
+
 // ValidationFailed defines model for ValidationFailed.
 type ValidationFailed = ValidationErrors
 
@@ -212,6 +349,21 @@ type AcceptInviteJSONRequestBody = AcceptInvite
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = Credentials
+
+// UpdateModelJSONRequestBody defines body for UpdateModel for application/json ContentType.
+type UpdateModelJSONRequestBody = ModelUpdate
+
+// CreateProviderJSONRequestBody defines body for CreateProvider for application/json ContentType.
+type CreateProviderJSONRequestBody = ProviderInput
+
+// TestConnectionJSONRequestBody defines body for TestConnection for application/json ContentType.
+type TestConnectionJSONRequestBody = ConnectionTest
+
+// UpdateProviderJSONRequestBody defines body for UpdateProvider for application/json ContentType.
+type UpdateProviderJSONRequestBody = ProviderInput
+
+// CreateModelJSONRequestBody defines body for CreateModel for application/json ContentType.
+type CreateModelJSONRequestBody = NewModel
 
 // SetupJSONRequestBody defines body for Setup for application/json ContentType.
 type SetupJSONRequestBody = Credentials
@@ -236,6 +388,36 @@ type ServerInterface interface {
 	// GetMe The User behind the current session
 	// (GET /api/auth/me)
 	GetMe(w http.ResponseWriter, r *http.Request)
+	// DeleteModel Delete a Model
+	// (DELETE /api/models/{id})
+	DeleteModel(w http.ResponseWriter, r *http.Request, id Id)
+	// UpdateModel Replace a Model's name and capabilities
+	// (PUT /api/models/{id})
+	UpdateModel(w http.ResponseWriter, r *http.Request, id Id)
+	// ListProviders List Model Providers, oldest first
+	// (GET /api/providers)
+	ListProviders(w http.ResponseWriter, r *http.Request)
+	// CreateProvider Add a Model Provider
+	// (POST /api/providers)
+	CreateProvider(w http.ResponseWriter, r *http.Request)
+	// TestConnection Test unsaved provider settings
+	// (POST /api/providers/test-connection)
+	TestConnection(w http.ResponseWriter, r *http.Request)
+	// DeleteProvider Delete a Model Provider and its Models
+	// (DELETE /api/providers/{id})
+	DeleteProvider(w http.ResponseWriter, r *http.Request, id Id)
+	// UpdateProvider Replace a Model Provider's settings
+	// (PUT /api/providers/{id})
+	UpdateProvider(w http.ResponseWriter, r *http.Request, id Id)
+	// ListModels List a provider's Models, oldest first
+	// (GET /api/providers/{id}/models)
+	ListModels(w http.ResponseWriter, r *http.Request, id Id)
+	// CreateModel Register a Model under a provider
+	// (POST /api/providers/{id}/models)
+	CreateModel(w http.ResponseWriter, r *http.Request, id Id)
+	// TestProviderConnection Test a saved Model Provider with its stored key
+	// (POST /api/providers/{id}/test-connection)
+	TestProviderConnection(w http.ResponseWriter, r *http.Request, id Id)
 	// GetSetupStatus Whether the instance still needs its first Admin
 	// (GET /api/setup)
 	GetSetupStatus(w http.ResponseWriter, r *http.Request)
@@ -333,6 +515,230 @@ func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request)
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteModel operation middleware
+func (siw *ServerInterfaceWrapper) DeleteModel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteModel(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateModel operation middleware
+func (siw *ServerInterfaceWrapper) UpdateModel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateModel(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListProviders operation middleware
+func (siw *ServerInterfaceWrapper) ListProviders(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListProviders(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateProvider operation middleware
+func (siw *ServerInterfaceWrapper) CreateProvider(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateProvider(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestConnection operation middleware
+func (siw *ServerInterfaceWrapper) TestConnection(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestConnection(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteProvider operation middleware
+func (siw *ServerInterfaceWrapper) DeleteProvider(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteProvider(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateProvider operation middleware
+func (siw *ServerInterfaceWrapper) UpdateProvider(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateProvider(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListModels operation middleware
+func (siw *ServerInterfaceWrapper) ListModels(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListModels(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateModel operation middleware
+func (siw *ServerInterfaceWrapper) CreateModel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateModel(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestProviderConnection operation middleware
+func (siw *ServerInterfaceWrapper) TestProviderConnection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestProviderConnection(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -612,6 +1018,16 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/users/{id}", wrapper.UpdateUser)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/users/{id}/invite", wrapper.RegenerateInvite)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/auth/me", wrapper.GetMe)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers", wrapper.ListProviders)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers", wrapper.CreateProvider)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/test-connection", wrapper.TestConnection)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/providers/{id}", wrapper.DeleteProvider)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/providers/{id}", wrapper.UpdateProvider)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/{id}/test-connection", wrapper.TestProviderConnection)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/providers/{id}/models", wrapper.ListModels)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/providers/{id}/models", wrapper.CreateModel)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/models/{id}", wrapper.DeleteModel)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/models/{id}", wrapper.UpdateModel)
 
 	return m
 }
@@ -902,6 +1318,638 @@ type GetMedefaultJSONResponse struct {
 }
 
 func (response GetMedefaultJSONResponse) VisitGetMeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteModelRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type DeleteModelResponseObject interface {
+	VisitDeleteModelResponse(w http.ResponseWriter) error
+}
+
+type DeleteModel204Response struct {
+}
+
+func (response DeleteModel204Response) VisitDeleteModelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteModel404JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeleteModel404JSONResponse) VisitDeleteModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteModel409JSONResponse Error
+
+func (response DeleteModel409JSONResponse) VisitDeleteModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteModeldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeleteModeldefaultJSONResponse) VisitDeleteModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateModelRequestObject struct {
+	Id   Id `json:"id"`
+	Body *UpdateModelJSONRequestBody
+}
+
+type UpdateModelResponseObject interface {
+	VisitUpdateModelResponse(w http.ResponseWriter) error
+}
+
+type UpdateModel200JSONResponse Model
+
+func (response UpdateModel200JSONResponse) VisitUpdateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateModel404JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateModel404JSONResponse) VisitUpdateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateModel409JSONResponse Error
+
+func (response UpdateModel409JSONResponse) VisitUpdateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateModel422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response UpdateModel422JSONResponse) VisitUpdateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateModeldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response UpdateModeldefaultJSONResponse) VisitUpdateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProvidersRequestObject struct {
+}
+
+type ListProvidersResponseObject interface {
+	VisitListProvidersResponse(w http.ResponseWriter) error
+}
+
+type ListProviders200JSONResponse ProviderList
+
+func (response ListProviders200JSONResponse) VisitListProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProvidersdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListProvidersdefaultJSONResponse) VisitListProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProviderRequestObject struct {
+	Body *CreateProviderJSONRequestBody
+}
+
+type CreateProviderResponseObject interface {
+	VisitCreateProviderResponse(w http.ResponseWriter) error
+}
+
+type CreateProvider201JSONResponse Provider
+
+func (response CreateProvider201JSONResponse) VisitCreateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProvider409JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateProvider409JSONResponse) VisitCreateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProvider422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response CreateProvider422JSONResponse) VisitCreateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateProviderdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateProviderdefaultJSONResponse) VisitCreateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestConnectionRequestObject struct {
+	Body *TestConnectionJSONRequestBody
+}
+
+type TestConnectionResponseObject interface {
+	VisitTestConnectionResponse(w http.ResponseWriter) error
+}
+
+type TestConnection200JSONResponse ConnectionTestResult
+
+func (response TestConnection200JSONResponse) VisitTestConnectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestConnection422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response TestConnection422JSONResponse) VisitTestConnectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestConnectiondefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response TestConnectiondefaultJSONResponse) VisitTestConnectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProviderRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type DeleteProviderResponseObject interface {
+	VisitDeleteProviderResponse(w http.ResponseWriter) error
+}
+
+type DeleteProvider204Response struct {
+}
+
+func (response DeleteProvider204Response) VisitDeleteProviderResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteProvider404JSONResponse struct{ ErrorJSONResponse }
+
+func (response DeleteProvider404JSONResponse) VisitDeleteProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProvider409JSONResponse Error
+
+func (response DeleteProvider409JSONResponse) VisitDeleteProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteProviderdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeleteProviderdefaultJSONResponse) VisitDeleteProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProviderRequestObject struct {
+	Id   Id `json:"id"`
+	Body *UpdateProviderJSONRequestBody
+}
+
+type UpdateProviderResponseObject interface {
+	VisitUpdateProviderResponse(w http.ResponseWriter) error
+}
+
+type UpdateProvider200JSONResponse Provider
+
+func (response UpdateProvider200JSONResponse) VisitUpdateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProvider404JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateProvider404JSONResponse) VisitUpdateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProvider409JSONResponse Error
+
+func (response UpdateProvider409JSONResponse) VisitUpdateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProvider422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response UpdateProvider422JSONResponse) VisitUpdateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateProviderdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response UpdateProviderdefaultJSONResponse) VisitUpdateProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListModelsRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type ListModelsResponseObject interface {
+	VisitListModelsResponse(w http.ResponseWriter) error
+}
+
+type ListModels200JSONResponse ModelList
+
+func (response ListModels200JSONResponse) VisitListModelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListModels404JSONResponse struct{ ErrorJSONResponse }
+
+func (response ListModels404JSONResponse) VisitListModelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListModelsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListModelsdefaultJSONResponse) VisitListModelsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateModelRequestObject struct {
+	Id   Id `json:"id"`
+	Body *CreateModelJSONRequestBody
+}
+
+type CreateModelResponseObject interface {
+	VisitCreateModelResponse(w http.ResponseWriter) error
+}
+
+type CreateModel201JSONResponse Model
+
+func (response CreateModel201JSONResponse) VisitCreateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateModel404JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateModel404JSONResponse) VisitCreateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateModel409JSONResponse Error
+
+func (response CreateModel409JSONResponse) VisitCreateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateModel422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response CreateModel422JSONResponse) VisitCreateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateModeldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateModeldefaultJSONResponse) VisitCreateModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestProviderConnectionRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type TestProviderConnectionResponseObject interface {
+	VisitTestProviderConnectionResponse(w http.ResponseWriter) error
+}
+
+type TestProviderConnection200JSONResponse ConnectionTestResult
+
+func (response TestProviderConnection200JSONResponse) VisitTestProviderConnectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestProviderConnection404JSONResponse struct{ ErrorJSONResponse }
+
+func (response TestProviderConnection404JSONResponse) VisitTestProviderConnectionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestProviderConnectiondefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response TestProviderConnectiondefaultJSONResponse) VisitTestProviderConnectionResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -1317,6 +2365,36 @@ type StrictServerInterface interface {
 	// GetMe The User behind the current session
 	// (GET /api/auth/me)
 	GetMe(ctx context.Context, request GetMeRequestObject) (GetMeResponseObject, error)
+	// DeleteModel Delete a Model
+	// (DELETE /api/models/{id})
+	DeleteModel(ctx context.Context, request DeleteModelRequestObject) (DeleteModelResponseObject, error)
+	// UpdateModel Replace a Model's name and capabilities
+	// (PUT /api/models/{id})
+	UpdateModel(ctx context.Context, request UpdateModelRequestObject) (UpdateModelResponseObject, error)
+	// ListProviders List Model Providers, oldest first
+	// (GET /api/providers)
+	ListProviders(ctx context.Context, request ListProvidersRequestObject) (ListProvidersResponseObject, error)
+	// CreateProvider Add a Model Provider
+	// (POST /api/providers)
+	CreateProvider(ctx context.Context, request CreateProviderRequestObject) (CreateProviderResponseObject, error)
+	// TestConnection Test unsaved provider settings
+	// (POST /api/providers/test-connection)
+	TestConnection(ctx context.Context, request TestConnectionRequestObject) (TestConnectionResponseObject, error)
+	// DeleteProvider Delete a Model Provider and its Models
+	// (DELETE /api/providers/{id})
+	DeleteProvider(ctx context.Context, request DeleteProviderRequestObject) (DeleteProviderResponseObject, error)
+	// UpdateProvider Replace a Model Provider's settings
+	// (PUT /api/providers/{id})
+	UpdateProvider(ctx context.Context, request UpdateProviderRequestObject) (UpdateProviderResponseObject, error)
+	// ListModels List a provider's Models, oldest first
+	// (GET /api/providers/{id}/models)
+	ListModels(ctx context.Context, request ListModelsRequestObject) (ListModelsResponseObject, error)
+	// CreateModel Register a Model under a provider
+	// (POST /api/providers/{id}/models)
+	CreateModel(ctx context.Context, request CreateModelRequestObject) (CreateModelResponseObject, error)
+	// TestProviderConnection Test a saved Model Provider with its stored key
+	// (POST /api/providers/{id}/test-connection)
+	TestProviderConnection(ctx context.Context, request TestProviderConnectionRequestObject) (TestProviderConnectionResponseObject, error)
 	// GetSetupStatus Whether the instance still needs its first Admin
 	// (GET /api/setup)
 	GetSetupStatus(ctx context.Context, request GetSetupStatusRequestObject) (GetSetupStatusResponseObject, error)
@@ -1484,6 +2562,295 @@ func (sh *strictHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMeResponseObject); ok {
 		if err := validResponse.VisitGetMeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteModel operation middleware
+func (sh *strictHandler) DeleteModel(w http.ResponseWriter, r *http.Request, id Id) {
+	var request DeleteModelRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteModel(ctx, request.(DeleteModelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteModel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteModelResponseObject); ok {
+		if err := validResponse.VisitDeleteModelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateModel operation middleware
+func (sh *strictHandler) UpdateModel(w http.ResponseWriter, r *http.Request, id Id) {
+	var request UpdateModelRequestObject
+
+	request.Id = id
+
+	var body UpdateModelJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateModel(ctx, request.(UpdateModelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateModel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateModelResponseObject); ok {
+		if err := validResponse.VisitUpdateModelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListProviders operation middleware
+func (sh *strictHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
+	var request ListProvidersRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListProviders(ctx, request.(ListProvidersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListProviders")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListProvidersResponseObject); ok {
+		if err := validResponse.VisitListProvidersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateProvider operation middleware
+func (sh *strictHandler) CreateProvider(w http.ResponseWriter, r *http.Request) {
+	var request CreateProviderRequestObject
+
+	var body CreateProviderJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateProvider(ctx, request.(CreateProviderRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateProvider")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateProviderResponseObject); ok {
+		if err := validResponse.VisitCreateProviderResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestConnection operation middleware
+func (sh *strictHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
+	var request TestConnectionRequestObject
+
+	var body TestConnectionJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestConnection(ctx, request.(TestConnectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestConnection")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestConnectionResponseObject); ok {
+		if err := validResponse.VisitTestConnectionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteProvider operation middleware
+func (sh *strictHandler) DeleteProvider(w http.ResponseWriter, r *http.Request, id Id) {
+	var request DeleteProviderRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteProvider(ctx, request.(DeleteProviderRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteProvider")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteProviderResponseObject); ok {
+		if err := validResponse.VisitDeleteProviderResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateProvider operation middleware
+func (sh *strictHandler) UpdateProvider(w http.ResponseWriter, r *http.Request, id Id) {
+	var request UpdateProviderRequestObject
+
+	request.Id = id
+
+	var body UpdateProviderJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateProvider(ctx, request.(UpdateProviderRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateProvider")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateProviderResponseObject); ok {
+		if err := validResponse.VisitUpdateProviderResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListModels operation middleware
+func (sh *strictHandler) ListModels(w http.ResponseWriter, r *http.Request, id Id) {
+	var request ListModelsRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListModels(ctx, request.(ListModelsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListModels")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListModelsResponseObject); ok {
+		if err := validResponse.VisitListModelsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateModel operation middleware
+func (sh *strictHandler) CreateModel(w http.ResponseWriter, r *http.Request, id Id) {
+	var request CreateModelRequestObject
+
+	request.Id = id
+
+	var body CreateModelJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateModel(ctx, request.(CreateModelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateModel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateModelResponseObject); ok {
+		if err := validResponse.VisitCreateModelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestProviderConnection operation middleware
+func (sh *strictHandler) TestProviderConnection(w http.ResponseWriter, r *http.Request, id Id) {
+	var request TestProviderConnectionRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestProviderConnection(ctx, request.(TestProviderConnectionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestProviderConnection")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestProviderConnectionResponseObject); ok {
+		if err := validResponse.VisitTestProviderConnectionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -1667,52 +3034,85 @@ func (sh *strictHandler) RegenerateInvite(w http.ResponseWriter, r *http.Request
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"AwA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

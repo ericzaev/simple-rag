@@ -1,0 +1,223 @@
+package provider_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"rag-assistant/server/internal/provider"
+	"rag-assistant/server/internal/testkit"
+)
+
+var question = []provider.Message{{Role: "user", Content: "какой срок оплаты?"}}
+
+func target(f *testkit.FakeOpenAI, model string) provider.Target {
+	return provider.Target{BaseURL: f.URL, APIKey: longKey, Model: model}
+}
+
+func TestStreamChat_DeliversDeltasThenUsageWhenTheModelReportsIt(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	f.RequireAPIKey(longKey)
+	f.ScriptChat("hello there world")
+	tg := target(f, "fake-chat")
+	tg.StreamUsage = true
+
+	var deltas []string
+	usage, err := provider.StreamChat(context.Background(), tg, question, func(d string) error { deltas = append(deltas, d); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(deltas, "") != "hello there world" || len(deltas) < 2 {
+		t.Errorf("want the reply in several deltas, got %q", deltas)
+	}
+	if usage == nil || usage.CompletionTokens != 3 || usage.TotalTokens == 0 {
+		t.Errorf("want usage, got %+v", usage)
+	}
+}
+
+func TestStreamChat_WithoutStreamUsageStillStreamsAndReportsNoUsage(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	f.DisableStreamUsage() // the fake now refuses stream_options
+	f.ScriptChat("only text")
+
+	var got string
+	usage, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, func(d string) error { got += d; return nil })
+	if err != nil || got != "only text" || usage != nil {
+		t.Errorf("want the text and no usage, got %q %+v %v", got, usage, err)
+	}
+}
+
+func TestStreamChat_AnErrorSentMidStreamIsAnUpstreamErrorAfterThePartialAnswer(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	f.FailStreams("the model ran out of memory")
+	f.ScriptChat("hello there world")
+
+	var got string
+	_, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, func(d string) error { got += d; return nil })
+	var up *provider.UpstreamError
+	if !errors.As(err, &up) || !strings.Contains(up.Message, "ran out of memory") {
+		t.Errorf("want an UpstreamError with the server's message, got %v", err)
+	}
+	if got != "hello " {
+		t.Errorf("want the partial answer delivered before the error, got %q", got)
+	}
+}
+
+func TestStreamChat_AStreamThatEndsWithoutDoneIsCut(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	f.CutStreams()
+	f.ScriptChat("hello there world")
+	var got string
+	if _, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, func(d string) error { got += d; return nil }); !errors.Is(err, provider.ErrStreamCut) || got != "hello " {
+		t.Errorf("want ErrStreamCut after the partial answer, got %v and %q", err, got)
+	}
+
+	// A server that ignores stream: true and answers with plain JSON never sends [DONE] either.
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`))
+	}))
+	defer plain.Close()
+	if _, err := provider.StreamChat(context.Background(), provider.Target{BaseURL: plain.URL, Model: "m"}, question, func(string) error { return nil }); !errors.Is(err, provider.ErrStreamCut) {
+		t.Errorf("a 200 that is not SSE: want ErrStreamCut, got %v", err)
+	}
+}
+
+func TestChatJSON_UsesJSONSchemaWithStructuredOutputAndJSONModeWithout(t *testing.T) {
+	t.Parallel()
+	schema := json.RawMessage(`{"type":"object","properties":{"category":{"type":"string"}},"required":["category"]}`)
+
+	f := testkit.NewFakeOpenAI(t)
+	f.ScriptChat(`{"category":"contracts"}`)
+	tg := target(f, "fake-chat")
+	tg.StructuredOutput = true
+	out, err := provider.ChatJSON(context.Background(), tg, question, "classification", schema)
+	if err != nil || string(out) != `{"category":"contracts"}` {
+		t.Errorf("structured output: got %s %v", out, err)
+	}
+
+	gap := testkit.NewFakeOpenAI(t)
+	gap.DisableStructuredOutput() // json_schema now fails with a 400
+	gap.ScriptChat(`{"category":"traffic"}`, "not json at all")
+	out, err = provider.ChatJSON(context.Background(), target(gap, "fake-chat"), question, "classification", schema)
+	if err != nil || string(out) != `{"category":"traffic"}` {
+		t.Errorf("JSON mode fallback: got %s %v", out, err)
+	}
+	if _, err := provider.ChatJSON(context.Background(), target(gap, "fake-chat"), question, "classification", schema); !errors.Is(err, provider.ErrNotJSON) {
+		t.Errorf("a reply that is not JSON: want ErrNotJSON, got %v", err)
+	}
+}
+
+func TestEmbed_ReturnsOneVectorPerInputInOrder(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	inputs := []string{"срок оплаты договора", "дорожный знак"}
+	vecs, err := provider.Embed(context.Background(), target(f, "fake-embedding"), inputs)
+	if err != nil || len(vecs) != 2 {
+		t.Fatalf("got %d vectors, %v", len(vecs), err)
+	}
+	for i, in := range inputs {
+		want := testkit.Embed(in, testkit.EmbeddingDim)
+		if len(vecs[i]) != len(want) || vecs[i][0] != want[0] || vecs[i][len(want)-1] != want[len(want)-1] {
+			t.Errorf("vector %d is not the embedding of %q", i, in)
+		}
+	}
+}
+
+func TestEmbed_RefusesAnAnswerWithAMissingOrRepeatedVector(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]string{
+		"repeated index":  `[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]`,
+		"index too large": `[{"index":0,"embedding":[1]},{"index":2,"embedding":[2]}]`,
+		"empty vector":    `[{"index":0,"embedding":[1]},{"index":1,"embedding":[]}]`,
+		"one short":       `[{"index":0,"embedding":[1]}]`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"data":` + data + `}`))
+		}))
+		vecs, err := provider.Embed(context.Background(), provider.Target{BaseURL: srv.URL, Model: "m"}, []string{"a", "b"})
+		srv.Close()
+		if err == nil {
+			t.Errorf("%s: want an error, got %v", name, vecs)
+		}
+	}
+}
+
+func TestTranscribe_UploadsTheAudioAndReturnsTheTranscript(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	f.SetTranscript("какой срок оплаты")
+	text, err := provider.Transcribe(context.Background(), target(f, "fake-whisper"), "q.webm", strings.NewReader("audio bytes"))
+	if err != nil || text != "какой срок оплаты" {
+		t.Errorf("got %q %v", text, err)
+	}
+}
+
+func TestClient_ReportsUpstreamErrorsWithStatusAndMessage(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	f.RequireAPIKey("sk-the-right-one")
+	_, err := provider.Embed(context.Background(), target(f, "fake-embedding"), []string{"x"})
+	var up *provider.UpstreamError
+	if !errors.As(err, &up) || up.Status != 401 || !strings.Contains(up.Message, "Incorrect API key") {
+		t.Errorf("want a 401 UpstreamError, got %v", err)
+	}
+}
+
+func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
+	t.Parallel()
+	for name, call := range map[string]func(context.Context, provider.Target, context.CancelFunc) error{
+		"stream chat": func(ctx context.Context, tg provider.Target, cancel context.CancelFunc) error {
+			// The client goes away after the first delta, mid-stream.
+			_, err := provider.StreamChat(ctx, tg, question, func(string) error { cancel(); return nil })
+			return err
+		},
+		"json chat": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {
+			_, err := provider.ChatJSON(ctx, tg, question, "x", json.RawMessage(`{"type":"object"}`))
+			return err
+		},
+		"embeddings": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {
+			_, err := provider.Embed(ctx, tg, []string{"x"})
+			return err
+		},
+		"transcription": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {
+			_, err := provider.Transcribe(ctx, tg, "q.webm", strings.NewReader("audio"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testkit.NewFakeOpenAI(t)
+			f.ScriptChat("a reply that never finishes")
+			abandoned := f.Stall()
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+
+			done := make(chan error, 1)
+			go func() { done <- call(ctx, target(f, "m"), cancel) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("want a context error, got %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the call ignored its cancelled context")
+			}
+			select {
+			case <-abandoned:
+			case <-time.After(5 * time.Second):
+				t.Error("the upstream request was not cancelled")
+			}
+		})
+	}
+}

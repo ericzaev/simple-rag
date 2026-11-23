@@ -1,6 +1,10 @@
 import type { components } from '~/types/api'
 
 export type User = components['schemas']['User']
+export type Provider = components['schemas']['Provider']
+export type Model = components['schemas']['Model']
+export type ModelUsage = components['schemas']['ModelUsage']
+export type ConnectionTestResult = components['schemas']['ConnectionTestResult']
 type ErrorBody = components['schemas']['Error']['error']
 type FieldError = components['schemas']['FieldError']
 

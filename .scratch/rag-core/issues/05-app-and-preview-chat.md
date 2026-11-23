@@ -14,3 +14,11 @@
 - [ ] The prompt instructs the model to answer only from context, answer in the question's language, and decline to count or total across documents
 - [ ] Closing the stream cancels the upstream chat request; the partial answer is saved and flagged
 - [ ] The web client reads SSE with fetch and ReadableStream (POST plus cookie), not EventSource
+
+## Comments
+
+**Hand-off from 03 (in-use deletion of Models).**
+- Reference the chat Model with `apps.chat_model_id … REFERENCES models (id) ON DELETE RESTRICT`. Do the same later for the Classification and speech-to-text model columns.
+- Add an `UNION ALL` arm with kind `app` to `ListModelUsages` in `server/queries/provider.sql`.
+- Add a test like the one in 04, with `kind:"app"`.
+- Temperature and max tokens are not yet sent by `provider.StreamChat`; add them here.

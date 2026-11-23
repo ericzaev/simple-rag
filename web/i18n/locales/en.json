@@ -51,7 +51,8 @@
     "too_short": "Too short",
     "too_long": "Too long",
     "out_of_range": "Out of range",
-    "invalid": "Invalid value"
+    "invalid": "Invalid value",
+    "not_applicable": "Does not apply to this model type"
   },
   "errors": {
     "invalid_credentials": "Wrong email or password.",
@@ -69,14 +70,17 @@
     "not_invited": "This User is no longer invited: no link is needed.",
     "invite_invalid": "This invite link is not valid",
     "invite_used": "This invite has already been used",
-    "invite_expired": "This invite link has expired"
+    "invite_expired": "This invite link has expired",
+    "name_taken": "This name is already taken.",
+    "in_use": "In use, cannot be deleted."
   },
   "common": {
     "retry": "Retry",
     "cancel": "Cancel",
     "loadMore": "Show more",
     "today": "today, {time}",
-    "yesterday": "yesterday, {time}"
+    "yesterday": "yesterday, {time}",
+    "delete": "Delete"
   },
   "chat": {
     "title": "Chat",
@@ -156,5 +160,117 @@
     "invite_invalid": "Ask an Admin for a new link.",
     "invite_used": "The password is already set. Log in with it.",
     "invite_expired": "Links are valid for 7 days. Ask an Admin for a new one."
+  },
+  "providers": {
+    "title": "Model providers",
+    "add": "Provider",
+    "loadFailed": "Could not load model providers.",
+    "empty": "No model providers yet",
+    "emptyHint": "Connect any OpenAI-compatible API: OpenAI, vLLM, Ollama, a Whisper server.",
+    "emptyAction": "Add provider",
+    "fields": {
+      "name": "Provider",
+      "baseUrl": "Base URL",
+      "apiKey": "API key",
+      "modelCount": "Models",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "noKey": "not set",
+    "status": {
+      "ok": "Connected",
+      "failed": "No connection"
+    },
+    "check": "Check",
+    "checkAction": "Check {name}",
+    "editAction": "Edit {name}",
+    "deleteAction": "Delete {name}",
+    "checkFailed": "{name}: checking {url} failed — {reason}.",
+    "ollamaHint": "Ollama cannot transcribe speech. For voice, connect a separate Whisper-compatible server.",
+    "usedKind": {
+      "knowledge_base": "knowledge base",
+      "app": "app"
+    },
+    "inUse": {
+      "title": "Cannot delete: used in",
+      "unknown": "A model is in use, but the server did not say where. Reload the page and check knowledge bases and apps."
+    },
+    "form": {
+      "newTitle": "New provider",
+      "editTitle": "Provider “{name}”",
+      "name": "Name",
+      "namePlaceholder": "For example, “Office Ollama”",
+      "nameTaken": "A provider with this name already exists",
+      "showExisting": "Show",
+      "baseUrlHint": "Any OpenAI-compatible API",
+      "keyHint": "Stored encrypted; after saving it is shown only as a mask",
+      "keyStored": "Key {mask} is saved. Leave the field empty to keep it.",
+      "keyCleared": "The key will be removed when you save.",
+      "clearKey": "Clear key",
+      "keepKey": "Keep key",
+      "keyRequired": "Base URL changed: enter the API key again or clear it. A saved key is never sent to a new address.",
+      "testOk": "Connected. Models at the provider: {n}.",
+      "testFailed": "No connection: {reason}",
+      "save": "Save",
+      "created": "Provider “{name}” added",
+      "saved": "Provider “{name}” saved",
+      "keyAgain": "Enter the key again or clear it"
+    },
+    "delete": {
+      "title": "Delete provider “{name}”?",
+      "body": "Deletes the provider and its models ({n}). This cannot be undone.",
+      "done": "Provider “{name}” deleted"
+    },
+    "models": {
+      "title": "Models of “{name}”",
+      "loadFailed": "Could not load models.",
+      "empty": "No models yet",
+      "add": "Model",
+      "footer": "Provider {name}",
+      "fields": {
+        "name": "Model",
+        "type": "Type",
+        "capabilities": "Capabilities",
+        "usedBy": "Used in"
+      },
+      "type": {
+        "chat": "chat",
+        "embedding": "embedding",
+        "speech-to-text": "speech-to-text"
+      },
+      "typeHint": {
+        "chat": "answers, classification, Standalone Question",
+        "embedding": "vectors for knowledge base search",
+        "speech-to-text": "Transcripts of speech and audio files"
+      },
+      "cap": {
+        "structuredOutput": "structured output",
+        "streamUsage": "stream usage",
+        "maxTokens": "max {n} tokens",
+        "maxMb": "up to {n} MB"
+      },
+      "form": {
+        "newTitle": "New model",
+        "editTitle": "Model “{name}”",
+        "description": "A model available through the provider, with one type",
+        "nameHint": "The model id at the provider",
+        "suggestionsHint": "Suggestions come from the provider's last check",
+        "nameTaken": "The provider already has a model with this name",
+        "typeFixed": "Cannot change after creation",
+        "structuredOutputHint": "The server supports response_format json_schema; JSON mode is used otherwise",
+        "streamUsageHint": "The server reports token usage at the end of a stream",
+        "maxInputTokens": "Max input tokens",
+        "maxInputTokensHint": "Optional. Leave empty if unknown",
+        "maxFileSize": "Max file size, MB",
+        "maxFileSizeHint": "25 MB by default",
+        "created": "Model “{name}” added",
+        "saved": "Model “{name}” saved"
+      },
+      "delete": {
+        "title": "Delete model “{name}”?",
+        "body": "The model will be removed from provider “{provider}”. This cannot be undone.",
+        "done": "Model “{name}” deleted"
+      }
+    }
   }
 }

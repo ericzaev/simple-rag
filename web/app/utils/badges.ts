@@ -1,5 +1,5 @@
 import type { BadgeProps } from '@nuxt/ui'
-import type { User } from '~/composables/useApi'
+import type { Model, User } from '~/composables/useApi'
 
 type Kind = Pick<BadgeProps, 'color' | 'variant'>
 
@@ -13,4 +13,11 @@ export const statusBadge: Record<User['status'], Kind> = {
   active: { color: 'success', variant: 'subtle' },
   invited: { color: 'warning', variant: 'subtle' },
   deactivated: { color: 'neutral', variant: 'outline' },
+}
+
+// Providers mockup: chat info, embedding purple, speech-to-text neutral.
+export const modelTypeBadge: Record<Model['type'], Kind> = {
+  'chat': { color: 'info', variant: 'subtle' },
+  'embedding': { color: 'secondary', variant: 'subtle' },
+  'speech-to-text': { color: 'neutral', variant: 'subtle' },
 }

@@ -23,6 +23,7 @@ export default defineAppConfig({
     },
     alert: {
       compoundVariants: [
+        { color: 'success', variant: 'subtle', class: { root: 'bg-ok-bg text-ok-text ring-ok-line' } },
         { color: 'info', variant: 'subtle', class: { root: 'bg-clarity-50 text-clarity-900 ring-clarity-400' } },
         { color: 'warning', variant: 'subtle', class: { root: 'bg-warn-bg text-warn-text ring-warn-line' } },
         { color: 'error', variant: 'subtle', class: { root: 'bg-bad-bg text-bad-text ring-bad-line' } },
@@ -38,6 +39,8 @@ export default defineAppConfig({
         { color: 'error', variant: 'subtle', class: 'bg-bad-bg text-bad-text ring-bad-line' },
         { color: 'neutral', variant: 'subtle', class: 'bg-quiet-bg text-toned ring-line' },
         { color: 'neutral', variant: 'outline', class: 'bg-card text-muted ring-line' },
+        // Only for the embedding Model type label.
+        { color: 'secondary', variant: 'subtle', class: 'bg-purple-bg text-purple-text ring-purple-line' },
       ],
     },
     formField: {

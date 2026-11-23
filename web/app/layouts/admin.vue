@@ -7,7 +7,7 @@ const { t } = useI18n()
 const nav = computed<NavigationMenuItem[]>(() => [
   { label: t('nav.apps'), icon: 'i-lucide-layout-grid', to: '/apps' },
   { label: t('nav.knowledgeBases'), icon: 'i-lucide-book-open', disabled: true },
-  { label: t('nav.providers'), icon: 'i-lucide-server', disabled: true },
+  { label: t('nav.providers'), icon: 'i-lucide-server', to: '/providers' },
   { label: t('nav.users'), icon: 'i-lucide-users', to: '/users' },
 ])
 </script>

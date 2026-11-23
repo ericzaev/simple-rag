@@ -286,7 +286,239 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/providers:
+    get:
+      operationId: listProviders
+      summary: List Model Providers, oldest first
+      responses:
+        '200':
+          description: Every Model Provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderList'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createProvider
+      summary: Add a Model Provider
+      description: |
+        The API key is stored encrypted and never returned; responses carry only `api_key_mask`.
+        409 `name_taken` with `existing_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+      responses:
+        '201':
+          description: Provider created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/providers/test-connection:
+    post:
+      operationId: testConnection
+      summary: Test unsaved provider settings
+      description: |
+        Calls `GET {base_url}/models` with the key (10 s timeout). Always 200: the outcome is in the body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectionTest'
+      responses:
+        '200':
+          description: Outcome of the call
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestResult'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/providers/{id}:
+    put:
+      operationId: updateProvider
+      summary: Replace a Model Provider's settings
+      description: |
+        Omit `api_key` to keep the stored key, send `""` to clear it, or send a new one.
+        Changing `base_url` while a key is stored requires `api_key` in the same request
+        (422 `api_key` `required`), so a stored key is never sent to a new host.
+        409 `name_taken` with `existing_id`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+      responses:
+        '200':
+          description: The updated Provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteProvider
+      summary: Delete a Model Provider and its Models
+      description: Refused with 409 `in_use` and `used_by` while any of its Models is in use.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/providers/{id}/test-connection:
+    post:
+      operationId: testProviderConnection
+      summary: Test a saved Model Provider with its stored key
+      description: Like `testConnection`, with the saved base URL and key. Always 200 for a known provider.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Outcome of the call
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestResult'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/providers/{id}/models:
+    get:
+      operationId: listModels
+      summary: List a provider's Models, oldest first
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The provider's Models
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelList'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createModel
+      summary: Register a Model under a provider
+      description: |
+        Capabilities must fit the type: `structured_output` and `stream_usage` only for chat,
+        `max_input_tokens` only for embedding, `max_file_size_bytes` only for speech-to-text
+        (default 25 MB). A misfit is a 422 with code `not_applicable`.
+        409 `name_taken` with `existing_id` when the provider already has a Model with this name.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewModel'
+      responses:
+        '201':
+          description: Model registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/models/{id}:
+    put:
+      operationId: updateModel
+      summary: Replace a Model's name and capabilities
+      description: The type cannot change. Omitted capabilities reset to their defaults. Same rules as `createModel`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelUpdate'
+      responses:
+        '200':
+          description: The updated Model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteModel
+      summary: Delete a Model
+      description: Refused with 409 `in_use` and `used_by` while anything uses it.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
 components:
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+
   securitySchemes:
     cookieAuth:
       type: apiKey
@@ -446,6 +678,208 @@ components:
           type: string
           enum: [active, deactivated]
 
+    ProviderInput:
+      type: object
+      additionalProperties: false
+      required: [name, base_url]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        base_url:
+          type: string
+          pattern: '^https?://\S+$'
+          maxLength: 2000
+          description: The OpenAI-compatible API root, e.g. `https://api.openai.com/v1`. A trailing `/` is dropped.
+        api_key:
+          type: string
+          maxLength: 4000
+          description: |
+            Write-only. On create, omit it or send `""` for none. On update, omit it to keep the
+            stored key, send `""` to clear it, or send a new one.
+
+    Provider:
+      type: object
+      required: [id, name, base_url, api_key_mask, model_count, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        base_url:
+          type: string
+        api_key_mask:
+          type: string
+          nullable: true
+          description: |
+            Null when no key is set. Otherwise the first 3 and last 4 characters around `…`
+            (`sk-…3f2a`), or just `…` for a key under 16 characters.
+          example: sk-…3f2a
+        model_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+
+    ProviderList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Provider'
+
+    ConnectionTest:
+      type: object
+      additionalProperties: false
+      required: [base_url]
+      properties:
+        base_url:
+          type: string
+          pattern: '^https?://\S+$'
+          maxLength: 2000
+        api_key:
+          type: string
+          maxLength: 4000
+          description: Omit or send `""` to call without a key.
+
+    ConnectionTestResult:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        status:
+          type: integer
+          description: The upstream HTTP status when it answered with an error; absent when it could not be reached.
+        message:
+          type: string
+          description: Short reason when `ok` is false, e.g. the upstream error message or "connection refused".
+        models:
+          type: array
+          items:
+            type: string
+          description: Model ids the provider lists, when `ok` is true. Handy as name suggestions.
+
+    ModelType:
+      type: string
+      enum: [chat, embedding, speech-to-text]
+
+    ModelUpdate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The upstream model id, e.g. `gpt-4o-mini`.
+        structured_output:
+          type: boolean
+          default: false
+          description: Chat only. Whether the server supports `response_format` `json_schema`; JSON mode is used otherwise.
+        stream_usage:
+          type: boolean
+          default: false
+          description: Chat only. Whether the server reports token usage at the end of a stream.
+        max_input_tokens:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Embedding only. Omit when unknown.
+        max_file_size_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Speech-to-text only. Defaults to 26214400 (25 MB).
+
+    NewModel:
+      type: object
+      additionalProperties: false
+      required: [name, type]
+      description: ModelUpdate plus the type, which is fixed once registered.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        type:
+          $ref: '#/components/schemas/ModelType'
+        structured_output:
+          type: boolean
+          default: false
+        stream_usage:
+          type: boolean
+          default: false
+        max_input_tokens:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        max_file_size_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+
+    Model:
+      type: object
+      required: [id, provider_id, name, type, structured_output, stream_usage, max_input_tokens, max_file_size_bytes, used_by, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/ModelType'
+        structured_output:
+          type: boolean
+        stream_usage:
+          type: boolean
+        max_input_tokens:
+          type: integer
+          nullable: true
+        max_file_size_bytes:
+          type: integer
+          format: int64
+          nullable: true
+        used_by:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelUsage'
+        created_at:
+          type: string
+          format: date-time
+
+    ModelList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'
+
+    ModelUsage:
+      type: object
+      required: [kind, id, name]
+      description: Something that uses a Model and so blocks its deletion.
+      properties:
+        kind:
+          type: string
+          description: knowledge_base or app.
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+
     Error:
       type: object
       required: [error]
@@ -459,7 +893,7 @@ components:
               description: |
                 Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                 email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                bad_request, not_found, method_not_allowed, payload_too_large, internal.
+                name_taken, in_use, bad_request, not_found, method_not_allowed, payload_too_large, internal.
             message:
               type: string
             request_id:
@@ -468,6 +902,11 @@ components:
               type: string
               format: uuid
               description: Set on 409 duplicates.
+            used_by:
+              type: array
+              items:
+                $ref: '#/components/schemas/ModelUsage'
+              description: Set on 409 `in_use`. It can be empty when the database refused the delete before the list could name the user.
 
     ValidationErrors:
       type: object
@@ -487,6 +926,6 @@ components:
           description: Dotted path of the field in the request body, e.g. `email` or `metadata.signed_at`.
         code:
           type: string
-          description: required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, invalid.
+          description: required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, not_applicable, invalid.
         message:
           type: string

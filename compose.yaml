@@ -9,6 +9,7 @@ services:
       DATABASE_URL: postgres://rag:${POSTGRES_PASSWORD:-rag}@postgres:5432/rag?sslmode=disable
       QDRANT_URL: http://qdrant:6333
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      MASTER_KEY: ${MASTER_KEY:?set MASTER_KEY in .env, see .env.example}
     depends_on:
       postgres:
         condition: service_healthy

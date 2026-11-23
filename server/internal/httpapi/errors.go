@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/provider"
 )
 
 // httpError is a protocol-level failure (bad JSON, unknown route) with a fixed status and code.
@@ -119,10 +120,21 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		fes        fieldErrors
 		taken      auth.ErrEmailTaken
 		existingID *uuid.UUID
+		pve        provider.ValidationError
+		nameTaken  provider.ErrNameTaken
+		inUse      provider.ErrInUse
+		usedBy     *[]ModelUsage
 	)
 	switch {
 	case errors.As(err, &fes):
 		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: fes})
+		return
+	case errors.As(err, &pve):
+		out := make(fieldErrors, len(pve.Fields))
+		for i, f := range pve.Fields {
+			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: out})
 		return
 	case errors.As(err, &he):
 	case errors.Is(err, auth.ErrUnauthenticated):
@@ -145,12 +157,22 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		he = &httpError{http.StatusGone, "invite_expired", err.Error()}
 	case errors.As(err, &taken):
 		he, existingID = &httpError{http.StatusConflict, "email_taken", err.Error()}, &taken.ExistingID
+	case errors.Is(err, provider.ErrNotFound):
+		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
+	case errors.As(err, &nameTaken):
+		he = &httpError{http.StatusConflict, "name_taken", err.Error()}
+		if nameTaken.ExistingID != uuid.Nil {
+			existingID = &nameTaken.ExistingID
+		}
+	case errors.As(err, &inUse):
+		u := toUsages(inUse.UsedBy)
+		he, usedBy = &httpError{http.StatusConflict, "in_use", "in use; remove it from everything listed in used_by first"}, &u
 	default:
 		logger(r.Context()).Error("request failed", "err", err)
 		he = &httpError{http.StatusInternalServerError, "internal", "internal error; quote the request id when reporting it"}
 	}
 	var body Error
-	body.Error.Code, body.Error.Message, body.Error.RequestId, body.Error.ExistingId = he.code, he.message, rid, existingID
+	body.Error.Code, body.Error.Message, body.Error.RequestId, body.Error.ExistingId, body.Error.UsedBy = he.code, he.message, rid, existingID, usedBy
 	writeJSON(w, he.status, body)
 }
 
