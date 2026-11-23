@@ -88,8 +88,11 @@ type Hit struct {
 	DocumentID      uuid.UUID `json:"document_id"`
 	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
 	DocumentTitle   string    `json:"document_title"`
-	Text            string    `json:"text"`
+	Text            string    `json:"text"` // with its Image markers
 	Score           float32   `json:"score"`
+	// ImageIDs are the Images whose markers are in Text, in order. Absent from snapshots
+	// stored before Images existed.
+	ImageIDs []uuid.UUID `json:"image_ids,omitempty"`
 }
 
 var ErrNotFound = errors.New("not found")
@@ -451,7 +454,7 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 		for _, h := range list {
 			if r, ok := byID[h.ChunkID]; ok {
 				rank++
-				all = append(all, fused{Hit{r.ID, r.DocumentID, r.KbID, r.DocumentTitle, r.Text, h.Score}, 1 / float64(rrfK+rank)})
+				all = append(all, fused{Hit{r.ID, r.DocumentID, r.KbID, r.DocumentTitle, r.Text, h.Score, imageIDs(r.Text, r.ImageIds)}, 1 / float64(rrfK+rank)})
 			}
 		}
 	}
@@ -475,7 +478,8 @@ func (e errPermanent) Error() string { return e.reason }
 // on the job's last attempt, it marks the Document failed with a reason and cancels the
 // job; other failures are returned so River retries them.
 func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
-	err := s.index(ctx, id)
+	var kbID uuid.UUID // known once indexing started
+	err := s.index(ctx, id, &kbID)
 	if err == nil {
 		return nil
 	}
@@ -494,14 +498,21 @@ func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt b
 	// The job's context may be what ran out; recording the failure gets its own.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	// A failed Document keeps no Chunks: some may have been stored without their vectors.
+	// A failed Document keeps no Chunks, as some may have been stored without their vectors,
+	// and no Images.
 	ferr := pgx.BeginFunc(fctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		if err := q.FinishIndexing(fctx, db.FinishIndexingParams{ID: id, Status: "failed", Error: &reason}); err != nil {
 			return err
 		}
+		if err := q.DeleteDocumentImages(fctx, id); err != nil {
+			return err
+		}
 		return q.DeleteChunksFrom(fctx, db.DeleteChunksFromParams{DocumentID: id, Position: 0})
 	})
+	if ferr == nil && kbID != uuid.Nil {
+		ferr = s.removeImages(kbID, id)
+	}
 	if ferr != nil {
 		return errors.Join(err, ferr)
 	}
@@ -517,7 +528,7 @@ const InterruptedReason = "indexing was interrupted; add the Document again"
 // running in a dead process is first rescued by River, after an hour.
 // River's tables are outside sqlc's schema, so this is plain SQL (ADR 0005).
 func (s *Service) FailInterruptedIndexing(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `
+	rows, err := s.pool.Query(ctx, `
 WITH failed AS (
     UPDATE documents d SET status = 'failed', error = $1, updated_at = now()
     WHERE d.status IN ('queued', 'indexing')
@@ -525,18 +536,30 @@ WITH failed AS (
           SELECT 1 FROM river_job j
           WHERE j.kind = 'index_document' AND j.args->>'document_id' = d.id::text
             AND j.state NOT IN ('completed', 'cancelled', 'discarded'))
-    RETURNING d.id
+    RETURNING d.id, d.kb_id
 ), _ AS (
     DELETE FROM chunks WHERE document_id IN (SELECT id FROM failed)
+), __ AS (
+    DELETE FROM images WHERE document_id IN (SELECT id FROM failed)
 )
-SELECT 1 FROM failed`, InterruptedReason)
+SELECT id, kb_id FROM failed`, InterruptedReason)
 	if err != nil {
 		return 0, fmt.Errorf("failing interrupted indexing: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	failed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, KbID uuid.UUID }])
+	if err != nil {
+		return 0, fmt.Errorf("failing interrupted indexing: %w", err)
+	}
+	// The rows are committed: try every folder, and report the count either way.
+	var errs []error
+	for _, d := range failed {
+		errs = append(errs, s.removeImages(d.KbID, d.ID))
+	}
+	return int64(len(failed)), errors.Join(errs...)
 }
 
-func (s *Service) index(ctx context.Context, id uuid.UUID) error {
+// index indexes the Document id, setting *kbID to its Knowledge Base once it has started.
+func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) error {
 	doc, err := s.q.StartIndexing(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // deleted since the job was enqueued
@@ -544,26 +567,35 @@ func (s *Service) index(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("starting indexing: %w", err)
 	}
+	*kbID = doc.KbID
 	m, target, err := s.providers.Resolve(ctx, doc.EmbeddingModelID)
 	if err != nil {
 		return fmt.Errorf("resolving the embedding model: %w", err)
 	}
-	text := doc.Text
+	text := extract.Disarm(doc.Text) // raw text: a typed marker is not an Image
+	var images []extract.Image
 	if doc.FileName != nil {
-		if text, err = s.extract(ctx, doc.KbID, id, *doc.FileName); err != nil {
+		res, err := s.extract(ctx, doc.KbID, id, *doc.FileName)
+		if err != nil {
 			return err
 		}
+		text, images = res.Text, res.Images
 	}
 	chunks := chunk.Split(text, int(doc.ChunkSize), int(doc.ChunkOverlap), doc.Separator)
 	if len(chunks) == 0 {
 		return errPermanent{"the text has nothing to index"}
+	}
+	// Files before rows: a row never points at a missing file, and a file left by a failure
+	// is reused or removed by the next run.
+	if err := s.writeImages(doc.KbID, id, images); err != nil {
+		return err
 	}
 
 	vecs := make([][]float32, 0, len(chunks))
 	for batch := range slices.Chunk(chunks, embedBatch) {
 		inputs := make([]string, len(batch))
 		for i, c := range batch {
-			inputs[i] = c.Text
+			inputs[i] = chunk.EmbedText(c.Text)
 		}
 		v, err := provider.Embed(ctx, target, inputs)
 		if err != nil {
@@ -590,6 +622,14 @@ func (s *Service) index(ctx context.Context, id uuid.UUID) error {
 			if err := q.SetDocumentText(ctx, db.SetDocumentTextParams{ID: id, Text: text}); err != nil {
 				return fmt.Errorf("storing the extracted text: %w", err)
 			}
+			ip := db.SetDocumentImagesParams{DocumentID: id, Ids: []uuid.UUID{}}
+			for _, img := range images {
+				ip.Ids, ip.Mimes, ip.Sizes = append(ip.Ids, img.ID), append(ip.Mimes, img.MIME), append(ip.Sizes, int64(len(img.Data)))
+				ip.Sha256s, ip.Widths, ip.Heights = append(ip.Sha256s, img.SHA256), append(ip.Widths, int32(img.Width)), append(ip.Heights, int32(img.Height))
+			}
+			if err := q.SetDocumentImages(ctx, ip); err != nil {
+				return fmt.Errorf("storing images: %w", err)
+			}
 		}
 		rows, err := q.UpsertChunks(ctx, p)
 		if err != nil {
@@ -601,9 +641,17 @@ func (s *Service) index(ctx context.Context, id uuid.UUID) error {
 		return q.DeleteChunksFrom(ctx, db.DeleteChunksFromParams{DocumentID: id, Position: int32(len(chunks))})
 	})
 	if isViolation(err, "23503") {
-		return nil // the Document was deleted mid-way
+		// The Document, or its Knowledge Base, was deleted mid-way, perhaps after its files were
+		// removed: take away what writeImages may have put back.
+		if err := os.RemoveAll(s.documentDir(doc.KbID, id)); err != nil {
+			return fmt.Errorf("removing the deleted Document's files: %w", err)
+		}
+		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := s.dropStaleImages(doc.KbID, id, images); err != nil {
 		return err
 	}
 
@@ -680,6 +728,11 @@ func (s *Service) nameTaken(ctx context.Context, name string) error {
 		return err
 	}
 	return ErrNameTaken{}
+}
+
+// imageIDs are the ids of the markers in text that name one of the Document's Images.
+func imageIDs(text string, documentImages []uuid.UUID) []uuid.UUID {
+	return slices.DeleteFunc(extract.ImageIDs(text), func(id uuid.UUID) bool { return !slices.Contains(documentImages, id) })
 }
 
 func sha256Sum(s string) []byte {

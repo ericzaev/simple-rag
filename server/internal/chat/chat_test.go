@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -177,7 +178,7 @@ func TestPreview_StreamsACitedAnswerFromTheChunksThatPassTheThreshold(t *testing
 		t.Errorf("citation should carry the payment Chunk with its title and score: %+v", c)
 	}
 	tr := a.end.Trace
-	if tr == nil || len(tr.Chunks) != 1 || tr.Chunks[0] != c || tr.RetrievalMs < 0 || tr.GenerationMs < 0 {
+	if tr == nil || len(tr.Chunks) != 1 || !reflect.DeepEqual(tr.Chunks[0], c) || tr.RetrievalMs < 0 || tr.GenerationMs < 0 {
 		t.Errorf("the trace should hold only the Chunk above the threshold, with timing: %+v", tr)
 	}
 

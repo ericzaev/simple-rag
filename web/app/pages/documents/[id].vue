@@ -144,7 +144,7 @@ usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing'
                 <span class="font-semibold">{{ t('chunks.n', { n: c.position + 1 }) }}</span>
                 <span class="tabular-nums">{{ t('chunks.tokens', { n: c.token_count }) }}</span>
               </div>
-              <p class="whitespace-pre-wrap break-words px-3.5 py-3 text-[13px]">{{ c.text }}</p>
+              <p class="whitespace-pre-wrap break-words px-3.5 py-3 text-[13px]"><ContentChunkText :text="c.text" images /></p>
             </article>
             <div v-if="nextCursor !== undefined">
               <UButton variant="ghost" loading-auto @click="loadChunks(nextCursor)">{{ t('common.loadMore') }}</UButton>

@@ -10,7 +10,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -420,21 +424,28 @@ func Decode[T any](t *testing.T, body []byte) T {
 	return v
 }
 
-// Docx returns a minimal .docx whose word/document.xml body is body (WordprocessingML,
-// `w:` and `mc:` prefixes declared), plus a header part holding "HEADER TEXT".
-func Docx(t *testing.T, body string) []byte {
+// Docx returns a minimal .docx whose word/document.xml body is body (WordprocessingML;
+// the `w:`, `mc:`, `r:`, `a:` (DrawingML) and `v:` (VML) prefixes are declared), plus a
+// header part holding "HEADER TEXT". parts adds more zip parts by name, such as
+// "word/_rels/document.xml.rels" and "word/media/image1.png".
+func Docx(t *testing.T, body string, parts ...map[string][]byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for name, content := range map[string]string{
-		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`,
-		"word/document.xml": `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
-			`xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>` + body + `</w:body></w:document>`,
-		"word/header1.xml": `<?xml version="1.0" encoding="UTF-8"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>HEADER TEXT</w:t></w:r></w:p></w:hdr>`,
-	} {
+	files := map[string][]byte{
+		"[Content_Types].xml": []byte(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`),
+		"word/document.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
+			`xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ` +
+			`xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>` + body + `</w:body></w:document>`),
+		"word/header1.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>HEADER TEXT</w:t></w:r></w:p></w:hdr>`),
+	}
+	for _, p := range parts {
+		maps.Copy(files, p)
+	}
+	for name, content := range files {
 		w, err := zw.Create(name)
 		if err == nil {
-			_, err = io.WriteString(w, content)
+			_, err = w.Write(content)
 		}
 		if err != nil {
 			t.Fatalf("testkit: building docx: %v", err)
@@ -442,6 +453,24 @@ func Docx(t *testing.T, body string) []byte {
 	}
 	if err := zw.Close(); err != nil {
 		t.Fatalf("testkit: building docx: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// PNG returns a w×h PNG filled with one colour picked by seed, so different seeds give
+// different bytes.
+func PNG(t *testing.T, w, h int, seed int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	c := color.RGBA{uint8(seed), uint8(seed >> 8), uint8(seed >> 16), 255}
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("testkit: encoding png: %v", err)
 	}
 	return buf.Bytes()
 }

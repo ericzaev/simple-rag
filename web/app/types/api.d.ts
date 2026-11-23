@@ -459,6 +459,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/images/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an Image extracted from a Document
+         * @description The bytes of an Image whose marker `![](image:<id>)` appears in Chunk text, answers and
+         *     citations (`RetrievedChunk.image_ids`). Use it directly as an `<img src>`: the session cookie
+         *     is the credential. Served inline with its own type (`image/png`, `image/jpeg`, `image/gif`,
+         *     `image/webp` or `image/bmp`), `X-Content-Type-Options: nosniff`, an `ETag` and
+         *     `Cache-Control: private, no-cache`, so the browser revalidates (a cheap 304) and access is
+         *     checked on every request. Range and conditional requests work.
+         *
+         *     Access: an Admin gets any Image. A Member gets the Images of Knowledge Bases attached to a
+         *     Published App, which are the only ones their answers and citations can show. Only Images of
+         *     `ready` Documents are served. Anything else, including an id that does not exist, is 404.
+         */
+        get: operations["getImage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/documents/{id}": {
         parameters: {
             query?: never;
@@ -1141,12 +1170,23 @@ export interface components {
             document_title: string;
             /** Format: uuid */
             knowledge_base_id: string;
+            /**
+             * @description The Chunk text as stored, Image markers included. A marker is exactly
+             *     `![](image:<uuid>)` (lowercase uuid; regex `!\[\]\(image:([0-9a-f-]{36})\)`) and stands
+             *     where the Image was in the Document; its bytes are at `GET /api/images/{uuid}`.
+             */
             text: string;
             /**
              * Format: float
              * @description Cosine similarity to the question, 0..1; at least the Knowledge Base's score threshold.
              */
             score: number;
+            /**
+             * @description The Images of this Chunk's Document whose markers are in `text`, each once, in order; for
+             *     thumbnails. Empty when none. Marker-shaped text a Document itself contains is shown as
+             *     `![](image :<uuid>)` (with a space) and is never an Image.
+             */
+            image_ids: string[];
         };
         TokenUsage: {
             prompt_tokens: number;
@@ -1172,7 +1212,12 @@ export interface components {
              */
             message_id: string;
         };
-        /** @description SSE `message`, the next piece of the answer. Append the pieces in order. */
+        /**
+         * @description SSE `message`, the next piece of the answer. Append the pieces in order: they add up to
+         *     `message_end.answer`. An Image marker always arrives whole within one piece, and only markers
+         *     of the retrieved Chunks' Images arrive at all (the server holds back a possible marker until
+         *     it is complete, and drops one the model made up).
+         */
         ChatMessageEvent: {
             text: string;
         };
@@ -1182,7 +1227,11 @@ export interface components {
             conversation_id: string;
             /** Format: uuid */
             message_id: string;
-            /** @description The whole answer text; render this rather than the joined `message` pieces. */
+            /**
+             * @description The whole answer text; render this rather than the joined `message` pieces. It may hold
+             *     Image markers `![](image:<uuid>)`, only ever of Images in the retrieved Chunks (see
+             *     `RetrievedChunk.text`); render each as `<img src="/api/images/<uuid>">`.
+             */
             answer: string;
             /** @description The Chunks the answer cites as `[n]`, in order of first citation. */
             citations: components["schemas"]["RetrievedChunk"][];
@@ -1214,6 +1263,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             role: components["schemas"]["MessageRole"];
+            /** @description The question, or the answer as in `message_end.answer`, Image markers included. */
             content: string;
             /** @description The answer stopped early (the stream was closed or the chat Model failed); `content` is the partial answer. */
             interrupted: boolean;
@@ -2156,6 +2206,30 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Image's bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
                 };
             };
             404: components["responses"]["Error"];

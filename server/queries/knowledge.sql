@@ -94,8 +94,34 @@ WHERE id = ANY (sqlc.arg(ids)::uuid[])
 ORDER BY id;
 
 -- The given Chunks that still exist and belong to a ready Document: a search hit whose
--- Chunk was deleted, or whose Document is not ready, is dropped.
+-- Chunk was deleted, or whose Document is not ready, is dropped. image_ids are the Document's
+-- Images named in the text: a marker-shaped string without one is not an Image of the Chunk.
 -- name: ListReadyChunks :many
-SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id
+SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id,
+       ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
 WHERE c.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready';
+
+-- A re-index keeps the rows of unchanged Images and drops those no longer in the text.
+-- name: SetDocumentImages :exec
+WITH gone AS (
+    DELETE FROM images WHERE document_id = sqlc.arg(document_id) AND id <> ALL (sqlc.arg(ids)::uuid[])
+)
+INSERT INTO images (id, document_id, mime, size, sha256, width, height)
+SELECT unnest(sqlc.arg(ids)::uuid[]), sqlc.arg(document_id)::uuid, unnest(sqlc.arg(mimes)::text[]),
+       unnest(sqlc.arg(sizes)::bigint[]), unnest(sqlc.arg(sha256s)::bytea[]),
+       nullif(unnest(sqlc.arg(widths)::int[]), 0), nullif(unnest(sqlc.arg(heights)::int[]), 0)
+ON CONFLICT (id, document_id) DO NOTHING;
+
+-- An Image of a ready Document in one of the given Knowledge Bases (any, when kb_ids is NULL),
+-- with where its file is. The same image in several Documents: the oldest Document's copy.
+-- name: GetImage :one
+SELECT i.id, i.document_id, d.kb_id, i.mime, i.created_at
+FROM images i JOIN documents d ON d.id = i.document_id
+WHERE i.id = sqlc.arg(id) AND d.status = 'ready'
+  AND (sqlc.narg(kb_ids)::uuid[] IS NULL OR d.kb_id = ANY (sqlc.narg(kb_ids)::uuid[]))
+ORDER BY d.id
+LIMIT 1;
+
+-- name: DeleteDocumentImages :exec
+DELETE FROM images WHERE document_id = $1;

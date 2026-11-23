@@ -2,11 +2,14 @@ package chunk_test
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"rag-assistant/server/internal/chunk"
+	"rag-assistant/server/internal/extract"
 )
 
 func texts(cs []chunk.Chunk) []string {
@@ -84,5 +87,76 @@ func TestHash_IgnoresCaseWhitespaceAndCompatibilityForms(t *testing.T) {
 	}
 	if bytes.Equal(chunk.Hash("a"), chunk.Hash("b")) {
 		t.Error("different texts must hash apart")
+	}
+}
+
+func TestSplit_NeverCutsAnImageMarkerAndDoesNotCountItAgainstTheSize(t *testing.T) {
+	m := func(i int) string { return fmt.Sprintf("![](image:00000000-0000-5000-8000-%012d)", i) }
+	// A caption and its image fit one Chunk: markers cost nothing, only the text is embedded.
+	caption := "Знак 1.13 Крутой спуск"
+	paras := caption + "\n" + m(1) + " " + m(2) + "\n\nЗнак 1.14 Крутой подъём\n" + m(3)
+	got := texts(chunk.Split(paras, chunk.Tokens(caption)+1, 0, "paragraph"))
+	if len(got) != 2 || got[0] != caption+"\n"+m(1)+" "+m(2) || got[1] != "Знак 1.14 Крутой подъём\n"+m(3) {
+		t.Errorf("want each sign with its images, got %q", got)
+	}
+
+	// Markers glued to each other and to words, with no separator to cut at, stay whole.
+	glued := strings.Repeat("я", 30) + m(4) + m(5) + "слово" + m(6) + strings.Repeat("ж", 30)
+	for _, sep := range chunk.Separators {
+		cs := chunk.Split(glued, 3, 1, sep)
+		var seen []string
+		for _, c := range cs {
+			if c.Tokens > 3 || strings.Count(c.Text, "![](") != len(extract.Marker.FindAllString(c.Text, -1)) {
+				t.Fatalf("%s: a Chunk over size or with a cut marker: %d %q", sep, c.Tokens, c.Text)
+			}
+			seen = append(seen, extract.Marker.FindAllString(c.Text, -1)...)
+		}
+		for i := 4; i <= 6; i++ {
+			if !slices.Contains(seen, m(i)) {
+				t.Errorf("%s: marker %d is lost: %q", sep, i, texts(cs))
+			}
+		}
+	}
+
+	// A Chunk with nothing but images has nothing to embed, so there is none.
+	if cs := chunk.Split(m(7)+"\n\n"+m(8), 10, 0, "paragraph"); len(cs) != 0 {
+		t.Errorf("want no Chunk of images alone, got %q", texts(cs))
+	}
+}
+
+func TestEmbedText_LeavesTheMarkersOut(t *testing.T) {
+	m := "![](image:00000000-0000-5000-8000-000000000001)"
+	if got := chunk.EmbedText("Знак 1.13 " + m + " Крутой спуск\n" + m); got != "Знак 1.13 Крутой спуск" {
+		t.Errorf("got %q", got)
+	}
+	if got := chunk.EmbedText("Без картинок\nвторая строка"); got != "Без картинок\nвторая строка" {
+		t.Errorf("text without markers is embedded as it is, got %q", got)
+	}
+}
+
+func TestSplit_WithoutOverlapEveryMarkerLandsInExactlyOneChunk(t *testing.T) {
+	m := func(i int) string { return fmt.Sprintf("![](image:00000000-0000-5000-8000-%012d)", i) }
+	full := "Знак 1.13 Крутой спуск"
+	cases := map[string]string{
+		"text fills the chunk, then one image":       full + "\n\n" + m(1),
+		"text fills the chunk, an image, then text":  full + "\n\n" + m(1) + "\n\nЗнак 1.14 Крутой подъём",
+		"an image first, then text that fills it":    m(1) + "\n\n" + full + "\n\n" + full,
+		"images between full paragraphs":             full + "\n\n" + m(1) + " " + m(2) + "\n\n" + full + "\n\n" + m(3),
+		"an image glued to the end of a long phrase": full + " " + full + m(1),
+		"an image glued inside a word cut by letter": strings.Repeat("я", 40) + m(1) + m(2) + strings.Repeat("ж", 40),
+	}
+	for name, text := range cases {
+		want := extract.Marker.FindAllString(text, -1)
+		for size := chunk.Tokens(full) - 2; size <= chunk.Tokens(full)+4; size++ {
+			for _, sep := range chunk.Separators {
+				var got []string
+				for _, c := range chunk.Split(text, size, 0, sep) {
+					got = append(got, extract.Marker.FindAllString(c.Text, -1)...)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s, size %d, %s: want each marker once, in order, got %q", name, size, sep, got)
+				}
+			}
+		}
 	}
 }

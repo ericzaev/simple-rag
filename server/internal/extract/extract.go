@@ -27,9 +27,11 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Result is what a file yields.
+// Result is what a file yields: the text, with a marker (MarkerOf) where each Image was,
+// and those Images, each once, in order of first marker.
 type Result struct {
-	Text string
+	Text   string
+	Images []Image
 }
 
 // Limits bound what extracting one file may cost.
@@ -56,15 +58,18 @@ func Supported(name string) bool {
 func Extract(ctx context.Context, name string, data []byte, limits Limits) (Result, error) {
 	var text string
 	var err error
+	im := &images{}
 	switch ext(name) {
-	case ".txt", ".md":
+	case ".txt":
 		text = decode(data)
+	case ".md":
+		text = mdText(decode(data), im)
 	case ".html", ".htm":
-		text, err = htmlText(decode(data))
+		text, err = htmlText(decode(data), im)
 	case ".csv":
 		text, err = csvText(decode(data))
 	case ".docx":
-		text, err = docxText(data, limits.MaxUnzipped)
+		text, err = docxText(data, limits.MaxUnzipped, im)
 	case ".pdf":
 		text, err = pdfText(ctx, data, limits)
 	default:
@@ -83,7 +88,9 @@ func Extract(ctx context.Context, name string, data []byte, limits Limits) (Resu
 	if strings.TrimSpace(text) == "" && ext(name) == ".pdf" {
 		return Result{}, errors.New("the PDF has no text layer (it is probably a scan); OCR is not supported")
 	}
-	return Result{Text: normalize(text)}, nil
+	// After NFKC, which can turn full-width look-alikes into a marker.
+	text = disarm(normalize(text), im.seen)
+	return Result{Text: text, Images: im.referenced(text)}, nil
 }
 
 func ext(name string) string { return strings.ToLower(filepath.Ext(name)) }
@@ -107,23 +114,27 @@ func decode(data []byte) string {
 }
 
 const (
-	wordNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-	mcNS   = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+	wordNS    = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	mcNS      = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+	drawingNS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+	vmlNS     = "urn:schemas-microsoft-com:vml"
+	relNS     = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 )
 
 // docxText reads the body text of word/document.xml. Headers, footers, footnotes and
 // comments live in other parts and are left out, as are deleted text and field codes.
-func docxText(data []byte, maxUnzipped int64) (string, error) {
+// Images, DrawingML (a:blip) and legacy VML (v:imagedata) alike, become markers.
+// Everything unpacked, images included, counts against maxUnzipped.
+func docxText(data []byte, maxUnzipped int64, im *images) (string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return "", fmt.Errorf("the file is not a valid docx: %v", err)
 	}
-	var doc *zip.File
+	parts := map[string]*zip.File{}
 	for _, f := range zr.File {
-		if f.Name == "word/document.xml" {
-			doc = f
-		}
+		parts[f.Name] = f
 	}
+	doc := parts["word/document.xml"]
 	if doc == nil {
 		return "", errors.New("the file is not a valid docx: it has no word/document.xml")
 	}
@@ -137,6 +148,60 @@ func docxText(data []byte, maxUnzipped int64) (string, error) {
 	}
 	defer rc.Close()
 	lr := &io.LimitedReader{R: rc, N: maxUnzipped + 1} // the size in the header may lie
+
+	// readPart unpacks another part within what is left of the budget; nil when it is missing.
+	readPart := func(name string) ([]byte, error) {
+		f := parts[name]
+		if f == nil {
+			return nil, nil
+		}
+		r, err := f.Open()
+		if err != nil {
+			return nil, fmt.Errorf("the docx is damaged: %v", err)
+		}
+		defer r.Close()
+		b, err := io.ReadAll(io.LimitReader(r, lr.N))
+		if lr.N -= int64(len(b)); lr.N <= 0 {
+			return nil, tooBig
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the docx is damaged: %v", err)
+		}
+		return b, nil
+	}
+	rels, err := readPart("word/_rels/document.xml.rels")
+	if err != nil {
+		return "", err
+	}
+	targets := relTargets(rels)
+	markers := map[string]string{} // by part name: an image used twice is read once
+	imageRef := func(t xml.StartElement) (string, error) {
+		var rel xml.Name
+		switch {
+		case t.Name.Space == drawingNS && t.Name.Local == "blip":
+			rel = xml.Name{Space: relNS, Local: "embed"} // r:link, a linked file, is not followed
+		case t.Name.Space == vmlNS && t.Name.Local == "imagedata":
+			rel = xml.Name{Space: relNS, Local: "id"}
+		default:
+			return "", nil
+		}
+		for _, a := range t.Attr {
+			part, ok := targets[a.Value]
+			if a.Name != rel || !ok {
+				continue
+			}
+			if m, ok := markers[part]; ok {
+				return m, nil
+			}
+			data, err := readPart(part)
+			if err != nil {
+				return "", err
+			}
+			markers[part] = im.add(data)
+			return markers[part], nil
+		}
+		return "", nil
+	}
 
 	var b strings.Builder
 	d := xml.NewDecoder(lr)
@@ -155,9 +220,18 @@ func docxText(data []byte, maxUnzipped int64) (string, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			if skip > 0 || t.Name.Space == mcNS && t.Name.Local == "Fallback" {
-				skip++ // a Fallback repeats its Choice in older markup
+				skip++ // a Fallback repeats its Choice in older markup (VML for a DrawingML group)
 				continue
 			}
+			if t.Name.Space == wordNS && (t.Name.Local == "del" || t.Name.Local == "moveFrom") {
+				skip++ // a tracked deletion, or where moved content was: not in the document
+				continue
+			}
+			m, err := imageRef(t)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(m)
 			if t.Name.Space != wordNS {
 				continue
 			}
@@ -279,7 +353,7 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 
 // htmlText keeps the text of the body: block elements become line breaks (paragraph-like
 // ones blank lines), and non-content elements are dropped.
-func htmlText(s string) (string, error) {
+func htmlText(s string, im *images) (string, error) {
 	root, err := html.Parse(strings.NewReader(s))
 	if err != nil {
 		return "", fmt.Errorf("the html cannot be parsed: %v", err)
@@ -319,6 +393,16 @@ func htmlText(s string) (string, error) {
 				return
 			case "br":
 				b.WriteByte('\n')
+				return
+			case "img": // only embedded ones: a linked image is never fetched
+				for _, a := range n.Attr {
+					if a.Key != "src" || a.Namespace != "" {
+						continue
+					}
+					if data, ok := dataURI(a.Val); ok {
+						b.WriteString(im.add(data))
+					}
+				}
 				return
 			case "td", "th":
 				b.WriteByte(' ')
@@ -401,7 +485,7 @@ var (
 // Latin look-alikes in Cyrillic words, collapses spaces, drops repeated page headers and
 // footers (pages are split by form feeds), and leaves at most one blank line in a row.
 func normalize(s string) string {
-	s = fixHomoglyphs(s)
+	s = outsideMarkers(s, fixHomoglyphs) // an id's lone "a" next to a Cyrillic word must stay Latin
 	lines := strings.Split(spaceRun.ReplaceAllString(s, " "), "\n")
 	for i, l := range lines {
 		lines[i] = strings.Trim(l, " ") // not \f, which splits pages

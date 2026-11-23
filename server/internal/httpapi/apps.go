@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/chat"
 	"rag-assistant/server/internal/provider"
@@ -251,7 +253,10 @@ func toRetrieved(cs []chat.Chunk) []RetrievedChunk {
 	for i, c := range cs {
 		out[i] = RetrievedChunk{
 			N: c.N, ChunkId: c.ChunkID, DocumentId: c.DocumentID, DocumentTitle: c.DocumentTitle,
-			KnowledgeBaseId: c.KnowledgeBaseID, Text: c.Text, Score: c.Score,
+			KnowledgeBaseId: c.KnowledgeBaseID, Text: c.Text, Score: c.Score, ImageIds: c.ImageIDs,
+		}
+		if out[i].ImageIds == nil { // a snapshot stored before Images existed
+			out[i].ImageIds = []uuid.UUID{}
 		}
 	}
 	return out

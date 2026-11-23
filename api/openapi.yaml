@@ -796,6 +796,37 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/images/{id}:
+    get:
+      operationId: getImage
+      summary: Get an Image extracted from a Document
+      description: |
+        The bytes of an Image whose marker `![](image:<id>)` appears in Chunk text, answers and
+        citations (`RetrievedChunk.image_ids`). Use it directly as an `<img src>`: the session cookie
+        is the credential. Served inline with its own type (`image/png`, `image/jpeg`, `image/gif`,
+        `image/webp` or `image/bmp`), `X-Content-Type-Options: nosniff`, an `ETag` and
+        `Cache-Control: private, no-cache`, so the browser revalidates (a cheap 304) and access is
+        checked on every request. Range and conditional requests work.
+
+        Access: an Admin gets any Image. A Member gets the Images of Knowledge Bases attached to a
+        Published App, which are the only ones their answers and citations can show. Only Images of
+        `ready` Documents are served. Anything else, including an id that does not exist, is 404.
+      x-access: any-session
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The Image's bytes
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/documents/{id}:
     get:
       operationId: getDocument
@@ -1965,7 +1996,7 @@ components:
 
     RetrievedChunk:
       type: object
-      required: [n, chunk_id, document_id, document_title, knowledge_base_id, text, score]
+      required: [n, chunk_id, document_id, document_title, knowledge_base_id, text, score, image_ids]
       description: A Chunk retrieval found. `n` is its number in the context, which the answer cites as `[n]`.
       properties:
         n:
@@ -1984,10 +2015,23 @@ components:
           format: uuid
         text:
           type: string
+          description: |
+            The Chunk text as stored, Image markers included. A marker is exactly
+            `![](image:<uuid>)` (lowercase uuid; regex `!\[\]\(image:([0-9a-f-]{36})\)`) and stands
+            where the Image was in the Document; its bytes are at `GET /api/images/{uuid}`.
         score:
           type: number
           format: float
           description: Cosine similarity to the question, 0..1; at least the Knowledge Base's score threshold.
+        image_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: |
+            The Images of this Chunk's Document whose markers are in `text`, each once, in order; for
+            thumbnails. Empty when none. Marker-shaped text a Document itself contains is shown as
+            `![](image :<uuid>)` (with a space) and is never an Image.
 
     TokenUsage:
       type: object
@@ -2033,7 +2077,11 @@ components:
     ChatMessageEvent:
       type: object
       required: [text]
-      description: SSE `message`, the next piece of the answer. Append the pieces in order.
+      description: |
+        SSE `message`, the next piece of the answer. Append the pieces in order: they add up to
+        `message_end.answer`. An Image marker always arrives whole within one piece, and only markers
+        of the retrieved Chunks' Images arrive at all (the server holds back a possible marker until
+        it is complete, and drops one the model made up).
       properties:
         text:
           type: string
@@ -2051,7 +2099,10 @@ components:
           format: uuid
         answer:
           type: string
-          description: The whole answer text; render this rather than the joined `message` pieces.
+          description: |
+            The whole answer text; render this rather than the joined `message` pieces. It may hold
+            Image markers `![](image:<uuid>)`, only ever of Images in the retrieved Chunks (see
+            `RetrievedChunk.text`); render each as `<img src="/api/images/<uuid>">`.
         citations:
           type: array
           items:
@@ -2106,6 +2157,7 @@ components:
           $ref: '#/components/schemas/MessageRole'
         content:
           type: string
+          description: The question, or the answer as in `message_end.answer`, Image markers included.
         interrupted:
           type: boolean
           description: The answer stopped early (the stream was closed or the chat Model failed); `content` is the partial answer.

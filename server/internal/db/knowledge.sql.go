@@ -95,6 +95,15 @@ func (q *Queries) DeleteChunksFrom(ctx context.Context, arg DeleteChunksFromPara
 	return err
 }
 
+const deleteDocumentImages = `-- name: DeleteDocumentImages :exec
+DELETE FROM images WHERE document_id = $1
+`
+
+func (q *Queries) DeleteDocumentImages(ctx context.Context, documentID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteDocumentImages, documentID)
+	return err
+}
+
 const deleteKnowledgeBase = `-- name: DeleteKnowledgeBase :execrows
 DELETE FROM knowledge_bases WHERE id = $1
 `
@@ -177,6 +186,43 @@ func (q *Queries) GetDocumentByContentHash(ctx context.Context, arg GetDocumentB
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getImage = `-- name: GetImage :one
+SELECT i.id, i.document_id, d.kb_id, i.mime, i.created_at
+FROM images i JOIN documents d ON d.id = i.document_id
+WHERE i.id = $1 AND d.status = 'ready'
+  AND ($2::uuid[] IS NULL OR d.kb_id = ANY ($2::uuid[]))
+ORDER BY d.id
+LIMIT 1
+`
+
+type GetImageParams struct {
+	ID    uuid.UUID
+	KbIds []uuid.UUID
+}
+
+type GetImageRow struct {
+	ID         uuid.UUID
+	DocumentID uuid.UUID
+	KbID       uuid.UUID
+	Mime       string
+	CreatedAt  time.Time
+}
+
+// An Image of a ready Document in one of the given Knowledge Bases (any, when kb_ids is NULL),
+// with where its file is. The same image in several Documents: the oldest Document's copy.
+func (q *Queries) GetImage(ctx context.Context, arg GetImageParams) (GetImageRow, error) {
+	row := q.db.QueryRow(ctx, getImage, arg.ID, arg.KbIds)
+	var i GetImageRow
+	err := row.Scan(
+		&i.ID,
+		&i.DocumentID,
+		&i.KbID,
+		&i.Mime,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getKnowledgeBase = `-- name: GetKnowledgeBase :one
@@ -389,7 +435,8 @@ func (q *Queries) ListKnowledgeBases(ctx context.Context) ([]ListKnowledgeBasesR
 }
 
 const listReadyChunks = `-- name: ListReadyChunks :many
-SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id
+SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id,
+       ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
 WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready'
 `
@@ -400,10 +447,12 @@ type ListReadyChunksRow struct {
 	DocumentID    uuid.UUID
 	DocumentTitle string
 	KbID          uuid.UUID
+	ImageIds      []uuid.UUID
 }
 
 // The given Chunks that still exist and belong to a ready Document: a search hit whose
-// Chunk was deleted, or whose Document is not ready, is dropped.
+// Chunk was deleted, or whose Document is not ready, is dropped. image_ids are the Document's
+// Images named in the text: a marker-shaped string without one is not an Image of the Chunk.
 func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListReadyChunksRow, error) {
 	rows, err := q.db.Query(ctx, listReadyChunks, ids)
 	if err != nil {
@@ -419,6 +468,7 @@ func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListR
 			&i.DocumentID,
 			&i.DocumentTitle,
 			&i.KbID,
+			&i.ImageIds,
 		); err != nil {
 			return nil, err
 		}
@@ -460,6 +510,41 @@ func (q *Queries) ListSearchSettings(ctx context.Context, ids []uuid.UUID) ([]Li
 		return nil, err
 	}
 	return items, nil
+}
+
+const setDocumentImages = `-- name: SetDocumentImages :exec
+WITH gone AS (
+    DELETE FROM images WHERE document_id = $2 AND id <> ALL ($1::uuid[])
+)
+INSERT INTO images (id, document_id, mime, size, sha256, width, height)
+SELECT unnest($1::uuid[]), $2::uuid, unnest($3::text[]),
+       unnest($4::bigint[]), unnest($5::bytea[]),
+       nullif(unnest($6::int[]), 0), nullif(unnest($7::int[]), 0)
+ON CONFLICT (id, document_id) DO NOTHING
+`
+
+type SetDocumentImagesParams struct {
+	Ids        []uuid.UUID
+	DocumentID uuid.UUID
+	Mimes      []string
+	Sizes      []int64
+	Sha256s    [][]byte
+	Widths     []int32
+	Heights    []int32
+}
+
+// A re-index keeps the rows of unchanged Images and drops those no longer in the text.
+func (q *Queries) SetDocumentImages(ctx context.Context, arg SetDocumentImagesParams) error {
+	_, err := q.db.Exec(ctx, setDocumentImages,
+		arg.Ids,
+		arg.DocumentID,
+		arg.Mimes,
+		arg.Sizes,
+		arg.Sha256s,
+		arg.Widths,
+		arg.Heights,
+	)
+	return err
 }
 
 const setDocumentText = `-- name: SetDocumentText :exec

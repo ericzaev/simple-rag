@@ -12,7 +12,7 @@ Postgres 18 through pgx/v5. Queries are generated with sqlc (ADR 0005) and migra
 
 ## Schema conventions
 
-- Primary key: `id uuid PRIMARY KEY DEFAULT uuidv7()`. Cursor pagination orders by `id`, because UUIDv7 sorts by time.
+- Primary key: `id uuid PRIMARY KEY DEFAULT uuidv7()`. Cursor pagination orders by `id`, because UUIDv7 sorts by time. Exception: `images` uses `(id, document_id)`, where `id` is derived from the image bytes so markers stay stable across re-index (ADR 0007).
 - Every table has `created_at timestamptz NOT NULL DEFAULT now()`, and mutable tables also have `updated_at`, which the query sets (no triggers).
 - Use `text` with `CHECK (status IN (…))` instead of Postgres enum types, so adding a value is a one-line migration. Document Status values are listed in `GLOSSARY.md`.
 - Foreign keys use `ON DELETE CASCADE` where the parent owns the lifecycle (Knowledge Base → Document → Chunk/Image), and `RESTRICT` where deletion must be refused (a Model in use).

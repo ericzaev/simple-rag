@@ -384,8 +384,15 @@ func TestTextDocument_FailsWithAReasonWhenTheEmbeddingModelRefuses(t *testing.T)
 	}
 }
 
-// reindex enqueues the Document's index job again, as a retry or a re-index would.
+// reindex enqueues the Document's index job again, as a retry or a re-index would, and
+// waits for it to complete.
 func reindex(t *testing.T, app *testkit.App, docID uuid.UUID) {
+	t.Helper()
+	enqueueIndex(t, app, docID, "completed")
+}
+
+// enqueueIndex enqueues the Document's index job and waits for the job to reach state.
+func enqueueIndex(t *testing.T, app *testkit.App, docID uuid.UUID, state string) {
 	t.Helper()
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, app.DatabaseURL)
@@ -401,12 +408,12 @@ func reindex(t *testing.T, app *testkit.App, docID uuid.UUID) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testkit.Eventually(t, "the re-run index job completes", func() bool {
-		var state string
-		if err := pool.QueryRow(ctx, `SELECT state FROM river_job WHERE id = $1`, res.Job.ID).Scan(&state); err != nil {
+	testkit.Eventually(t, "the re-run index job is "+state, func() bool {
+		var got string
+		if err := pool.QueryRow(ctx, `SELECT state FROM river_job WHERE id = $1`, res.Job.ID).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-		return state == "completed"
+		return got == state
 	})
 }
 

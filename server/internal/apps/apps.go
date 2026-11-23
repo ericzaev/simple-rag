@@ -84,6 +84,24 @@ func (s *Service) GetVisible(ctx context.Context, u auth.User, id uuid.UUID) (Ap
 	return a, err
 }
 
+// VisibleKnowledgeBaseIDs returns the Knowledge Bases whose content u may see through
+// Apps: all of them for an Admin (all is true, ids nil), for a Member those attached to a
+// Published App (possibly none).
+func (s *Service) VisibleKnowledgeBaseIDs(ctx context.Context, u auth.User) (ids []uuid.UUID, all bool, err error) {
+	if !publishedOnly(u) {
+		return nil, true, nil
+	}
+	visible, err := s.list(ctx, true)
+	if err != nil {
+		return nil, false, err
+	}
+	ids = []uuid.UUID{}
+	for _, a := range visible {
+		ids = append(ids, a.KnowledgeBaseIDs...)
+	}
+	return ids, false, nil
+}
+
 // publishedOnly is the one visibility rule: Members only see Published Apps.
 func publishedOnly(u auth.User) bool { return u.Role != auth.RoleAdmin }
 

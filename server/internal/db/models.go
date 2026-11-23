@@ -67,6 +67,17 @@ type Document struct {
 	FileSize    *int64
 }
 
+type Image struct {
+	ID         uuid.UUID
+	DocumentID uuid.UUID
+	Mime       string
+	Size       int64
+	Sha256     []byte
+	Width      *int32
+	Height     *int32
+	CreatedAt  time.Time
+}
+
 type KnowledgeBase struct {
 	ID               uuid.UUID
 	Name             string

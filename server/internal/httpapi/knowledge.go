@@ -202,3 +202,36 @@ func toDocument(d knowledge.Document) Document {
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }
+
+func (s *server) GetImage(ctx context.Context, req GetImageRequestObject) (GetImageResponseObject, error) {
+	img, err := s.chat.Image(ctx, currentUser(ctx), req.Id)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := ctx.Value(requestKey{}).(*http.Request)
+	if !ok {
+		img.File.Close()
+		return nil, errors.New("the withRequest middleware is missing")
+	}
+	return imageFile{r, img}, nil
+}
+
+// imageFile serves an Image inline with http.ServeContent, under the type it was sniffed as
+// when extracted (one browsers show as an image, never html or svg) and never re-sniffed.
+// The browser revalidates every time, so access is checked on every use.
+type imageFile struct {
+	r   *http.Request
+	img knowledge.ImageFile
+}
+
+func (i imageFile) VisitGetImageResponse(w http.ResponseWriter) error {
+	defer i.img.File.Close()
+	h := w.Header()
+	h.Set("Content-Type", i.img.MIME)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox")
+	h.Set("Cache-Control", "private, no-cache")
+	h.Set("ETag", `"`+i.img.ID.String()+`"`) // the id is derived from the bytes
+	http.ServeContent(w, i.r, "", i.img.Modified, i.img.File)
+	return nil
+}

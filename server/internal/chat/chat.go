@@ -251,11 +251,33 @@ func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, 
 		err = onDelta(a.Text)
 	} else {
 		var b strings.Builder
+		f := markerFilter{allowed: map[uuid.UUID]bool{}}
+		for _, c := range t.Chunks {
+			for _, id := range c.ImageIDs {
+				f.allowed[id] = true
+			}
+		}
 		started := time.Now()
 		a.Usage, err = provider.StreamChat(ctx, t.target, prompt(t.app.SystemPrompt, t.Chunks, t.history, t.question),
 			provider.ChatParams{Temperature: &t.app.Temperature, MaxTokens: &t.app.MaxTokens},
-			func(d string) error { b.WriteString(d); return onDelta(d) })
+			func(d string) error {
+				if d = f.push(d); d == "" {
+					return nil
+				}
+				if err := onDelta(d); err != nil {
+					return err
+				}
+				b.WriteString(d) // only what reached the client is kept
+				return nil
+			})
 		a.GenerationTime = time.Since(started)
+		// Text that looked like the start of a marker and was not. When the answer stopped early
+		// it was never sent, so it is not kept either: the saved answer is what the client got.
+		if rest := f.flush(); rest != "" && err == nil {
+			if err = onDelta(rest); err == nil {
+				b.WriteString(rest)
+			}
+		}
 		a.Text = b.String()
 		a.Citations = cited(a.Text, t.Chunks)
 	}
@@ -473,6 +495,7 @@ const rules = `Rules:
 - Answer only from the context below. Do not use outside knowledge.
 - Cite the context entries you used as [n], with their numbers, e.g. [1] or [1, 3].
 - If the context does not contain the answer, say so plainly.
+- Images in the context appear as markers like ![](image:<id>). When an image shows what the answer is about, copy its marker exactly, on its own line, where it belongs in the answer. Never make up or change a marker.
 - Never count, total or otherwise aggregate across documents: you see only a few fragments, so such a number would be wrong. If asked to, say that you cannot.
 - Answer in the language of the question.`
 

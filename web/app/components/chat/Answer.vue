@@ -7,15 +7,25 @@ const props = defineProps<{ turn: ChatTurn, anchor: string, admin?: boolean }>()
 
 const { t } = useI18n()
 
-// The answer as text and citation markers, [2] or grouped [1, 3]. Each number in a marker links
-// to its source once the citations are known.
+// The answer as text, citation markers ([2] or grouped [1, 3]) and Image markers (ADR 0007). Each
+// number in a citation marker links to its source once the citations are known. An Image marker
+// always arrives whole inside one delta, so splitting the growing answer is safe while streaming.
 const marker = /(\[\d+(?:\s*,\s*\d+)*\])/
-const parts = computed(() => props.turn.answer.split(marker).filter(Boolean).map(text => ({
-  text,
-  refs: marker.test(text)
-    ? text.match(/\d+/g)!.map(n => ({ n, cited: props.turn.citations.some(c => String(c.n) === n) }))
-    : undefined,
-})))
+const parts = computed(() => splitImages(props.turn.answer).flatMap<{ text?: string, image?: string, refs?: { n: string, cited: boolean }[] }>(p => p.text === undefined
+  ? [p]
+  : p.text.split(marker).filter(Boolean).map(text => ({
+      text,
+      refs: marker.test(text)
+        ? text.match(/\d+/g)!.map(n => ({ n, cited: props.turn.citations.some(c => String(c.n) === n) }))
+        : undefined,
+    }))))
+
+// A Chunk can hold many Images: show the first few thumbnails, the rest on request.
+const THUMBS = 6
+const expanded = ref(new Set<number>())
+function toggle(n: number) {
+  if (!expanded.value.delete(n)) expanded.value.add(n)
+}
 </script>
 
 <template>
@@ -40,13 +50,14 @@ const parts = computed(() => props.turn.answer.split(marker).filter(Boolean).map
         <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" />
         {{ t('chat.answer.searching') }}
       </p>
-      <p v-else class="whitespace-pre-wrap break-words">
+      <div v-else class="whitespace-pre-wrap break-words">
         <template v-for="(p, j) in parts" :key="j">
-          <span v-if="p.refs" class="text-xs font-semibold">[<template v-for="(r, k) in p.refs" :key="k"><template v-if="k">, </template><a v-if="r.cited" :href="`#${anchor}-${r.n}`" class="link">{{ r.n }}</a><template v-else>{{ r.n }}</template></template>]</span>
+          <ContentImage v-if="p.image" :id="p.image" :alt="t('images.inAnswer')" class="my-1 h-[120px] min-w-[120px] p-3 align-top" />
+          <span v-else-if="p.refs" class="text-xs font-semibold">[<template v-for="(r, k) in p.refs" :key="k"><template v-if="k">, </template><a v-if="r.cited" :href="`#${anchor}-${r.n}`" class="link">{{ r.n }}</a><template v-else>{{ r.n }}</template></template>]</span>
           <template v-else>{{ p.text }}</template>
         </template>
         <span v-if="turn.state === 'streaming'" class="ms-0.5 inline-block h-4 w-1.5 animate-pulse bg-primary align-middle motion-reduce:animate-none" aria-hidden="true" />
-      </p>
+      </div>
 
       <div v-if="turn.state === 'interrupted' || turn.noContext" class="flex flex-wrap items-center gap-2">
         <UBadge v-if="turn.state === 'interrupted'" color="warning" variant="subtle">{{ t('chat.answer.interrupted') }}</UBadge>
@@ -70,7 +81,23 @@ const parts = computed(() => props.turn.answer.split(marker).filter(Boolean).map
           <div class="min-w-0 flex-1">
             <ULink v-if="admin" :to="`/documents/${c.document_id}`" raw class="font-medium">{{ c.document_title }}</ULink>
             <span v-else class="font-medium">{{ c.document_title }}</span>
-            <div class="line-clamp-2 text-xs text-muted">{{ c.text }}</div>
+            <div class="line-clamp-2 text-xs text-muted"><ContentChunkText :text="c.text" /></div>
+            <div v-if="c.image_ids.length" :id="`${anchor}-${c.n}-images`" class="mt-1.5 flex flex-wrap gap-1.5">
+              <ContentImage v-for="id in expanded.has(c.n) ? c.image_ids : c.image_ids.slice(0, THUMBS)" :id :key="id" :alt="t('images.inSource', { title: c.document_title })" class="size-12 p-1" />
+              <UButton
+                v-if="c.image_ids.length > THUMBS"
+                color="neutral"
+                variant="outline"
+                :aria-expanded="expanded.has(c.n)"
+                :aria-controls="`${anchor}-${c.n}-images`"
+                :aria-label="expanded.has(c.n) ? t('images.less') : t('images.more', { n: c.image_ids.length - THUMBS })"
+                :icon="expanded.has(c.n) ? 'i-lucide-chevron-up' : undefined"
+                class="size-12 justify-center tabular-nums normal-case tracking-normal"
+                @click="toggle(c.n)"
+              >
+                <template v-if="!expanded.has(c.n)">+{{ c.image_ids.length - THUMBS }}</template>
+              </UButton>
+            </div>
           </div>
           <span v-if="admin" class="text-xs tabular-nums text-toned">{{ c.score.toFixed(2) }}</span>
         </div>

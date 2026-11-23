@@ -37,6 +37,8 @@ type FakeOpenAI struct {
 	held               chan struct{} // embeddings wait until it is closed
 	streamError        string        // sent mid-stream when set
 	streamCut          bool
+	pieceRunes         int      // when set, replies stream in pieces of this many runes instead of word by word
+	embeddingInputs    []string // every text embedded so far
 }
 
 func NewFakeOpenAI(t *testing.T) *FakeOpenAI {
@@ -95,6 +97,21 @@ func (f *FakeOpenAI) CutStreams() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.streamCut = true
+}
+
+// SplitStreams makes every later chat stream send its reply in pieces of n runes, so a test
+// can see words, and Image markers, arrive cut across deltas.
+func (f *FakeOpenAI) SplitStreams(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pieceRunes = n
+}
+
+// EmbeddingInputs returns every text sent for embedding so far, in order.
+func (f *FakeOpenAI) EmbeddingInputs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.embeddingInputs)
 }
 
 // RequireAPIKey makes every request without `Authorization: Bearer <key>` fail with a 401.
@@ -231,6 +248,7 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	held := f.held
+	f.embeddingInputs = append(f.embeddingInputs, inputs...)
 	f.mu.Unlock()
 	if held != nil {
 		select {
@@ -299,7 +317,7 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 	reply := f.replies[0]
 	f.replies = f.replies[1:]
 	wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
-	streamError, streamCut := f.streamError, f.streamCut
+	streamError, streamCut, pieceRunes := f.streamError, f.streamCut, f.pieceRunes
 	f.mu.Unlock()
 
 	if !req.Stream && f.stall(r) {
@@ -329,7 +347,14 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	send(chunk(map[string]string{"role": "assistant"}, nil))
-	for i, piece := range strings.SplitAfter(reply, " ") {
+	pieces := strings.SplitAfter(reply, " ")
+	if pieceRunes > 0 {
+		pieces = nil
+		for rs := []rune(reply); len(rs) > 0; rs = rs[min(pieceRunes, len(rs)):] {
+			pieces = append(pieces, string(rs[:min(pieceRunes, len(rs))]))
+		}
+	}
+	for i, piece := range pieces {
 		if piece != "" {
 			send(chunk(map[string]string{"content": piece}, nil))
 		}

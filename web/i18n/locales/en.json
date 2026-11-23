@@ -552,5 +552,13 @@
     "empty": "No Chunks",
     "n": "Chunk {n}",
     "tokens": "{n} tokens"
+  },
+  "images": {
+    "alt": "Image from the document",
+    "inAnswer": "Image from an answer source",
+    "inSource": "Image from “{title}”",
+    "unavailable": "Image unavailable",
+    "more": "{n} more images",
+    "less": "Collapse images"
   }
 }
