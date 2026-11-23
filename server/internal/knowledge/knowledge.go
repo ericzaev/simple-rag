@@ -54,6 +54,8 @@ type Settings struct {
 	ChunkOverlap   int // tokens
 	Separator      string
 	ScoreThreshold float32
+	// SpeechToTextModelID transcribes uploaded audio; nil when the Knowledge Base takes none.
+	SpeechToTextModelID *uuid.UUID
 }
 
 // Warning flags a setting that works but is probably a mistake.
@@ -154,6 +156,17 @@ func (IndexDocumentArgs) Kind() string { return "index_document" }
 // twice before the Document is marked failed.
 func (IndexDocumentArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
 
+// TranscribeDocumentArgs turns an audio Document's original into its Transcript, then
+// enqueues its indexing. Re-running it is safe.
+type TranscribeDocumentArgs struct {
+	DocumentID uuid.UUID `json:"document_id"`
+}
+
+func (TranscribeDocumentArgs) Kind() string { return "transcribe_document" }
+
+// MaxAttempts: the provider briefly down is retried twice; a refusal or a timeout is not.
+func (TranscribeDocumentArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{MaxAttempts: 3} }
+
 // DropVectorsArgs drops a deleted Knowledge Base's collections, alias and files.
 type DropVectorsArgs struct {
 	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
@@ -187,7 +200,10 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (KnowledgeBase, error) 
 // Create learns the vector size by embedding a probe text, creates the collection and
 // its alias, then the row. If any step fails nothing is left behind.
 func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (KnowledgeBase, error) {
-	fields := validate(&in)
+	fields, err := s.validate(ctx, &in)
+	if err != nil {
+		return KnowledgeBase{}, err
+	}
 	m, target, err := s.providers.Resolve(ctx, modelID)
 	switch {
 	case errors.Is(err, provider.ErrNotFound):
@@ -221,6 +237,7 @@ func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (K
 	_, err = s.q.CreateKnowledgeBase(ctx, db.CreateKnowledgeBaseParams{
 		ID: id, Name: in.Name, Description: in.Description, EmbeddingModelID: modelID, VectorSize: int32(len(vecs[0])),
 		ChunkSize: int32(in.ChunkSize), ChunkOverlap: int32(in.ChunkOverlap), Separator: in.Separator, ScoreThreshold: in.ScoreThreshold,
+		SpeechToTextModelID: in.SpeechToTextModelID,
 	})
 	if err != nil {
 		if dropErr := s.vectors.DropKnowledgeBase(context.WithoutCancel(ctx), id); dropErr != nil {
@@ -236,12 +253,17 @@ func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (K
 
 // Update replaces the settings. The embedding Model cannot change here.
 func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (KnowledgeBase, error) {
-	if fields := validate(&in); len(fields) > 0 {
+	fields, err := s.validate(ctx, &in)
+	if err != nil {
+		return KnowledgeBase{}, err
+	}
+	if len(fields) > 0 {
 		return KnowledgeBase{}, ValidationError{fields}
 	}
 	n, err := s.q.UpdateKnowledgeBase(ctx, db.UpdateKnowledgeBaseParams{
 		ID: id, Name: in.Name, Description: in.Description,
 		ChunkSize: int32(in.ChunkSize), ChunkOverlap: int32(in.ChunkOverlap), Separator: in.Separator, ScoreThreshold: in.ScoreThreshold,
+		SpeechToTextModelID: in.SpeechToTextModelID,
 	})
 	if isViolation(err, "23505") {
 		return KnowledgeBase{}, s.nameTaken(ctx, in.Name)
@@ -322,16 +344,16 @@ func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title,
 	if err != nil {
 		return Document{}, fmt.Errorf("generating the document id: %w", err)
 	}
-	if err := s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text)}); err != nil {
+	if err := s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text)}, IndexDocumentArgs{id}); err != nil {
 		return Document{}, err
 	}
 	return s.GetDocument(ctx, id)
 }
 
-// insertDocument creates a queued Document and enqueues its indexing in one transaction.
-// A Document with the same content in the Knowledge Base makes it ErrDuplicate; the
-// unique index decides, so of two concurrent identical uploads exactly one wins.
-func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams) error {
+// insertDocument creates a queued Document and enqueues job, its indexing or transcription,
+// in one transaction. A Document with the same content in the Knowledge Base makes it
+// ErrDuplicate; the unique index decides, so of two concurrent identical uploads exactly one wins.
+func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams, job river.JobArgs) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		_, err := q.CreateDocument(ctx, p)
@@ -347,8 +369,8 @@ func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams)
 		case err != nil:
 			return fmt.Errorf("creating document: %w", err)
 		}
-		if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{p.ID}, nil); err != nil {
-			return fmt.Errorf("enqueueing indexing: %w", err)
+		if _, err := s.queue.InsertTx(ctx, tx, job, nil); err != nil {
+			return fmt.Errorf("enqueueing %s: %w", job.Kind(), err)
 		}
 		return nil
 	})
@@ -480,6 +502,23 @@ func (e errPermanent) Error() string { return e.reason }
 func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
 	var kbID uuid.UUID // known once indexing started
 	err := s.index(ctx, id, &kbID)
+	return s.settle(ctx, id, kbID, err, lastAttempt, "indexing took too long and was stopped")
+}
+
+// TranscribeDocument is the work of a TranscribeDocumentArgs job. A failure is settled as
+// IndexDocument settles one, except that running out of time is final: a recording that took
+// the whole timeout would take it again.
+func (s *Service) TranscribeDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
+	var kbID uuid.UUID // known once transcription started
+	err := s.transcribe(ctx, id, &kbID)
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	return s.settle(ctx, id, kbID, err, lastAttempt || timedOut, "transcribing the audio did not finish in time and was stopped")
+}
+
+// settle decides what a job's err means for the Document id of Knowledge Base kbID
+// (uuid.Nil when the job never started on it). timeoutReason is the job's failure reason when
+// its time ran out.
+func (s *Service) settle(ctx context.Context, id, kbID uuid.UUID, err error, lastAttempt bool, timeoutReason string) error {
 	if err == nil {
 		return nil
 	}
@@ -492,8 +531,8 @@ func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt b
 		return err
 	}
 	reason := embedReason(err)
-	if errors.Is(err, context.DeadlineExceeded) {
-		reason = "indexing took too long and was stopped"
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = timeoutReason
 	}
 	// The job's context may be what ran out; recording the failure gets its own.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -519,22 +558,26 @@ func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt b
 	return river.JobCancel(err)
 }
 
-// InterruptedReason is the error of a Document whose indexing stopped and won't resume.
-const InterruptedReason = "indexing was interrupted; add the Document again"
+// The error of a Document whose transcription, or indexing, stopped and won't resume.
+const (
+	InterruptedTranscriptionReason = "transcription was interrupted; upload the audio again"
+	InterruptedIndexingReason      = "indexing was interrupted; add the Document again"
+)
 
-// FailInterruptedIndexing marks failed, without Chunks, every queued or indexing Document
-// that no index_document job will work any more: its job was discarded because the process
+// FailInterruptedWork marks failed, without Chunks, every queued, transcribing or indexing
+// Document that no index_document or transcribe_document job will work any more: its job was discarded because the process
 // died during the last attempt, or finished without settling the status. A job still
 // running in a dead process is first rescued by River, after an hour.
 // River's tables are outside sqlc's schema, so this is plain SQL (ADR 0005).
-func (s *Service) FailInterruptedIndexing(ctx context.Context) (int64, error) {
+func (s *Service) FailInterruptedWork(ctx context.Context) (int64, error) {
 	rows, err := s.pool.Query(ctx, `
 WITH failed AS (
-    UPDATE documents d SET status = 'failed', error = $1, updated_at = now()
-    WHERE d.status IN ('queued', 'indexing')
+    UPDATE documents d SET status = 'failed', updated_at = now(),
+        error = CASE WHEN d.status = 'transcribing' THEN $2 ELSE $1 END
+    WHERE d.status IN ('queued', 'transcribing', 'indexing')
       AND NOT EXISTS (
           SELECT 1 FROM river_job j
-          WHERE j.kind = 'index_document' AND j.args->>'document_id' = d.id::text
+          WHERE j.kind IN ('index_document', 'transcribe_document') AND j.args->>'document_id' = d.id::text
             AND j.state NOT IN ('completed', 'cancelled', 'discarded'))
     RETURNING d.id, d.kb_id
 ), _ AS (
@@ -542,13 +585,13 @@ WITH failed AS (
 ), __ AS (
     DELETE FROM images WHERE document_id IN (SELECT id FROM failed)
 )
-SELECT id, kb_id FROM failed`, InterruptedReason)
+SELECT id, kb_id FROM failed`, InterruptedIndexingReason, InterruptedTranscriptionReason)
 	if err != nil {
-		return 0, fmt.Errorf("failing interrupted indexing: %w", err)
+		return 0, fmt.Errorf("failing interrupted work: %w", err)
 	}
 	failed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, KbID uuid.UUID }])
 	if err != nil {
-		return 0, fmt.Errorf("failing interrupted indexing: %w", err)
+		return 0, fmt.Errorf("failing interrupted work: %w", err)
 	}
 	// The rows are committed: try every folder, and report the count either way.
 	var errs []error
@@ -572,9 +615,10 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	if err != nil {
 		return fmt.Errorf("resolving the embedding model: %w", err)
 	}
-	text := extract.Disarm(doc.Text) // raw text: a typed marker is not an Image
+	text := extract.Disarm(doc.Text) // raw text or a Transcript: a typed marker is not an Image
 	var images []extract.Image
-	if doc.FileName != nil {
+	extracted := doc.FileName != nil && !provider.IsAudio(*doc.FileName)
+	if extracted {
 		res, err := s.extract(ctx, doc.KbID, id, *doc.FileName)
 		if err != nil {
 			return err
@@ -600,7 +644,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 		v, err := provider.Embed(ctx, target, inputs)
 		if err != nil {
 			var up *provider.UpstreamError
-			if errors.As(err, &up) && up.Status/100 == 4 && up.Status != 408 && up.Status != 429 {
+			if errors.As(err, &up) && refused(up) {
 				return errPermanent{fmt.Sprintf("embedding with %s failed: %s", m.Name, up.Error())}
 			}
 			return fmt.Errorf("embedding with %s: %w", m.Name, err)
@@ -618,7 +662,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	points := make([]vector.Point, len(chunks))
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		if doc.FileName != nil {
+		if extracted {
 			if err := q.SetDocumentText(ctx, db.SetDocumentTextParams{ID: id, Text: text}); err != nil {
 				return fmt.Errorf("storing the extracted text: %w", err)
 			}
@@ -672,8 +716,31 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	return s.q.FinishIndexing(ctx, db.FinishIndexingParams{ID: id, Status: "ready"})
 }
 
-// validate trims the settings and checks what the OpenAPI schema cannot.
-func validate(in *Settings) []FieldError {
+// refused reports whether the provider refused a request for good: retrying won't help.
+func refused(up *provider.UpstreamError) bool {
+	return up.Status/100 == 4 && up.Status != 408 && up.Status != 429
+}
+
+// validate trims the settings and checks what the OpenAPI schema cannot, including that
+// the speech-to-text Model is one.
+func (s *Service) validate(ctx context.Context, in *Settings) ([]FieldError, error) {
+	fields := validateSettings(in)
+	if in.SpeechToTextModelID == nil {
+		return fields, nil
+	}
+	m, err := s.providers.Model(ctx, *in.SpeechToTextModelID)
+	switch {
+	case errors.Is(err, provider.ErrNotFound):
+		fields = append(fields, FieldError{"speech_to_text_model_id", "invalid_option", "no Model has this id"})
+	case err != nil:
+		return nil, err
+	case m.Type != provider.TypeSpeechToText:
+		fields = append(fields, FieldError{"speech_to_text_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick a speech-to-text Model", m.Name, m.Type)})
+	}
+	return fields, nil
+}
+
+func validateSettings(in *Settings) []FieldError {
 	var fields []FieldError
 	in.Name = strings.TrimSpace(in.Name)
 	in.Description = strings.TrimSpace(in.Description)
@@ -750,7 +817,7 @@ func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) Know
 		ID: r.ID, EmbeddingModelID: r.EmbeddingModelID, VectorSize: int(r.VectorSize),
 		Settings: Settings{
 			Name: r.Name, Description: r.Description, ChunkSize: int(r.ChunkSize), ChunkOverlap: int(r.ChunkOverlap),
-			Separator: r.Separator, ScoreThreshold: r.ScoreThreshold,
+			Separator: r.Separator, ScoreThreshold: r.ScoreThreshold, SpeechToTextModelID: r.SpeechToTextModelID,
 		},
 		DocumentCount: int(docs), Warnings: warnings(int(r.ChunkSize), maxInputTokens),
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,

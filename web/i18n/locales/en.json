@@ -430,7 +430,8 @@
       "chunkSize": "Chunk size, tokens",
       "chunkOverlap": "Overlap, tokens",
       "separator": "Separator",
-      "scoreThreshold": "Score threshold"
+      "scoreThreshold": "Score threshold",
+      "speechModel": "Speech-to-text Model"
     },
     "state": {
       "ready": "Ready",
@@ -478,7 +479,12 @@
       "dimensions": "Dimensions",
       "maxInput": "Max tokens",
       "unknown": "not set",
-      "modelFixed": "Fixed for now. Changing the Embedding Model with re-indexing arrives later."
+      "modelFixed": "Fixed for now. Changing the Embedding Model with re-indexing arrives later.",
+      "speech": "Audio",
+      "speechNone": "None: audio is not accepted",
+      "speechHint": "Turns uploaded audio into a Transcript. Change it at any time, no re-indexing. Audio is transcribed by the Model selected when its turn comes: queued audio uses the new Model, and clearing the Model fails queued audio.",
+      "speechLimit": "Takes audio up to {size}. Audio is never split.",
+      "noSpeechModels": "There is no speech-to-text Model yet. Add one to a Model Provider."
     },
     "delete": {
       "section": "Delete",
@@ -511,6 +517,7 @@
     },
     "status": {
       "queued": "Queued",
+      "transcribing": "Transcribing",
       "indexing": "Indexing",
       "ready": "Ready",
       "failed": "Failed",
@@ -530,7 +537,7 @@
     "upload": {
       "pick": "Upload files",
       "title": "File upload",
-      "formats": "txt, md, html, csv, docx, pdf",
+      "formats": "txt, md, html, csv, docx, pdf, audio: mp3, wav, m4a, ogg, webm",
       "hide": "Hide",
       "empty": "The file is empty",
       "outcome": {
@@ -540,10 +547,18 @@
         "duplicate": "Already uploaded",
         "too_large": "File too large",
         "unsupported": "Unsupported format",
-        "error": "Error"
-      }
+        "error": "Error",
+        "audio_too_large": "Audio too large",
+        "no_speech_model": "Audio not accepted"
+      },
+      "audioLimit": "The Model “{model}” takes audio up to {size}. Audio is never split.",
+      "noSpeechModel": "The Knowledge Base has no speech-to-text Model.",
+      "openSettings": "Choose in settings"
     },
-    "openExisting": "Open Document"
+    "openExisting": "Open Document",
+    "failedAudio": "Processing the audio failed",
+    "transcript": "Transcript",
+    "transcriptHint": "Text recognized from the audio by the speech-to-text Model, by Chunk."
   },
   "chunks": {
     "title": "Chunks",
@@ -551,7 +566,8 @@
     "pending": "Chunks appear once indexing is done.",
     "empty": "No Chunks",
     "n": "Chunk {n}",
-    "tokens": "{n} tokens"
+    "tokens": "{n} tokens",
+    "pendingAudio": "Chunks appear after transcribing and indexing."
   },
   "images": {
     "alt": "Image from the document",

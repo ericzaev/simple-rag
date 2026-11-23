@@ -394,6 +394,12 @@ func reindex(t *testing.T, app *testkit.App, docID uuid.UUID) {
 // enqueueIndex enqueues the Document's index job and waits for the job to reach state.
 func enqueueIndex(t *testing.T, app *testkit.App, docID uuid.UUID, state string) {
 	t.Helper()
+	enqueueJob(t, app, knowledge.IndexDocumentArgs{DocumentID: docID}, state)
+}
+
+// enqueueJob enqueues a job and waits for it to reach state.
+func enqueueJob(t *testing.T, app *testkit.App, args river.JobArgs, state string) {
+	t.Helper()
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, app.DatabaseURL)
 	if err != nil {
@@ -404,11 +410,11 @@ func enqueueIndex(t *testing.T, app *testkit.App, docID uuid.UUID, state string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := q.Insert(ctx, knowledge.IndexDocumentArgs{DocumentID: docID}, nil)
+	res, err := q.Insert(ctx, args, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	testkit.Eventually(t, "the re-run index job is "+state, func() bool {
+	testkit.Eventually(t, "the "+args.Kind()+" job is "+state, func() bool {
 		var got string
 		if err := pool.QueryRow(ctx, `SELECT state FROM river_job WHERE id = $1`, res.Job.ID).Scan(&got); err != nil {
 			t.Fatal(err)
@@ -543,7 +549,7 @@ func TestRestart_InterruptedIndexingFailsAndIndexingCutOffByShutdownResumes(t *t
 	release()
 
 	got := a.waitStatus(orphan.Id, "failed")
-	if got.Error == nil || *got.Error != knowledge.InterruptedReason || got.ChunkCount != 0 {
+	if got.Error == nil || *got.Error != knowledge.InterruptedIndexingReason || got.ChunkCount != 0 {
 		t.Errorf("want the orphan failed as interrupted, without Chunks: %+v", got)
 	}
 	if got := a.waitStatus(cut.Id, "ready"); got.ChunkCount != 1 {

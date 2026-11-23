@@ -46,22 +46,23 @@ func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) 
 }
 
 const createKnowledgeBase = `-- name: CreateKnowledgeBase :one
-INSERT INTO knowledge_bases (id, name, description, embedding_model_id, vector_size, chunk_size, chunk_overlap, separator, score_threshold)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO knowledge_bases (id, name, description, embedding_model_id, vector_size, chunk_size, chunk_overlap, separator, score_threshold, speech_to_text_model_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (name) DO NOTHING
 RETURNING id
 `
 
 type CreateKnowledgeBaseParams struct {
-	ID               uuid.UUID
-	Name             string
-	Description      string
-	EmbeddingModelID uuid.UUID
-	VectorSize       int32
-	ChunkSize        int32
-	ChunkOverlap     int32
-	Separator        string
-	ScoreThreshold   float32
+	ID                  uuid.UUID
+	Name                string
+	Description         string
+	EmbeddingModelID    uuid.UUID
+	VectorSize          int32
+	ChunkSize           int32
+	ChunkOverlap        int32
+	Separator           string
+	ScoreThreshold      float32
+	SpeechToTextModelID *uuid.UUID
 }
 
 func (q *Queries) CreateKnowledgeBase(ctx context.Context, arg CreateKnowledgeBaseParams) (uuid.UUID, error) {
@@ -75,6 +76,7 @@ func (q *Queries) CreateKnowledgeBase(ctx context.Context, arg CreateKnowledgeBa
 		arg.ChunkOverlap,
 		arg.Separator,
 		arg.ScoreThreshold,
+		arg.SpeechToTextModelID,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -226,7 +228,7 @@ func (q *Queries) GetImage(ctx context.Context, arg GetImageParams) (GetImageRow
 }
 
 const getKnowledgeBase = `-- name: GetKnowledgeBase :one
-SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, m.max_input_tokens,
+SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, kb.speech_to_text_model_id, m.max_input_tokens,
        (SELECT count(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count
 FROM knowledge_bases kb JOIN models m ON m.id = kb.embedding_model_id
 WHERE kb.id = $1
@@ -253,6 +255,7 @@ func (q *Queries) GetKnowledgeBase(ctx context.Context, id uuid.UUID) (GetKnowle
 		&i.KnowledgeBase.ScoreThreshold,
 		&i.KnowledgeBase.CreatedAt,
 		&i.KnowledgeBase.UpdatedAt,
+		&i.KnowledgeBase.SpeechToTextModelID,
 		&i.MaxInputTokens,
 		&i.DocumentCount,
 	)
@@ -388,7 +391,7 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 }
 
 const listKnowledgeBases = `-- name: ListKnowledgeBases :many
-SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, m.max_input_tokens,
+SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, kb.speech_to_text_model_id, m.max_input_tokens,
        (SELECT count(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count
 FROM knowledge_bases kb JOIN models m ON m.id = kb.embedding_model_id
 ORDER BY kb.id
@@ -421,6 +424,7 @@ func (q *Queries) ListKnowledgeBases(ctx context.Context) ([]ListKnowledgeBasesR
 			&i.KnowledgeBase.ScoreThreshold,
 			&i.KnowledgeBase.CreatedAt,
 			&i.KnowledgeBase.UpdatedAt,
+			&i.KnowledgeBase.SpeechToTextModelID,
 			&i.MaxInputTokens,
 			&i.DocumentCount,
 		); err != nil {
@@ -561,6 +565,24 @@ func (q *Queries) SetDocumentText(ctx context.Context, arg SetDocumentTextParams
 	return err
 }
 
+const setTranscript = `-- name: SetTranscript :execrows
+UPDATE documents SET text = $2, status = 'queued', updated_at = now() WHERE id = $1
+`
+
+type SetTranscriptParams struct {
+	ID   uuid.UUID
+	Text string
+}
+
+// The Transcript becomes the Document's text, which waits for the index job.
+func (q *Queries) SetTranscript(ctx context.Context, arg SetTranscriptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTranscript, arg.ID, arg.Text)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const startIndexing = `-- name: StartIndexing :one
 UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
 FROM knowledge_bases kb
@@ -594,21 +616,45 @@ func (q *Queries) StartIndexing(ctx context.Context, id uuid.UUID) (StartIndexin
 	return i, err
 }
 
+const startTranscribing = `-- name: StartTranscribing :one
+UPDATE documents d SET status = 'transcribing', error = NULL, updated_at = now()
+FROM knowledge_bases kb
+WHERE d.id = $1 AND kb.id = d.kb_id AND d.status IN ('queued', 'transcribing') AND d.text = ''
+RETURNING d.kb_id, d.file_name, kb.speech_to_text_model_id
+`
+
+type StartTranscribingRow struct {
+	KbID                uuid.UUID
+	FileName            *string
+	SpeechToTextModelID *uuid.UUID
+}
+
+// What the transcribe job needs, or no row when the Document is gone or has its Transcript
+// (never empty) already: a re-run or rescue of a job that finished must not transcribe it
+// again, even while the Document waits, queued, for its index job.
+func (q *Queries) StartTranscribing(ctx context.Context, id uuid.UUID) (StartTranscribingRow, error) {
+	row := q.db.QueryRow(ctx, startTranscribing, id)
+	var i StartTranscribingRow
+	err := row.Scan(&i.KbID, &i.FileName, &i.SpeechToTextModelID)
+	return i, err
+}
+
 const updateKnowledgeBase = `-- name: UpdateKnowledgeBase :execrows
 UPDATE knowledge_bases SET
     name = $2, description = $3, chunk_size = $4, chunk_overlap = $5, separator = $6, score_threshold = $7,
-    updated_at = now()
+    speech_to_text_model_id = $8, updated_at = now()
 WHERE id = $1
 `
 
 type UpdateKnowledgeBaseParams struct {
-	ID             uuid.UUID
-	Name           string
-	Description    string
-	ChunkSize      int32
-	ChunkOverlap   int32
-	Separator      string
-	ScoreThreshold float32
+	ID                  uuid.UUID
+	Name                string
+	Description         string
+	ChunkSize           int32
+	ChunkOverlap        int32
+	Separator           string
+	ScoreThreshold      float32
+	SpeechToTextModelID *uuid.UUID
 }
 
 func (q *Queries) UpdateKnowledgeBase(ctx context.Context, arg UpdateKnowledgeBaseParams) (int64, error) {
@@ -620,6 +666,7 @@ func (q *Queries) UpdateKnowledgeBase(ctx context.Context, arg UpdateKnowledgeBa
 		arg.ChunkOverlap,
 		arg.Separator,
 		arg.ScoreThreshold,
+		arg.SpeechToTextModelID,
 	)
 	if err != nil {
 		return 0, err

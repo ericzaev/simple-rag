@@ -14,15 +14,15 @@ WHERE kb.id = $1;
 SELECT id FROM knowledge_bases WHERE name = $1;
 
 -- name: CreateKnowledgeBase :one
-INSERT INTO knowledge_bases (id, name, description, embedding_model_id, vector_size, chunk_size, chunk_overlap, separator, score_threshold)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO knowledge_bases (id, name, description, embedding_model_id, vector_size, chunk_size, chunk_overlap, separator, score_threshold, speech_to_text_model_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (name) DO NOTHING
 RETURNING id;
 
 -- name: UpdateKnowledgeBase :execrows
 UPDATE knowledge_bases SET
     name = $2, description = $3, chunk_size = $4, chunk_overlap = $5, separator = $6, score_threshold = $7,
-    updated_at = now()
+    speech_to_text_model_id = $8, updated_at = now()
 WHERE id = $1;
 
 -- name: DeleteKnowledgeBase :execrows
@@ -63,6 +63,19 @@ UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
 FROM knowledge_bases kb
 WHERE d.id = $1 AND kb.id = d.kb_id
 RETURNING d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator;
+
+-- What the transcribe job needs, or no row when the Document is gone or has its Transcript
+-- (never empty) already: a re-run or rescue of a job that finished must not transcribe it
+-- again, even while the Document waits, queued, for its index job.
+-- name: StartTranscribing :one
+UPDATE documents d SET status = 'transcribing', error = NULL, updated_at = now()
+FROM knowledge_bases kb
+WHERE d.id = $1 AND kb.id = d.kb_id AND d.status IN ('queued', 'transcribing') AND d.text = ''
+RETURNING d.kb_id, d.file_name, kb.speech_to_text_model_id;
+
+-- The Transcript becomes the Document's text, which waits for the index job.
+-- name: SetTranscript :execrows
+UPDATE documents SET text = $2, status = 'queued', updated_at = now() WHERE id = $1;
 
 -- name: FinishIndexing :exec
 UPDATE documents SET status = sqlc.arg(status), error = sqlc.narg(error), updated_at = now()

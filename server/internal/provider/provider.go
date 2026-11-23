@@ -301,6 +301,18 @@ func (s *Service) ListAllModels(ctx context.Context, typ *ModelType) ([]Model, e
 	return s.withUsages(ctx, rows)
 }
 
+// Model returns the Model id, without its usages or its provider's key.
+func (s *Service) Model(ctx context.Context, id uuid.UUID) (Model, error) {
+	r, err := s.q.GetModel(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Model{}, ErrNotFound
+	}
+	if err != nil {
+		return Model{}, fmt.Errorf("loading model: %w", err)
+	}
+	return toModel(r), nil
+}
+
 // Resolve returns the Model and the Target that reaches it, with its provider's key decrypted.
 func (s *Service) Resolve(ctx context.Context, modelID uuid.UUID) (Model, Target, error) {
 	r, err := s.q.GetModelWithProvider(ctx, modelID)
@@ -315,7 +327,11 @@ func (s *Service) Resolve(ctx context.Context, modelID uuid.UUID) (Model, Target
 		return Model{}, Target{}, err
 	}
 	m := toModel(r.Model)
-	return m, Target{BaseURL: r.BaseUrl, APIKey: key, Model: m.Name, StructuredOutput: m.StructuredOutput, StreamUsage: m.StreamUsage}, nil
+	t := Target{BaseURL: r.BaseUrl, APIKey: key, Model: m.Name, StructuredOutput: m.StructuredOutput, StreamUsage: m.StreamUsage}
+	if m.MaxFileSizeBytes != nil {
+		t.MaxFileSize = *m.MaxFileSizeBytes
+	}
+	return m, t, nil
 }
 
 func (s *Service) withUsages(ctx context.Context, rows []db.Model) ([]Model, error) {
@@ -372,7 +388,7 @@ func (s *Service) UpdateModel(ctx context.Context, id uuid.UUID, in ModelInput) 
 	if err := validateModel(&in); err != nil {
 		return Model{}, err
 	}
-	if in.Name != cur.Name {
+	if in.Name != cur.Name && in.Type == TypeEmbedding {
 		if err := s.refuseRenameOfIndexed(ctx, id); err != nil {
 			return Model{}, err
 		}

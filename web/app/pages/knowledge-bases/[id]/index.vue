@@ -44,7 +44,7 @@ watch(filter, () => load())
 
 // Statuses update in place while anything listed is still on its way to ready or failed.
 // ponytail: one GET per pending Document; re-list the loaded pages instead if bulk uploads make that many requests.
-const pending = (d: KbDocument) => d.status === 'queued' || d.status === 'indexing'
+const pending = (d: KbDocument) => inProgress(d.status)
 usePoll(() => docs.value.some(pending), async () => {
   const fresh = await Promise.all(docs.value.filter(pending).map(d => api.GET('/api/documents/{id}', { params: { path: { id: d.id } } })))
   for (const { data } of fresh) {
@@ -75,7 +75,7 @@ function added(d: KbDocument) {
       <USelect v-model="filter" :items="statusItems" :aria-label="t('documents.fields.status')" class="ms-auto w-56" />
     </div>
 
-    <DocumentsUpload ref="uploader" :knowledge-base-id="knowledgeBase.id" @added="added" />
+    <DocumentsUpload ref="uploader" :knowledge-base="knowledgeBase" @added="added" />
 
     <UAlert
       v-if="loadFailed"

@@ -19,23 +19,26 @@ import (
 
 // New builds the River client with every worker registered. Call Start to work jobs.
 // On Stop, running jobs get SoftStopTimeout to finish before their contexts are cancelled.
-func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *knowledge.Service) (*river.Client[pgx.Tx], error) {
+// transcribeTimeout bounds one transcription; at most MaxTranscribeTimeout.
+func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *knowledge.Service, transcribeTimeout time.Duration) (*river.Client[pgx.Tx], error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &purgeSessionsWorker{auth: authSvc})
 	river.AddWorker(workers, &indexDocumentWorker{kn: kn})
+	river.AddWorker(workers, &transcribeDocumentWorker{kn: kn, timeout: transcribeTimeout})
 	river.AddWorker(workers, &dropVectorsWorker{kn: kn})
 	river.AddWorker(workers, &failInterruptedWorker{kn: kn})
 	c, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
-		Logger:          logger,
-		SoftStopTimeout: SoftStopTimeout,
-		Queues:          map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 10}},
-		Workers:         workers,
+		Logger:               logger,
+		SoftStopTimeout:      SoftStopTimeout,
+		RescueStuckJobsAfter: RescueStuckJobsAfter,
+		Queues:               map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 10}},
+		Workers:              workers,
 		PeriodicJobs: []*river.PeriodicJob{
 			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
 				return PurgeSessionsArgs{}, nil
 			}, &river.PeriodicJobOpts{RunOnStart: true}),
 			river.NewPeriodicJob(river.PeriodicInterval(5*time.Minute), func() (river.JobArgs, *river.InsertOpts) {
-				return FailInterruptedIndexingArgs{}, nil
+				return FailInterruptedWorkArgs{}, nil
 			}, &river.PeriodicJobOpts{RunOnStart: true}),
 		},
 	})
@@ -44,6 +47,13 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 	}
 	return c, nil
 }
+
+// RescueStuckJobsAfter is when River takes a running job for dead and runs it again.
+const RescueStuckJobsAfter = time.Hour
+
+// MaxTranscribeTimeout leaves a transcription, and the settling of its failure, a wide margin
+// before River would rescue it and start a second run.
+const MaxTranscribeTimeout = RescueStuckJobsAfter - 10*time.Minute
 
 // SoftStopTimeout is how long Stop lets running jobs finish before cancelling them.
 const SoftStopTimeout = 8 * time.Second
@@ -84,6 +94,21 @@ func (w *indexDocumentWorker) Work(ctx context.Context, job *river.Job[knowledge
 	return w.kn.IndexDocument(ctx, job.Args.DocumentID, job.Attempt >= job.MaxAttempts)
 }
 
+type transcribeDocumentWorker struct {
+	river.WorkerDefaults[knowledge.TranscribeDocumentArgs]
+	kn      *knowledge.Service
+	timeout time.Duration
+}
+
+// Timeout: a long recording takes minutes to transcribe, far past River's default of one.
+func (w *transcribeDocumentWorker) Timeout(*river.Job[knowledge.TranscribeDocumentArgs]) time.Duration {
+	return w.timeout
+}
+
+func (w *transcribeDocumentWorker) Work(ctx context.Context, job *river.Job[knowledge.TranscribeDocumentArgs]) error {
+	return w.kn.TranscribeDocument(ctx, job.Args.DocumentID, job.Attempt >= job.MaxAttempts)
+}
+
 type dropVectorsWorker struct {
 	river.WorkerDefaults[knowledge.DropVectorsArgs]
 	kn *knowledge.Service
@@ -97,21 +122,22 @@ func (w *dropVectorsWorker) Work(ctx context.Context, job *river.Job[knowledge.D
 	return w.kn.DropVectors(ctx, job.Args.KnowledgeBaseID)
 }
 
-// FailInterruptedIndexingArgs fails Documents left queued or indexing with no job to finish them.
-type FailInterruptedIndexingArgs struct{}
+// FailInterruptedWorkArgs fails Documents left queued, transcribing or indexing with no job to finish them.
+type FailInterruptedWorkArgs struct{}
 
-func (FailInterruptedIndexingArgs) Kind() string { return "fail_interrupted_indexing" }
+// Kind keeps its first name, so jobs already queued under it still run.
+func (FailInterruptedWorkArgs) Kind() string { return "fail_interrupted_indexing" }
 
 type failInterruptedWorker struct {
-	river.WorkerDefaults[FailInterruptedIndexingArgs]
+	river.WorkerDefaults[FailInterruptedWorkArgs]
 	kn *knowledge.Service
 }
 
-func (w *failInterruptedWorker) Timeout(*river.Job[FailInterruptedIndexingArgs]) time.Duration {
+func (w *failInterruptedWorker) Timeout(*river.Job[FailInterruptedWorkArgs]) time.Duration {
 	return time.Minute
 }
 
-func (w *failInterruptedWorker) Work(ctx context.Context, _ *river.Job[FailInterruptedIndexingArgs]) error {
-	_, err := w.kn.FailInterruptedIndexing(ctx)
+func (w *failInterruptedWorker) Work(ctx context.Context, _ *river.Job[FailInterruptedWorkArgs]) error {
+	_, err := w.kn.FailInterruptedWork(ctx)
 	return err
 }

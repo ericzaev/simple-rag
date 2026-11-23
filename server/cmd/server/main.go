@@ -35,17 +35,18 @@ import (
 )
 
 type config struct {
-	DatabaseURL      string
-	QdrantURL        string
-	ListenAddr       string
-	CookieSecure     bool
-	MasterKey        []byte
-	FilesPath        string // the files volume: uploaded originals
-	MaxUploadBytes   int64
-	MaxUnzippedBytes int64         // what a docx may unpack to during extraction
-	MaxTextBytes     int64         // the most text one uploaded file may yield
-	PDFTimeout       time.Duration // how long pdftotext may run on one PDF
-	PDFMemoryBytes   int64         // the address space pdftotext may use (Linux)
+	DatabaseURL       string
+	QdrantURL         string
+	ListenAddr        string
+	CookieSecure      bool
+	MasterKey         []byte
+	FilesPath         string // the files volume: uploaded originals
+	MaxUploadBytes    int64
+	MaxUnzippedBytes  int64         // what a docx may unpack to during extraction
+	MaxTextBytes      int64         // the most text one uploaded file may yield
+	PDFTimeout        time.Duration // how long pdftotext may run on one PDF
+	PDFMemoryBytes    int64         // the address space pdftotext may use (Linux)
+	TranscribeTimeout time.Duration // how long one audio Document's transcription may run
 }
 
 // rotateConfig is what `rotate-master-key` reads from env.
@@ -107,11 +108,12 @@ func loadConfig() (config, error) {
 		ListenAddr:  ":8080",
 		FilesPath:   "data/files",
 
-		MaxUploadBytes:   50 << 20,
-		MaxUnzippedBytes: 256 << 20,
-		MaxTextBytes:     64 << 20,
-		PDFTimeout:       2 * time.Minute,
-		PDFMemoryBytes:   1 << 30,
+		MaxUploadBytes:    50 << 20,
+		MaxUnzippedBytes:  256 << 20,
+		MaxTextBytes:      64 << 20,
+		PDFTimeout:        2 * time.Minute,
+		PDFMemoryBytes:    1 << 30,
+		TranscribeTimeout: 30 * time.Minute,
 	}
 	mk := e.need("MASTER_KEY")
 	if v, ok := os.LookupEnv("LISTEN_ADDR"); ok {
@@ -141,6 +143,13 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("PDFTOTEXT_TIMEOUT must be a positive duration below the index job's %v, such as 2m, got %q", jobs.IndexDocumentTimeout, v)
 		}
 		c.PDFTimeout = d
+	}
+	if v, ok := os.LookupEnv("TRANSCRIBE_TIMEOUT"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 || d > jobs.MaxTranscribeTimeout {
+			return c, fmt.Errorf("TRANSCRIBE_TIMEOUT must be a positive duration up to %v, well before River reruns a job it thinks is stuck, such as 30m, got %q", jobs.MaxTranscribeTimeout, v)
+		}
+		c.TranscribeTimeout = d
 	}
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)
@@ -244,7 +253,7 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("listening: %w", err)
 	}
 
-	worker, err := jobs.New(pool, logger, authSvc, kn)
+	worker, err := jobs.New(pool, logger, authSvc, kn, cfg.TranscribeTimeout)
 	if err != nil {
 		ln.Close()
 		return err

@@ -293,8 +293,9 @@ export interface paths {
         /**
          * Replace a Model's name and capabilities
          * @description The type cannot change. Omitted capabilities reset to their defaults. Same rules as `createModel`.
-         *     Renaming a Model that Knowledge Bases index with is 409 `in_use` with those Knowledge Bases
-         *     in `used_by`: their stored vectors came from the old name.
+         *     Renaming an embedding Model that Knowledge Bases index with is 409 `in_use` with those
+         *     Knowledge Bases in `used_by`: their stored vectors came from the old name. Other Models
+         *     can be renamed while in use.
          */
         put: operations["updateModel"];
         post?: never;
@@ -341,7 +342,8 @@ export interface paths {
          *     the Knowledge Base's vector collection. If the probe fails the response is 502
          *     `upstream_error` with the provider's reason, and nothing is created.
          *     `embedding_model_id` must name an embedding Model (422 `invalid_option` for an unknown id,
-         *     `not_applicable` for another type). `chunk_overlap` must be below `chunk_size`
+         *     `not_applicable` for another type). `speech_to_text_model_id`, when set, must name a
+         *     speech-to-text Model (same codes). `chunk_overlap` must be below `chunk_size`
          *     (422 `out_of_range`). 409 `name_taken` with `existing_id`.
          */
         post: operations["createKnowledgeBase"];
@@ -364,7 +366,9 @@ export interface paths {
          * Replace a Knowledge Base's settings
          * @description The embedding Model cannot be changed here (sending `embedding_model_id` is 422
          *     `unknown_field`). New chunking settings apply to Documents indexed from now on;
-         *     existing Chunks are not re-split. Same rules and errors as `createKnowledgeBase`.
+         *     existing Chunks are not re-split. The speech-to-text Model can change at any time (it
+         *     applies to audio transcribed from then on); since this replaces the settings, omitting
+         *     `speech_to_text_model_id` clears it. Same rules and errors as `createKnowledgeBase`.
          */
         put: operations["updateKnowledgeBase"];
         post?: never;
@@ -417,8 +421,17 @@ export interface paths {
          * Upload one file as a Document
          * @description One file per request, in a multipart part named `file`; upload several files with
          *     several requests. The part's filename becomes the Document's title and `file_name`.
-         *     Accepted: .txt, .md, .html (.htm), .csv, .docx, .pdf, else 422 `file` `unsupported_file_type`.
+         *     Accepted: .txt, .md, .html (.htm), .csv, .docx, .pdf, and audio: .mp3, .wav, .m4a, .ogg,
+         *     .webm; else 422 `file` `unsupported_file_type`.
          *     A missing or empty `file` part is 422 `file` `required`; any other part is 422 `unknown_field`.
+         *
+         *     Audio is turned into a Transcript by the Knowledge Base's speech-to-text Model
+         *     (`speech_to_text_model_id`); without one, audio is 422 `file` `speech_to_text_model_required`.
+         *     Audio over that Model's `max_file_size_bytes` (25 MiB by default) is 413 `audio_too_large`;
+         *     audio is never split. An audio Document goes `queued` → `transcribing` → `queued` →
+         *     `indexing` → `ready`, and its Transcript is chunked and embedded like any text. A
+         *     transcription that the provider refuses, or that runs past the server's
+         *     `TRANSCRIBE_TIMEOUT` (30 minutes by default), ends `failed` with the reason in `error`.
          *
          *     A file over the server's upload limit (`MAX_UPLOAD_BYTES`, 50 MiB by default) is 413
          *     `payload_too_large`. A file whose bytes are identical to a Document already in the
@@ -951,7 +964,8 @@ export interface components {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     name_taken, duplicate, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
+                 *     name_taken, duplicate, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
+                 *     audio_too_large (413: audio over its speech-to-text Model's max file size), internal,
                  *     canceled (the client left mid-request, so it never sees this).
                  */
                 code: string;
@@ -988,6 +1002,11 @@ export interface components {
              * @description Search results scoring below this are dropped.
              */
             score_threshold: number;
+            /**
+             * Format: uuid
+             * @description The speech-to-text Model that turns uploaded audio into a Transcript; null or absent for none.
+             */
+            speech_to_text_model_id?: string | null;
         };
         /** @description KnowledgeBaseUpdate plus the embedding Model, which is fixed once created. */
         NewKnowledgeBase: {
@@ -1001,6 +1020,8 @@ export interface components {
             separator: components["schemas"]["Separator"];
             /** Format: float */
             score_threshold: number;
+            /** Format: uuid */
+            speech_to_text_model_id?: string | null;
         };
         KnowledgeBase: {
             /** Format: uuid */
@@ -1009,6 +1030,11 @@ export interface components {
             description: string;
             /** Format: uuid */
             embedding_model_id: string;
+            /**
+             * Format: uuid
+             * @description Transcribes uploaded audio; null when the Knowledge Base takes no audio.
+             */
+            speech_to_text_model_id: string | null;
             /** @description The embedding Model's vector dimension, learned when the Knowledge Base was created. */
             vector_size: number;
             chunk_size: number;
@@ -1038,11 +1064,12 @@ export interface components {
             items: components["schemas"]["KnowledgeBase"][];
         };
         /**
-         * @description queued: waiting for the index job. indexing: being split and embedded. ready: searchable.
+         * @description queued: waiting for a job. transcribing: audio being turned into a Transcript by the
+         *     speech-to-text Model. indexing: being split and embedded. ready: searchable.
          *     failed: indexing gave up; `error` says why. needs_metadata and disabled come with later features.
          * @enum {string}
          */
-        DocumentStatus: "queued" | "indexing" | "ready" | "failed" | "needs_metadata" | "disabled";
+        DocumentStatus: "queued" | "transcribing" | "indexing" | "ready" | "failed" | "needs_metadata" | "disabled";
         NewTextDocument: {
             title: string;
             text: string;

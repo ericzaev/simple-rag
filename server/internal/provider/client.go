@@ -10,6 +10,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"path/filepath"
 	"strings"
 )
 
@@ -20,6 +22,7 @@ type Target struct {
 	Model            string
 	StructuredOutput bool
 	StreamUsage      bool
+	MaxFileSize      int64 // the most audio bytes Transcribe sends; 0 for no limit
 }
 
 type Message struct {
@@ -42,6 +45,26 @@ type UpstreamError struct {
 func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("provider answered %d: %s", e.Status, e.Message)
 }
+
+// FileTooLargeError means audio is over its speech-to-text Model's max file size, so it is
+// not sent. Audio is never split.
+type FileTooLargeError struct {
+	Model       string
+	Size, Limit int64
+}
+
+func (e FileTooLargeError) Error() string {
+	return fmt.Sprintf("the audio is over the %d-byte (%.1f MiB) limit of the speech-to-text Model %s; audio is never split, so shorten or compress it",
+		e.Limit, float64(e.Limit)/(1<<20), e.Model)
+}
+
+// audioTypes are the audio formats a speech-to-text Model takes, by extension.
+var audioTypes = map[string]string{
+	".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".webm": "audio/webm",
+}
+
+// IsAudio reports whether a file named like name is audio Transcribe can send.
+func IsAudio(name string) bool { return audioTypes[strings.ToLower(filepath.Ext(name))] != "" }
 
 // ErrNotJSON means ChatJSON got a reply that does not parse as JSON.
 var ErrNotJSON = errors.New("the model's reply is not valid JSON")
@@ -181,9 +204,22 @@ func Embed(ctx context.Context, t Target, inputs []string) ([][]float32, error) 
 	return vecs, nil // len(Data) == len(inputs) and no repeats, so every slot is filled
 }
 
-// Transcribe uploads audio as multipart to the speech-to-text Model and returns its
-// Transcript. The audio is streamed, never held in memory whole.
-func Transcribe(ctx context.Context, t Target, filename string, audio io.Reader) (string, error) {
+// Transcribe uploads size bytes of audio as multipart to the speech-to-text Model and returns
+// its Transcript. The audio is streamed, never held in memory whole. It goes as audio.<ext>
+// with its audio type, taken from filename's extension, so the user's file name stays here.
+// Audio over the Target's MaxFileSize is a FileTooLargeError and is never sent.
+func Transcribe(ctx context.Context, t Target, filename string, audio io.Reader, size int64) (string, error) {
+	if t.MaxFileSize > 0 && size > t.MaxFileSize {
+		return "", FileTooLargeError{t.Model, size, t.MaxFileSize}
+	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	if audioTypes[ext] == "" {
+		return "", fmt.Errorf("%q is not an audio file name", filename)
+	}
+	part := textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="file"; filename="audio` + ext + `"`},
+		"Content-Type":        {audioTypes[ext]},
+	}
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
@@ -191,7 +227,7 @@ func Transcribe(ctx context.Context, t Target, filename string, audio io.Reader)
 			if err := mw.WriteField("model", t.Model); err != nil {
 				return err
 			}
-			fw, err := mw.CreateFormFile("file", filename)
+			fw, err := mw.CreatePart(part)
 			if err != nil {
 				return err
 			}
@@ -211,6 +247,9 @@ func Transcribe(ctx context.Context, t Target, filename string, audio io.Reader)
 		Text string `json:"text"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("decoding the transcript: %w", err)
 	}
 	return out.Text, nil

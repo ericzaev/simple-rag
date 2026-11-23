@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // Upload files to a Knowledge Base: the parent calls pick(); each file is its own request, sent one
 // after another, with its own outcome. Accepted Documents go to the parent, whose list polls them.
-const props = defineProps<{ knowledgeBaseId: string }>()
+const props = defineProps<{ knowledgeBase: KnowledgeBase }>()
 const emit = defineEmits<{ added: [doc: KbDocument] }>()
 
 const i18n = useI18n()
 const { t, locale } = i18n
 const api = useApi()
 const showError = useApiErrors()
+const speech = useModels('speech-to-text')
+let speechLoaded: Promise<void> | undefined
 
 interface Row { key: number, name: string, size: number, outcome: UploadOutcome, id?: string, message?: string }
 const rows = ref<Row[]>([])
@@ -38,7 +40,7 @@ async function upload(file: File, row: Row) {
   try {
     // openapi-fetch sends FormData as is and lets the browser set the boundary; the generated type says string for binary.
     const { data, error, response } = await api.POST('/api/knowledge-bases/{id}/documents/upload', {
-      params: { path: { id: props.knowledgeBaseId } },
+      params: { path: { id: props.knowledgeBase.id } },
       body: body as unknown as { file: string },
     })
     if (data) {
@@ -49,11 +51,23 @@ async function upload(file: File, row: Row) {
     const existing = duplicateOf(error)
     if (existing) return Object.assign(row, { outcome: 'duplicate', id: existing })
     // By status, not body: a proxy in front may answer 413 with its own HTML.
-    if (response.status === 413) return (row.outcome = 'too_large')
+    if (response.status === 413) {
+      if (errorBody(error)?.code !== 'audio_too_large') return (row.outcome = 'too_large')
+      row.outcome = 'audio_too_large'
+      // Name the Model's limit in the UI language; if the Model can't be found, the server's message names it.
+      await (speechLoaded ??= speech.load())
+      if (!speech.models.value.length) speechLoaded = undefined // a failed or empty load: try again next time
+      const m = props.knowledgeBase.speech_to_text_model_id ? speech.find(props.knowledgeBase.speech_to_text_model_id) : undefined
+      row.message = m?.max_file_size_bytes
+        ? t('documents.upload.audioLimit', { model: m.name, size: formatSize(m.max_file_size_bytes, locale.value) })
+        : errorBody(error)?.message
+      return
+    }
     row.outcome = 'error'
     // A proxy's HTML error arrives as a string: only our JSON body has fields; the rest falls to the toast.
     const fields = typeof error === 'object' && error !== null && 'errors' in error && Array.isArray(error.errors) ? error.errors : []
     if (fields.some(f => f.code === 'unsupported_file_type')) row.outcome = 'unsupported'
+    else if (fields.some(f => f.code === 'speech_to_text_model_required')) Object.assign(row, { outcome: 'no_speech_model', message: t('documents.upload.noSpeechModel') })
     else if (fields[0]) row.message = fieldMessage(i18n, fields[0])
     else showError(error) // anything unexpected: the shared toast with the request id
   }
@@ -69,7 +83,7 @@ async function upload(file: File, row: Row) {
       ref="input"
       type="file"
       multiple
-      accept=".txt,.md,.html,.htm,.csv,.docx,.pdf"
+      :accept="uploadAccept"
       class="sr-only"
       tabindex="-1"
       aria-hidden="true"
@@ -90,6 +104,7 @@ async function upload(file: File, row: Row) {
           <span class="tabular-nums text-muted">{{ formatSize(r.size, locale) }}</span>
           <span class="ms-auto flex flex-wrap items-center gap-3">
             <span v-if="r.message" class="text-xs text-failure">{{ r.message }}</span>
+            <ULink v-if="r.outcome === 'no_speech_model'" :to="`/knowledge-bases/${knowledgeBase.id}/settings`" raw class="link text-xs">{{ t('documents.upload.openSettings') }}</ULink>
             <ULink v-if="r.outcome === 'duplicate'" :to="`/documents/${r.id}`" raw class="link text-xs">{{ t('documents.openExisting') }}</ULink>
             <UBadge
               v-bind="uploadOutcomeBadge[r.outcome]"

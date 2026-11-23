@@ -60,10 +60,12 @@ if (doc.value) {
     api.GET('/api/knowledge-bases/{id}', { params: { path: { id: doc.value.knowledge_base_id } } }).then(r => (kbName.value = r.data?.name), () => {}),
   ])
 }
+// An audio Document's text is its Transcript; its Chunks show it.
+const audio = computed(() => isAudio(doc.value?.file_name ?? null))
 useHead({ title: () => doc.value?.title ?? t('documents.title') })
 
 // Never shown as done before the server says so: poll until ready or failed, then read the Chunks.
-usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing', async () => {
+usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
   const { data } = await api.GET('/api/documents/{id}', { params: { path: { id } } })
   if (!data) return
   const wasReady = doc.value?.status === 'ready'
@@ -115,7 +117,7 @@ usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing'
         color="error"
         variant="subtle"
         icon="i-lucide-circle-alert"
-        :title="t('documents.failed')"
+        :title="t(audio ? 'documents.failedAudio' : 'documents.failed')"
         :description="doc.error ?? undefined"
         class="mt-5"
         role="alert"
@@ -124,7 +126,12 @@ usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing'
       <div class="mt-6 flex flex-wrap items-start gap-6">
         <UCard variant="outline" class="min-w-0 flex-[999_1_600px]">
           <template #header>
-            <h2 class="text-base font-medium text-highlighted">{{ t('chunks.title') }}</h2>
+            <div>
+              <h2 class="text-base font-medium text-highlighted">
+                {{ t('chunks.title') }}<template v-if="audio"> · {{ t('documents.transcript') }}</template>
+              </h2>
+              <p v-if="audio" class="mt-1 text-xs text-muted">{{ t('documents.transcriptHint') }}</p>
+            </div>
           </template>
           <UAlert
             v-if="chunksFailed"
@@ -136,7 +143,7 @@ usePoll(() => doc.value?.status === 'queued' || doc.value?.status === 'indexing'
             role="alert"
           />
           <p v-else-if="!chunks.length" class="py-4 text-center text-muted">
-            {{ doc.status === 'queued' || doc.status === 'indexing' ? t('chunks.pending') : t('chunks.empty') }}
+            {{ inProgress(doc.status) ? t(audio ? 'chunks.pendingAudio' : 'chunks.pending') : t('chunks.empty') }}
           </p>
           <div v-else class="flex flex-col gap-3">
             <article v-for="c in chunks" :key="c.id" class="rounded-md border border-default bg-card">

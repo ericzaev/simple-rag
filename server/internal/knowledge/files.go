@@ -14,24 +14,43 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
 	"rag-assistant/server/internal/db"
 	"rag-assistant/server/internal/extract"
+	"rag-assistant/server/internal/provider"
 )
 
 // UploadDocument stores the file read from r on the files volume, hashing it on the way,
-// and creates it as a queued Document whose text is extracted and indexed by the index job.
+// and creates it as a queued Document. A file's text is extracted and indexed by the index
+// job; audio is first transcribed by the transcribe job, with the Knowledge Base's
+// speech-to-text Model, within that Model's max file size.
 // r's errors are returned wrapped, so a size limit it enforces reaches the caller.
 func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name string, r io.Reader) (Document, error) {
 	name = strings.TrimSpace(name)
+	audio := provider.IsAudio(name)
 	switch {
 	case name == "":
 		return Document{}, ValidationError{[]FieldError{{"file", "required", "send the file as a multipart part named file, with a filename"}}}
-	case !extract.Supported(name):
-		return Document{}, ValidationError{[]FieldError{{"file", "unsupported_file_type", "only .txt, .md, .html, .csv, .docx and .pdf files can be uploaded"}}}
+	case !extract.Supported(name) && !audio:
+		return Document{}, ValidationError{[]FieldError{{"file", "unsupported_file_type", "only .txt, .md, .html, .csv, .docx and .pdf files, and .mp3, .wav, .m4a, .ogg and .webm audio, can be uploaded"}}}
 	}
-	if _, err := s.Get(ctx, kbID); err != nil {
+	kb, err := s.Get(ctx, kbID)
+	if err != nil {
 		return Document{}, err
+	}
+	var stt provider.Model // the speech-to-text Model when the file is audio
+	if audio {
+		noModel := ValidationError{[]FieldError{{"file", "speech_to_text_model_required", "the Knowledge Base has no speech-to-text Model to transcribe audio; pick one in its settings"}}}
+		if kb.SpeechToTextModelID == nil {
+			return Document{}, noModel
+		}
+		if stt, err = s.providers.Model(ctx, *kb.SpeechToTextModelID); err != nil {
+			return Document{}, fmt.Errorf("loading the speech-to-text model: %w", err)
+		}
+		if stt.Type != provider.TypeSpeechToText {
+			return Document{}, noModel
+		}
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -45,8 +64,17 @@ func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name strin
 	if err == nil && size == 0 {
 		err = ValidationError{[]FieldError{{"file", "required", "the file is empty"}}}
 	}
+	// ponytail: the whole file is stored before its size is checked, so the client gets the
+	// answer instead of a reset connection; cap the read at the Model's limit if disk churn matters.
+	if err == nil && audio && stt.MaxFileSizeBytes != nil && size > *stt.MaxFileSizeBytes {
+		err = provider.FileTooLargeError{Model: stt.Name, Size: size, Limit: *stt.MaxFileSizeBytes}
+	}
 	if err == nil {
-		err = s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: name, ContentHash: hash, FileName: &name, FileSize: &size})
+		var job river.JobArgs = IndexDocumentArgs{id}
+		if audio {
+			job = TranscribeDocumentArgs{id}
+		}
+		err = s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: name, ContentHash: hash, FileName: &name, FileSize: &size}, job)
 	}
 	if err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
@@ -95,6 +123,73 @@ func (s *Service) extract(ctx context.Context, kbID, id uuid.UUID, name string) 
 		return extract.Result{}, errPermanent{"extracting the text failed: " + err.Error()}
 	}
 	return res, nil
+}
+
+// transcribe turns the audio Document id's original into its Transcript with the Knowledge
+// Base's speech-to-text Model, normalizes it as extracted text is, stores it as the Document's
+// text and enqueues the indexing, setting *kbID once it has started. A refusal by the provider
+// and audio over the Model's limit are permanent.
+func (s *Service) transcribe(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) error {
+	doc, err := s.q.StartTranscribing(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // deleted, or transcribed already: a re-run or rescue of a finished job
+	}
+	if err != nil {
+		return fmt.Errorf("starting transcription: %w", err)
+	}
+	*kbID = doc.KbID
+	if doc.SpeechToTextModelID == nil || doc.FileName == nil {
+		return errPermanent{"the Knowledge Base has no speech-to-text Model any more; pick one in its settings and upload the audio again"}
+	}
+	m, target, err := s.providers.Resolve(ctx, *doc.SpeechToTextModelID)
+	if err != nil {
+		return fmt.Errorf("resolving the speech-to-text model: %w", err)
+	}
+	f, err := os.Open(s.originalPath(doc.KbID, id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return errPermanent{"the uploaded file is missing from the files volume; upload it again"}
+	}
+	if err != nil {
+		return fmt.Errorf("opening the uploaded audio: %w", err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("reading the uploaded audio's size: %w", err)
+	}
+
+	transcript, err := provider.Transcribe(ctx, target, *doc.FileName, f, st.Size())
+	if err != nil {
+		var tooLarge provider.FileTooLargeError
+		var up *provider.UpstreamError
+		switch {
+		case errors.As(err, &tooLarge): // the Model's limit was lowered since the upload
+			return errPermanent{tooLarge.Error()}
+		case errors.As(err, &up) && refused(up):
+			return errPermanent{fmt.Sprintf("transcribing with %s failed: %s", m.Name, up.Error())}
+		}
+		return fmt.Errorf("transcribing with %s: %w", m.Name, err)
+	}
+	text, err := extract.NormalizeText(transcript, s.limits.MaxText)
+	if err != nil {
+		return errPermanent{"normalizing the Transcript failed: " + err.Error()}
+	}
+	if strings.TrimSpace(text) == "" {
+		return errPermanent{fmt.Sprintf("the Transcript is empty: %s recognized no speech", m.Name)}
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		n, err := s.q.WithTx(tx).SetTranscript(ctx, db.SetTranscriptParams{ID: id, Text: text})
+		if err != nil {
+			return fmt.Errorf("storing the Transcript: %w", err)
+		}
+		if n == 0 {
+			return nil // deleted meanwhile
+		}
+		if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{id}, nil); err != nil {
+			return fmt.Errorf("enqueueing indexing: %w", err)
+		}
+		return nil
+	})
 }
 
 // writeImages stores the Images of a Document that are not on the files volume yet. A file

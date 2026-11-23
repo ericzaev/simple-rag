@@ -157,9 +157,31 @@ func TestTranscribe_UploadsTheAudioAndReturnsTheTranscript(t *testing.T) {
 	t.Parallel()
 	f := testkit.NewFakeOpenAI(t)
 	f.SetTranscript("какой срок оплаты")
-	text, err := provider.Transcribe(context.Background(), target(f, "fake-whisper"), "q.webm", strings.NewReader("audio bytes"))
+	text, err := provider.Transcribe(context.Background(), target(f, "fake-whisper"), "Запись совещания.WEBM", strings.NewReader("audio bytes"), 11)
 	if err != nil || text != "какой срок оплаты" {
 		t.Errorf("got %q %v", text, err)
+	}
+	if got := f.Transcriptions(); len(got) != 1 || got[0].Model != "fake-whisper" || got[0].Filename != "audio.webm" ||
+		got[0].ContentType != "audio/webm" || string(got[0].Audio) != "audio bytes" {
+		t.Errorf("want the audio sent as audio.webm, audio/webm, with the model's name, got %+v", got)
+	}
+}
+
+func TestTranscribe_AudioOverTheModelsMaxFileSizeIsRefusedWithoutBeingSent(t *testing.T) {
+	t.Parallel()
+	f := testkit.NewFakeOpenAI(t)
+	tg := target(f, "fake-whisper")
+	tg.MaxFileSize = 10
+	_, err := provider.Transcribe(context.Background(), tg, "q.webm", strings.NewReader("audio bytes"), 11)
+	var tooLarge provider.FileTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != 10 || tooLarge.Size != 11 || tooLarge.Model != "fake-whisper" {
+		t.Errorf("want a FileTooLargeError naming the limit, got %v", err)
+	}
+	if got := f.Transcriptions(); len(got) != 0 {
+		t.Errorf("audio over the limit is never sent, got %d requests", len(got))
+	}
+	if _, err := provider.Transcribe(context.Background(), tg, "q.webm", strings.NewReader("audio byte"), 10); err != nil {
+		t.Errorf("audio exactly at the limit is sent, got %v", err)
 	}
 }
 
@@ -191,7 +213,7 @@ func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
 			return err
 		},
 		"transcription": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {
-			_, err := provider.Transcribe(ctx, tg, "q.webm", strings.NewReader("audio"))
+			_, err := provider.Transcribe(ctx, tg, "q.webm", strings.NewReader("audio"), 5)
 			return err
 		},
 	} {

@@ -31,18 +31,24 @@ type Client struct {
 }
 
 func New(baseURL string) *Client {
-	return &Client{base: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: time.Minute}}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	// Qdrant (actix-web) drops keep-alive connections idle for 5s; letting ours go first keeps
+	// the pool from handing out one it is closing.
+	t.IdleConnTimeout = 3 * time.Second
+	return &Client{base: strings.TrimRight(baseURL, "/"), http: &http.Client{Timeout: time.Minute, Transport: t}}
 }
 
 func alias(kbID uuid.UUID) string { return "kb_" + kbID.String() }
 
-// CreateCollection creates a new Knowledge Base's first collection and its alias.
+// CreateCollection creates a new Knowledge Base's first collection and its alias. Both may
+// run twice (see do): a 409 for the collection means a replay created it already, and
+// creating an existing alias for the same collection is a 200 in Qdrant.
 func (c *Client) CreateCollection(ctx context.Context, kbID uuid.UUID, size int) error {
 	name := alias(kbID) + "_v1"
 	err := c.do(ctx, http.MethodPut, "/collections/"+name, map[string]any{
 		"vectors": map[string]any{"size": size, "distance": "Cosine"},
 	}, nil)
-	if err != nil {
+	if err != nil && !isStatus(err, http.StatusConflict) { // the name is this new Knowledge Base's own
 		return fmt.Errorf("creating collection %s: %w", name, err)
 	}
 	err = c.do(ctx, http.MethodPost, "/collections/aliases", map[string]any{
@@ -172,6 +178,12 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Every call here can run twice: upserts and deletes by id and reads repeat harmlessly, and
+	// CreateCollection takes a replayed create's "already exists" as done. So let net/http
+	// replay a request when a reused connection turns out closed by Qdrant, which may be after
+	// Qdrant ran it; by default it replays only GETs, and a POST fails with EOF. An empty key
+	// is not sent.
+	req.Header["Idempotency-Key"] = nil
 	res, err := c.http.Do(req)
 	if err != nil {
 		return err

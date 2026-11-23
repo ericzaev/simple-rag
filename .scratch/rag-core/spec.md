@@ -69,7 +69,7 @@ A small self-hosted platform built from three components: one Go binary (API, ba
 34. As an Admin, I want to upload audio (mp3, wav, m4a, ogg, webm) and have it turned into a Transcript, so that recordings become searchable.
 35. As an Admin, I want to paste raw text as a Document with a title, so that I can add content that has no file.
 36. As an Admin, I want to fill Metadata in the upload form, applied to all files I selected, so that a batch upload is labelled in one step.
-37. As an Admin, I want to see each Document's status (queued, indexing, ready, failed with a reason, needs metadata, disabled), so that I know what is searchable.
+37. As an Admin, I want to see each Document's status (queued, transcribing, indexing, ready, failed with a reason, needs metadata, disabled), so that I know what is searchable.
 38. As an Admin, I want a scanned PDF with no text layer to fail with a clear reason, so that I know OCR is needed.
 39. As an Admin, I want files over the upload limit (50 MB by default) and audio over the speech-to-text Model's limit (25 MB by default) rejected with a clear error, so that I understand why.
 40. As an Admin, I want uploading the same file twice into the same Knowledge Base to be refused with a link to the existing Document, so that duplicates don't pollute answers.
@@ -218,7 +218,7 @@ A small self-hosted platform built from three components: one Go binary (API, ba
 - A Document without External ID is unique on (Knowledge Base, content hash), where the hash is over file bytes or over the raw text. A Document with External ID is unique on (Knowledge Base, External ID).
 - Metadata Field keys match `^[a-z][a-z0-9_]*$` and cannot collide with System Field keys. Select option keys are immutable.
 - A Metadata change updates the vector payload without re-embedding. A content change re-indexes, and the latest version cancels any in-flight job.
-- Document Status values: queued, indexing, ready, failed (with reason), needs_metadata, disabled.
+- Document Status values: queued, transcribing (audio only), indexing, ready, failed (with reason), needs_metadata, disabled.
 - Limits: 50 MB upload by default; a per-speech-to-text-Model file limit, 25 MB by default. Audio is never split in v1.
 
 ### Infrastructure

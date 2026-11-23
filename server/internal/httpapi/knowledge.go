@@ -41,7 +41,7 @@ func (s *server) CreateKnowledgeBase(ctx context.Context, req CreateKnowledgeBas
 	b := req.Body
 	kb, err := s.knowledge.Create(ctx, b.EmbeddingModelId, knowledge.Settings{
 		Name: b.Name, Description: deref(b.Description), ChunkSize: b.ChunkSize, ChunkOverlap: b.ChunkOverlap,
-		Separator: string(b.Separator), ScoreThreshold: b.ScoreThreshold,
+		Separator: string(b.Separator), ScoreThreshold: b.ScoreThreshold, SpeechToTextModelID: b.SpeechToTextModelId,
 	})
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func (s *server) UpdateKnowledgeBase(ctx context.Context, req UpdateKnowledgeBas
 	b := req.Body
 	kb, err := s.knowledge.Update(ctx, req.Id, knowledge.Settings{
 		Name: b.Name, Description: deref(b.Description), ChunkSize: b.ChunkSize, ChunkOverlap: b.ChunkOverlap,
-		Separator: string(b.Separator), ScoreThreshold: b.ScoreThreshold,
+		Separator: string(b.Separator), ScoreThreshold: b.ScoreThreshold, SpeechToTextModelID: b.SpeechToTextModelId,
 	})
 	if err != nil {
 		return nil, err
@@ -189,7 +189,7 @@ func toKnowledgeBase(kb knowledge.KnowledgeBase) KnowledgeBase {
 		ws[i] = Warning{Code: w.Code, Field: w.Field, Message: w.Message}
 	}
 	return KnowledgeBase{
-		Id: kb.ID, Name: kb.Name, Description: kb.Description, EmbeddingModelId: kb.EmbeddingModelID, VectorSize: kb.VectorSize,
+		Id: kb.ID, Name: kb.Name, Description: kb.Description, EmbeddingModelId: kb.EmbeddingModelID, SpeechToTextModelId: kb.SpeechToTextModelID, VectorSize: kb.VectorSize,
 		ChunkSize: kb.ChunkSize, ChunkOverlap: kb.ChunkOverlap, Separator: Separator(kb.Separator), ScoreThreshold: kb.ScoreThreshold,
 		DocumentCount: kb.DocumentCount, Warnings: ws, CreatedAt: kb.CreatedAt, UpdatedAt: kb.UpdatedAt,
 	}

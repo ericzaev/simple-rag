@@ -79,17 +79,18 @@ type Image struct {
 }
 
 type KnowledgeBase struct {
-	ID               uuid.UUID
-	Name             string
-	Description      string
-	EmbeddingModelID uuid.UUID
-	VectorSize       int32
-	ChunkSize        int32
-	ChunkOverlap     int32
-	Separator        string
-	ScoreThreshold   float32
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                  uuid.UUID
+	Name                string
+	Description         string
+	EmbeddingModelID    uuid.UUID
+	VectorSize          int32
+	ChunkSize           int32
+	ChunkOverlap        int32
+	Separator           string
+	ScoreThreshold      float32
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	SpeechToTextModelID *uuid.UUID
 }
 
 type Message struct {

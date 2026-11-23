@@ -430,7 +430,8 @@
       "chunkSize": "Размер Chunk, токенов",
       "chunkOverlap": "Перекрытие, токенов",
       "separator": "Разделитель",
-      "scoreThreshold": "Score threshold"
+      "scoreThreshold": "Score threshold",
+      "speechModel": "Модель speech-to-text"
     },
     "state": {
       "ready": "Готова",
@@ -478,7 +479,12 @@
       "dimensions": "Измерений",
       "maxInput": "Макс. токенов",
       "unknown": "не указано",
-      "modelFixed": "Не меняется. Смена Embedding Model с переиндексацией появится позже."
+      "modelFixed": "Не меняется. Смена Embedding Model с переиндексацией появится позже.",
+      "speech": "Аудио",
+      "speechNone": "Не выбрана: аудио не принимается",
+      "speechHint": "Превращает загруженное аудио в транскрипт. Можно сменить в любой момент, без переиндексации. Аудио расшифровывает модель, выбранная на момент расшифровки: аудио в очереди расшифрует новая модель, а если модель убрать, аудио в очереди завершится ошибкой.",
+      "speechLimit": "Принимает аудио до {size}. Аудио не делится на части.",
+      "noSpeechModels": "Нет ни одной модели speech-to-text. Добавьте её у провайдера моделей."
     },
     "delete": {
       "section": "Удаление",
@@ -511,6 +517,7 @@
     },
     "status": {
       "queued": "В очереди",
+      "transcribing": "Расшифровывается",
       "indexing": "Индексируется",
       "ready": "Готов",
       "failed": "Ошибка",
@@ -530,7 +537,7 @@
     "upload": {
       "pick": "Загрузить файлы",
       "title": "Загрузка файлов",
-      "formats": "txt, md, html, csv, docx, pdf",
+      "formats": "txt, md, html, csv, docx, pdf, аудио: mp3, wav, m4a, ogg, webm",
       "hide": "Скрыть",
       "empty": "Файл пустой",
       "outcome": {
@@ -540,10 +547,18 @@
         "duplicate": "Уже загружен",
         "too_large": "Слишком большой файл",
         "unsupported": "Формат не поддерживается",
-        "error": "Ошибка"
-      }
+        "error": "Ошибка",
+        "audio_too_large": "Слишком большое аудио",
+        "no_speech_model": "Аудио не принято"
+      },
+      "audioLimit": "Модель «{model}» принимает аудио до {size}. Аудио не делится на части.",
+      "noSpeechModel": "У базы знаний нет модели speech-to-text.",
+      "openSettings": "Выбрать в настройках"
     },
-    "openExisting": "Открыть документ"
+    "openExisting": "Открыть документ",
+    "failedAudio": "Обработка аудио не удалась",
+    "transcript": "Транскрипт",
+    "transcriptHint": "Текст, распознанный из аудио моделью speech-to-text, по Chunk."
   },
   "chunks": {
     "title": "Chunk",
@@ -551,7 +566,8 @@
     "pending": "Chunk появятся после индексации.",
     "empty": "Chunk нет",
     "n": "Chunk {n}",
-    "tokens": "токенов: {n}"
+    "tokens": "токенов: {n}",
+    "pendingAudio": "Chunk появятся после расшифровки и индексации."
   },
   "images": {
     "alt": "Картинка из документа",

@@ -21,6 +21,7 @@ export function kbSchema(t: (key: string) => string) {
     chunk_overlap: tokens(0),
     separator: z.enum(separators),
     score_threshold: num().min(0, t('validation.out_of_range')).max(1, t('validation.out_of_range')),
+    speech_to_text_model_id: z.string().nullish(),
   })
 }
 

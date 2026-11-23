@@ -145,6 +145,7 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		ave        apps.ValidationError
 		appTaken   apps.ErrNameTaken
 		dup        knowledge.ErrDuplicate
+		bigAudio   provider.FileTooLargeError
 		tooLarge   *http.MaxBytesError
 	)
 	switch {
@@ -212,6 +213,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		if dup.ExistingID != uuid.Nil {
 			existingID = &dup.ExistingID
 		}
+	case errors.As(err, &bigAudio):
+		he = &httpError{http.StatusRequestEntityTooLarge, "audio_too_large", err.Error()}
 	case errors.Is(err, apps.ErrNotFound), errors.Is(err, chat.ErrNotFound):
 		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
 	case errors.As(err, &appTaken):

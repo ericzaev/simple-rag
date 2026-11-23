@@ -40,4 +40,4 @@ POST with `fetch`, read `res.body` through `TextDecoderStream`, and parse with `
 
 ## Polling
 
-Document Status and re-index progress are polled every 2 s while the list contains `queued` or `indexing` items, and polling stops when it doesn't. Use `useIntervalFn` or a plain `setInterval` cleared on unmount, not a websocket.
+Document Status and re-index progress are polled every 2 s while the list contains `queued`, `transcribing` or `indexing` items, and polling stops when it doesn't. Use `useIntervalFn` or a plain `setInterval` cleared on unmount, not a websocket.

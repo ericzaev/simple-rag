@@ -38,7 +38,7 @@ func TestJobEnqueuedInTransactionIsWorkedInProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool), kn)
+	client, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool), kn, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

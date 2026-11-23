@@ -35,7 +35,7 @@ An optional identifier, unique within a Knowledge Base, that an outside system a
 _Avoid_: Source ID, foreign key
 
 **Document Status**:
-Where a Document stands in its lifecycle: queued, indexing, ready, failed, needs metadata, or disabled.
+Where a Document stands in its lifecycle: queued, transcribing (audio only), indexing, ready, failed, needs metadata, or disabled.
 _Avoid_: State, indexing status
 
 **Image**:

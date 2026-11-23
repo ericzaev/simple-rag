@@ -27,7 +27,7 @@ Each status maps to one badge kind everywhere in the app:
 | Meaning | Badge (border / bg / text) | Used for |
 |---|---|---|
 | success | `#60B515` / `#DFF0D0` / `#266900` | ready, published, connected, active |
-| info | `#49AFD9` / `#E1F1F6` / `#004A70` | indexing, re-indexing, Knowledge Base chips, Admin role |
+| info | `#49AFD9` / `#E1F1F6` / `#004A70` | transcribing, indexing, re-indexing, Knowledge Base chips, Admin role |
 | warning | `#EFC006` / `#FEF3B5` / `#5C3600` | needs metadata, invited, retry without filters |
 | danger | `#F54F47` / `#F5DBD9` / `#A32100` | failed, connection error, no_context |
 | neutral | `#B3B3B3` / `#F2F2F2` / `#454545` | queued, draft, Member role, static filters |
@@ -43,6 +43,7 @@ UI copy uses these terms for glossary concepts, and code uses the glossary's Eng
 | Document | документ |
 | Chunk | Chunk |
 | Image | картинка |
+| Transcript / Document Status `transcribing` | транскрипт / «Расшифровывается» |
 | Metadata Field / Metadata | поле метаданных / метаданные |
 | System Field | системное поле |
 | App / Published App | приложение / опубликовано |

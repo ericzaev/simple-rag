@@ -39,6 +39,17 @@ type FakeOpenAI struct {
 	streamCut          bool
 	pieceRunes         int      // when set, replies stream in pieces of this many runes instead of word by word
 	embeddingInputs    []string // every text embedded so far
+	transcriptions     []Transcription
+	transcribeError    *struct {
+		status  int
+		message string
+	}
+}
+
+// Transcription is one request the fake's transcription endpoint received.
+type Transcription struct {
+	Model, Filename, ContentType string
+	Audio                        []byte
 }
 
 func NewFakeOpenAI(t *testing.T) *FakeOpenAI {
@@ -67,6 +78,24 @@ func (f *FakeOpenAI) SetTranscript(text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.transcript = text
+}
+
+// FailTranscriptions makes every later transcription answer status with message, as a
+// server does that cannot decode the audio (400) or is down (5xx).
+func (f *FakeOpenAI) FailTranscriptions(status int, message string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.transcribeError = &struct {
+		status  int
+		message string
+	}{status, message}
+}
+
+// Transcriptions returns every transcription request so far, in order.
+func (f *FakeOpenAI) Transcriptions() []Transcription {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.transcriptions)
 }
 
 // DisableStructuredOutput makes response_format json_schema fail with a 400, like servers without it.
@@ -378,16 +407,27 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *FakeOpenAI) transcription(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := r.FormFile("file"); err != nil {
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
 		openAIError(w, http.StatusBadRequest, "file is required")
+		return
+	}
+	audio, err := io.ReadAll(file)
+	if err != nil {
+		openAIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if f.stall(r) {
 		return
 	}
 	f.mu.Lock()
-	text := f.transcript
+	text, fail := f.transcript, f.transcribeError
+	f.transcriptions = append(f.transcriptions, Transcription{r.FormValue("model"), hdr.Filename, hdr.Header.Get("Content-Type"), audio})
 	f.mu.Unlock()
+	if fail != nil {
+		openAIError(w, fail.status, fail.message)
+		return
+	}
 	writeJSONBody(w, map[string]string{"text": text})
 }
 

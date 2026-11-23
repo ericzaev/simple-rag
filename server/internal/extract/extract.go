@@ -75,22 +75,39 @@ func Extract(ctx context.Context, name string, data []byte, limits Limits) (Resu
 	default:
 		return Result{}, fmt.Errorf("%q files cannot be extracted", ext(name))
 	}
+	if err == nil {
+		text, err = clean(text, limits.MaxText)
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	if int64(len(text)) > limits.MaxText {
-		return Result{}, errTooMuchText(limits.MaxText)
-	}
-	if strings.ContainsRune(text, 0) {
-		return Result{}, errors.New("the file holds NUL characters, so it is binary or UTF-16 without a byte-order mark; save it as UTF-8 text")
-	}
-	text = invisible.Replace(norm.NFKC.String(text))
 	if strings.TrimSpace(text) == "" && ext(name) == ".pdf" {
 		return Result{}, errors.New("the PDF has no text layer (it is probably a scan); OCR is not supported")
 	}
 	// After NFKC, which can turn full-width look-alikes into a marker.
 	text = disarm(normalize(text), im.seen)
 	return Result{Text: text, Images: im.referenced(text)}, nil
+}
+
+// NormalizeText normalizes text that came from no file, raw text or a Transcript, as Extract
+// normalizes a file's text, within maxText bytes. Marker-shaped text in it is disarmed.
+func NormalizeText(text string, maxText int64) (string, error) {
+	text, err := clean(text, maxText)
+	if err != nil {
+		return "", err
+	}
+	return disarm(normalize(text), nil), nil
+}
+
+// clean caps text at maxText bytes, refuses NUL, and applies NFKC and drops invisible characters.
+func clean(text string, maxText int64) (string, error) {
+	if int64(len(text)) > maxText {
+		return "", errTooMuchText(maxText)
+	}
+	if strings.ContainsRune(text, 0) {
+		return "", errors.New("the text holds NUL characters, so it is binary or UTF-16 without a byte-order mark; save it as UTF-8 text")
+	}
+	return invisible.Replace(norm.NFKC.String(text)), nil
 }
 
 func ext(name string) string { return strings.ToLower(filepath.Ext(name)) }

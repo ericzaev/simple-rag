@@ -82,7 +82,7 @@ func TestShutdown_SIGTERMLetsARunningJobFinish(t *testing.T) {
 	if _, err := lockTx.Exec(ctx, `LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
 	}
-	inserter, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool), nil)
+	inserter, err := jobs.New(pool, slog.New(slog.DiscardHandler), auth.New(pool), nil, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +136,18 @@ func TestConfig_PDFMemoryLimitIsAtLeast64MiB(t *testing.T) {
 		t.Setenv("PDFTOTEXT_MAX_MEMORY_BYTES", v)
 		if _, err := loadConfig(); (err == nil) != ok {
 			t.Errorf("PDFTOTEXT_MAX_MEMORY_BYTES=%s: want accepted %v, got %v", v, ok, err)
+		}
+	}
+}
+
+func TestConfig_TranscribeTimeoutStaysWellUnderRiversStuckJobRescue(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("QDRANT_URL", "http://x")
+	t.Setenv("MASTER_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	for v, ok := range map[string]bool{"30m": true, "50m": true, "1s": true, "50m1s": false, "59m": false, "1h": false, "0s": false, "soon": false} {
+		t.Setenv("TRANSCRIBE_TIMEOUT", v)
+		if _, err := loadConfig(); (err == nil) != ok {
+			t.Errorf("TRANSCRIBE_TIMEOUT=%s: want accepted %v, got %v", v, ok, err)
 		}
 	}
 }

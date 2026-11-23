@@ -9,3 +9,8 @@ export function formatSize(bytes: number, locale: string) {
   }
   return new Intl.NumberFormat(locale, { style: 'unit', unit: units[i], maximumFractionDigits: i ? 1 : 0 }).format(bytes)
 }
+
+// Upload accepts these (api/openapi.yaml, uploadDocument); audio becomes a Transcript.
+export const audioExtensions = ['.mp3', '.wav', '.m4a', '.ogg', '.webm']
+export const uploadAccept = ['.txt', '.md', '.html', '.htm', '.csv', '.docx', '.pdf', ...audioExtensions].join(',')
+export const isAudio = (name: string | null) => !!name && audioExtensions.some(e => name.toLowerCase().endsWith(e))

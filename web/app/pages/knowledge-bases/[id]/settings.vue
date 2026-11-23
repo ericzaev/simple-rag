@@ -2,14 +2,17 @@
 import type { FormSubmitEvent } from '@nuxt/ui'
 import type { z } from 'zod'
 
-// "Нарезка и модель" tab: name, description, chunking and threshold. The embedding Model is fixed for now.
+// "Нарезка и модель" tab: name, description, chunking, threshold and the speech-to-text Model. The embedding Model is fixed for now.
 const props = defineProps<{ knowledgeBase: KnowledgeBase, model?: Model, modelLabel: string }>()
 const emit = defineEmits<{ saved: [kb: KnowledgeBase] }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const api = useApi()
 const toast = useToast()
 const showError = useApiErrors()
+const speech = useModels('speech-to-text')
+await speech.load()
+const speechItems = computed(() => speech.models.value.map(m => ({ value: m.id, label: speech.label(m) })))
 
 const schema = computed(() => kbSchema(t).refine(...overlapRule(t)))
 type State = z.output<typeof schema.value>
@@ -21,7 +24,9 @@ const state = reactive({
   chunk_overlap: kb.chunk_overlap,
   separator: kb.separator,
   score_threshold: kb.score_threshold,
+  speech_to_text_model_id: kb.speech_to_text_model_id,
 })
+const speechModel = computed(() => (state.speech_to_text_model_id ? speech.find(state.speech_to_text_model_id) : undefined))
 const separatorItems = computed(() => separators.map(value => ({ value, label: t(`knowledgeBases.separator.${value}`) })))
 // The chunk-size warning follows the value being edited when the Model's limit is known;
 // otherwise (or for other codes) the server's warnings for the saved settings are shown.
@@ -35,7 +40,11 @@ const duplicateId = ref<string>()
 watch(() => state.name, () => (duplicateId.value = undefined))
 
 async function save(e: FormSubmitEvent<State>) {
-  const { data, error } = await api.PUT('/api/knowledge-bases/{id}', { params: { path: { id: props.knowledgeBase.id } }, body: e.data })
+  const { data, error } = await api.PUT('/api/knowledge-bases/{id}', { params: { path: { id: props.knowledgeBase.id } }, body: {
+    ...e.data,
+    // PUT replaces the settings: leaving the field out would clear the Model, so always send it.
+    speech_to_text_model_id: e.data.speech_to_text_model_id ?? null,
+  } })
   if (!data) {
     const body = errorBody(error)
     if (body?.code === 'name_taken') {
@@ -133,6 +142,40 @@ async function deleted() {
             <UInput v-model="state.score_threshold" type="number" min="0" max="1" step="0.01" class="w-full" />
           </UFormField>
         </div>
+      </UCard>
+
+      <UCard variant="outline">
+        <template #header>
+          <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.settings.speech') }}</h2>
+        </template>
+        <UAlert
+          v-if="!speech.models.value.length"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-info"
+          :description="t('knowledgeBases.settings.noSpeechModels')"
+          :actions="[{ label: t('nav.providers'), color: 'neutral', variant: 'outline', to: '/providers' }]"
+          class="mb-5"
+          role="status"
+        />
+        <div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+          <UFormField
+            :label="t('knowledgeBases.fields.speechModel')"
+            name="speech_to_text_model_id"
+            :help="speechModel?.max_file_size_bytes ? t('knowledgeBases.settings.speechLimit', { size: formatSize(speechModel.max_file_size_bytes, locale) }) : undefined"
+          >
+            <USelectMenu
+              v-model.nullable="state.speech_to_text_model_id"
+              :items="speechItems"
+              value-key="value"
+              :placeholder="t('knowledgeBases.settings.speechNone')"
+              :search-input="false"
+              clear
+              class="w-full"
+            />
+          </UFormField>
+        </div>
+        <p class="mt-4 text-xs text-muted">{{ t('knowledgeBases.settings.speechHint') }}</p>
       </UCard>
 
       <div>
