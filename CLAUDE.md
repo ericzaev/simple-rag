@@ -11,3 +11,7 @@ Default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-huma
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Agents
+
+Ticket work runs through `/orchestrate`, which dispatches the `backend` and `frontend` subagents (`.claude/agents/`) and owns ticket status and commits.

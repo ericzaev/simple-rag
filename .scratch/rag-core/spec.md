@@ -212,6 +212,9 @@ A small self-hosted platform built from three components: one Go binary (API, ba
 - There is no batch endpoint, no webhooks and no import by URL or crawling. Knowledge Base and schema management stays in the internal API only.
 
 ### Schema-level rules
+- Postgres 18. Every table uses UUIDv7 primary keys from the built-in `uuidv7()`, and the API returns those UUIDs unprefixed. Only API Key secrets carry a prefix (`app_live_`, `kb_live_`).
+- Document Metadata lives in one `jsonb` column with a GIN index (`jsonb_path_ops`), validated against the Knowledge Base schema in Go before writing. A merge-patch is a single jsonb operation. There are no per-field indexes in v1.
+- The Document list search is `ILIKE` over the title and text Metadata fields (no pg_trgm in v1).
 - A Document without External ID is unique on (Knowledge Base, content hash), where the hash is over file bytes or over the raw text. A Document with External ID is unique on (Knowledge Base, External ID).
 - Metadata Field keys match `^[a-z][a-z0-9_]*$` and cannot collide with System Field keys. Select option keys are immutable.
 - A Metadata change updates the vector payload without re-embedding. A content change re-indexes, and the latest version cancels any in-flight job.
