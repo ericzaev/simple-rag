@@ -114,6 +114,13 @@ type KnowledgeBase struct {
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	SpeechToTextModelID *uuid.UUID
+	CollectionVersion   int32
+	ReindexVersion      int32
+	ReindexModelID      *uuid.UUID
+	ReindexVectorSize   *int32
+	ReindexDone         int32
+	ReindexTotal        int32
+	ReindexError        *string
 }
 
 type Message struct {

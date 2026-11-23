@@ -38,7 +38,9 @@ type FakeOpenAI struct {
 	chatRequests       []json.RawMessage
 	jsonRequests       []json.RawMessage
 	held               chan struct{} // embeddings wait until it is closed
+	heldText           string        // when set, only embeddings with an input containing it wait
 	embedError         int           // when set, embeddings answer this status once released
+	embedErrorModel    string        // when set, only embeddings with this Model fail
 	streamError        string        // sent mid-stream when set
 	streamCut          bool
 	pieceRunes         int                // when set, replies stream in pieces of this many runes instead of word by word
@@ -122,10 +124,13 @@ func (f *FakeOpenAI) FailTranscriptions(status int, message string) {
 
 // FailEmbeddings makes every later embeddings request, once HoldEmbeddings releases it, answer
 // status, as a provider that is down (5xx) or refuses (4xx) does; 0 makes them succeed again.
-func (f *FakeOpenAI) FailEmbeddings(status int) {
+func (f *FakeOpenAI) FailEmbeddings(status int) { f.FailEmbeddingsOf("", status) }
+
+// FailEmbeddingsOf is FailEmbeddings for the Model named model only; "" is every Model.
+func (f *FakeOpenAI) FailEmbeddingsOf(model string, status int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.embedError = status
+	f.embedError, f.embedErrorModel = status, model
 }
 
 // Transcriptions returns every transcription request so far, in order.
@@ -228,14 +233,18 @@ func (f *FakeOpenAI) ChatRequests() []json.RawMessage {
 
 // HoldEmbeddings makes every later embeddings request wait until release is called, so a
 // test can observe work in progress (a Document `indexing`).
-func (f *FakeOpenAI) HoldEmbeddings() (release func()) {
+func (f *FakeOpenAI) HoldEmbeddings() (release func()) { return f.HoldEmbeddingsOf("") }
+
+// HoldEmbeddingsOf is HoldEmbeddings for requests with an input containing text only, so a test
+// can stop one Document's indexing while other embeddings go through.
+func (f *FakeOpenAI) HoldEmbeddingsOf(text string) (release func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ch := make(chan struct{})
-	f.held = ch
+	f.held, f.heldText = ch, text
 	return sync.OnceFunc(func() {
 		f.mu.Lock()
-		f.held = nil
+		f.held, f.heldText = nil, ""
 		f.mu.Unlock()
 		close(ch)
 	})
@@ -334,6 +343,9 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	held := f.held
+	if f.heldText != "" && !slices.ContainsFunc(inputs, func(in string) bool { return strings.Contains(in, f.heldText) }) {
+		held = nil
+	}
 	f.embeddingRequests = append(f.embeddingRequests, EmbeddingRequest{req.Model, inputs})
 	dim := cmp.Or(f.embeddingDims[req.Model], EmbeddingDim)
 	f.mu.Unlock()
@@ -346,6 +358,9 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	status := f.embedError
+	if f.embedErrorModel != "" && f.embedErrorModel != req.Model {
+		status = 0
+	}
 	f.mu.Unlock()
 	if status != 0 {
 		openAIError(w, status, "fake: embeddings fail")

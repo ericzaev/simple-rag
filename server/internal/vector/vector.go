@@ -1,6 +1,7 @@
 // Package vector is the Qdrant access over its REST API. Each Knowledge Base has its own
-// collection, kb_<id>_v<n>, and everything but creating and dropping it goes through the
-// alias kb_<id> (ADR 0004), so a re-index can build v<n+1> and switch the alias.
+// collection, kb_<id>_v<n>, and searches go through the alias kb_<id> (ADR 0004), so a re-index
+// can build v<n+1> and switch the alias. Writes name a Collection: during a re-index they go to
+// both, each with its own Model's vectors.
 package vector
 
 import (
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,19 +45,24 @@ func New(baseURL string) *Client {
 
 func alias(kbID uuid.UUID) string { return "kb_" + kbID.String() }
 
+// Collection is one of a Knowledge Base's collections, kb_<id>_v<Version>.
+type Collection struct {
+	KB      uuid.UUID
+	Version int
+}
+
+func (c Collection) name() string { return alias(c.KB) + "_v" + strconv.Itoa(c.Version) }
+
 // CreateCollection creates a new Knowledge Base's first collection and its alias. Both may
 // run twice (see do): a 409 for the collection means a replay created it already, and
 // creating an existing alias for the same collection is a 200 in Qdrant.
 func (c *Client) CreateCollection(ctx context.Context, kbID uuid.UUID, size int) error {
-	name := alias(kbID) + "_v1"
-	err := c.do(ctx, http.MethodPut, "/collections/"+name, map[string]any{
-		"vectors": map[string]any{"size": size, "distance": "Cosine"},
-	}, nil)
-	if err != nil && !isStatus(err, http.StatusConflict) { // the name is this new Knowledge Base's own
-		return fmt.Errorf("creating collection %s: %w", name, err)
+	col := Collection{kbID, 1}
+	if err := c.create(ctx, col, size); err != nil { // the name is this new Knowledge Base's own
+		return err
 	}
-	err = c.do(ctx, http.MethodPost, "/collections/aliases", map[string]any{
-		"actions": []any{map[string]any{"create_alias": map[string]string{"collection_name": name, "alias_name": alias(kbID)}}},
+	err := c.do(ctx, http.MethodPost, "/collections/aliases", map[string]any{
+		"actions": []any{map[string]any{"create_alias": map[string]string{"collection_name": col.name(), "alias_name": alias(kbID)}}},
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("creating alias %s: %w", alias(kbID), err)
@@ -63,8 +70,47 @@ func (c *Client) CreateCollection(ctx context.Context, kbID uuid.UUID, size int)
 	return nil
 }
 
+// create creates the collection; a 409 means a replay created it already.
+func (c *Client) create(ctx context.Context, col Collection, size int) error {
+	err := c.do(ctx, http.MethodPut, "/collections/"+col.name(), map[string]any{
+		"vectors": map[string]any{"size": size, "distance": "Cosine"},
+	}, nil)
+	if err != nil && !isStatus(err, http.StatusConflict) {
+		return fmt.Errorf("creating collection %s: %w", col.name(), err)
+	}
+	return nil
+}
+
+// RecreateCollection creates the collection empty, dropping whatever an earlier attempt left in it.
+func (c *Client) RecreateCollection(ctx context.Context, col Collection, size int) error {
+	if err := c.DropCollection(ctx, col); err != nil {
+		return err
+	}
+	return c.create(ctx, col, size)
+}
+
+// DropCollection drops the collection; one already gone is no error.
+func (c *Client) DropCollection(ctx context.Context, col Collection) error {
+	if err := c.do(ctx, http.MethodDelete, "/collections/"+col.name(), nil, nil); err != nil && !isStatus(err, http.StatusNotFound) {
+		return fmt.Errorf("dropping collection %s: %w", col.name(), err)
+	}
+	return nil
+}
+
+// SwitchAlias points the Knowledge Base's alias at col, in one atomic step for searches.
+func (c *Client) SwitchAlias(ctx context.Context, col Collection) error {
+	err := c.do(ctx, http.MethodPost, "/collections/aliases", map[string]any{"actions": []any{
+		map[string]any{"delete_alias": map[string]string{"alias_name": alias(col.KB)}},
+		map[string]any{"create_alias": map[string]string{"collection_name": col.name(), "alias_name": alias(col.KB)}},
+	}}, nil)
+	if err != nil {
+		return fmt.Errorf("switching alias %s to %s: %w", alias(col.KB), col.name(), err)
+	}
+	return nil
+}
+
 // Upsert writes the points, overwriting any with the same Chunk id.
-func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) error {
+func (c *Client) Upsert(ctx context.Context, col Collection, points []Point) error {
 	type point struct {
 		ID      uuid.UUID      `json:"id"`
 		Vector  []float32      `json:"vector"`
@@ -73,11 +119,11 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 	ps := make([]point, len(points))
 	for i, p := range points {
 		ps[i] = point{p.ChunkID, p.Vector, map[string]any{
-			"kb_id": kbID, "document_id": p.DocumentID, "chunk_id": p.ChunkID, "metadata": orEmpty(p.Metadata), "held": p.Held, "enabled": p.Enabled,
+			"kb_id": col.KB, "document_id": p.DocumentID, "chunk_id": p.ChunkID, "metadata": orEmpty(p.Metadata), "held": p.Held, "enabled": p.Enabled,
 		}}
 	}
 	for batch := range slices.Chunk(ps, 256) { // keeps each request a few MB even for large vectors
-		if err := c.do(ctx, http.MethodPut, "/collections/"+alias(kbID)+"/points?wait=true", map[string]any{"points": batch}, nil); err != nil {
+		if err := c.do(ctx, http.MethodPut, "/collections/"+col.name()+"/points?wait=true", map[string]any{"points": batch}, nil); err != nil {
 			return fmt.Errorf("upserting %d points: %w", len(batch), err)
 		}
 	}
@@ -89,9 +135,9 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 // Search, and so is a point not enabled, the Admin's switch. The points of disabledChunks are
 // set not enabled whatever enabled is.
 // Both go by filter, so a point that was never written, or was reconciled away, is no error.
-func (c *Client) SetPayload(ctx context.Context, kbID, documentID uuid.UUID, metadata map[string]any, held, enabled bool, disabledChunks []uuid.UUID) error {
+func (c *Client) SetPayload(ctx context.Context, col Collection, documentID uuid.UUID, metadata map[string]any, held, enabled bool, disabledChunks []uuid.UUID) error {
 	set := func(enabled bool, filter map[string]any) error {
-		return c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/payload?wait=true", map[string]any{
+		return c.do(ctx, http.MethodPost, "/collections/"+col.name()+"/points/payload?wait=true", map[string]any{
 			"payload": map[string]any{"metadata": orEmpty(metadata), "held": held, "enabled": enabled}, "filter": filter,
 		}, nil)
 	}
@@ -152,12 +198,12 @@ func payloadCondition(c Condition) map[string]any {
 // full-text index: words, lower-cased, with Russian endings stemmed, so "Ромашкой" finds
 // "ООО «Ромашка»". Creating an index that exists is a no-op in Qdrant.
 // ponytail: the stemmer is Russian only; make it a Knowledge Base setting if other languages need it.
-func (c *Client) CreatePayloadIndex(ctx context.Context, kbID uuid.UUID, key, typ string) error {
+func (c *Client) CreatePayloadIndex(ctx context.Context, col Collection, key, typ string) error {
 	var schema any = map[string]string{"number": "float", "date": "datetime", "select": "keyword", "multi_select": "keyword", "boolean": "bool"}[typ]
 	if typ == "text" {
 		schema = map[string]any{"type": "text", "tokenizer": "word", "lowercase": true, "stemmer": map[string]string{"type": "snowball", "language": "russian"}}
 	}
-	err := c.do(ctx, http.MethodPut, "/collections/"+alias(kbID)+"/index?wait=true", map[string]any{"field_name": "metadata." + key, "field_schema": schema}, nil)
+	err := c.do(ctx, http.MethodPut, "/collections/"+col.name()+"/index?wait=true", map[string]any{"field_name": "metadata." + key, "field_schema": schema}, nil)
 	if err != nil {
 		return fmt.Errorf("creating payload index for %s: %w", key, err)
 	}
@@ -195,25 +241,25 @@ func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limi
 }
 
 // DeleteDocumentExcept deletes the Document's points other than keep: the Chunks a
-// re-index no longer produces. An empty keep deletes all of them. With the Knowledge Base's
-// collection gone there is nothing to delete, which succeeds.
-func (c *Client) DeleteDocumentExcept(ctx context.Context, kbID, documentID uuid.UUID, keep []uuid.UUID) error {
+// re-index no longer produces. An empty keep deletes all of them. With the collection gone there
+// is nothing to delete, which succeeds.
+func (c *Client) DeleteDocumentExcept(ctx context.Context, col Collection, documentID uuid.UUID, keep []uuid.UUID) error {
 	filter := map[string]any{"must": []any{map[string]any{"key": "document_id", "match": map[string]any{"value": documentID}}}}
 	if len(keep) > 0 {
 		filter["must_not"] = []any{map[string]any{"has_id": keep}}
 	}
-	return c.delete(ctx, kbID, map[string]any{"filter": filter})
+	return c.delete(ctx, col, map[string]any{"filter": filter})
 }
 
-// Delete deletes the points by Chunk id. With the Knowledge Base's collection gone there is
-// nothing to delete, which succeeds.
-func (c *Client) Delete(ctx context.Context, kbID uuid.UUID, chunkIDs []uuid.UUID) error {
-	return c.delete(ctx, kbID, map[string]any{"points": chunkIDs})
+// Delete deletes the points by Chunk id. With the collection gone there is nothing to delete,
+// which succeeds.
+func (c *Client) Delete(ctx context.Context, col Collection, chunkIDs []uuid.UUID) error {
+	return c.delete(ctx, col, map[string]any{"points": chunkIDs})
 }
 
 // delete deletes the points that body selects; a missing collection has none.
-func (c *Client) delete(ctx context.Context, kbID uuid.UUID, body map[string]any) error {
-	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/delete?wait=true", body, nil)
+func (c *Client) delete(ctx context.Context, col Collection, body map[string]any) error {
+	err := c.do(ctx, http.MethodPost, "/collections/"+col.name()+"/points/delete?wait=true", body, nil)
 	if err != nil && !isStatus(err, http.StatusNotFound) {
 		return fmt.Errorf("deleting points: %w", err)
 	}
@@ -253,6 +299,7 @@ func (c *Client) IDs(ctx context.Context, kbID uuid.UUID, offset *uuid.UUID, lim
 // DropKnowledgeBase deletes every collection of the Knowledge Base, which takes its alias
 // with it. Dropping one that is already gone succeeds.
 func (c *Client) DropKnowledgeBase(ctx context.Context, kbID uuid.UUID) error {
+	keep := Collection{kbID, 0} // no collection has version 0
 	var out struct {
 		Result struct {
 			Collections []struct{ Name string } `json:"collections"`
@@ -262,11 +309,13 @@ func (c *Client) DropKnowledgeBase(ctx context.Context, kbID uuid.UUID) error {
 		return fmt.Errorf("listing collections: %w", err)
 	}
 	for _, col := range out.Result.Collections {
-		if !strings.HasPrefix(col.Name, alias(kbID)+"_v") {
+		v, ok := strings.CutPrefix(col.Name, alias(keep.KB)+"_v")
+		n, err := strconv.Atoi(v)
+		if !ok || err != nil || n == keep.Version {
 			continue
 		}
-		if err := c.do(ctx, http.MethodDelete, "/collections/"+col.Name, nil, nil); err != nil && !isStatus(err, http.StatusNotFound) {
-			return fmt.Errorf("dropping collection %s: %w", col.Name, err)
+		if err := c.DropCollection(ctx, Collection{keep.KB, n}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -285,6 +334,15 @@ func IsRejected(err error) bool {
 	var se *statusError
 	return errors.As(err, &se) && se.status/100 == 4
 }
+
+// IsWrongDimension reports whether Qdrant refused a vector of another size than the collection's.
+func IsWrongDimension(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.status == http.StatusBadRequest && strings.Contains(se.msg, "Vector dimension error")
+}
+
+// IsNotFound reports whether Qdrant answered 404: the collection does not exist.
+func IsNotFound(err error) bool { return isStatus(err, http.StatusNotFound) }
 
 func isStatus(err error, status int) bool {
 	var se *statusError

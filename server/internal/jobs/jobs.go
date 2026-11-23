@@ -33,6 +33,8 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 	river.AddWorker(workers, &deleteDocumentWorker{kn: kn})
 	river.AddWorker(workers, &embedChunkWorker{kn: kn})
 	river.AddWorker(workers, &reconcileWorker{kn: kn})
+	river.AddWorker(workers, &reindexWorker{kn: kn})
+	river.AddWorker(workers, &switchCollectionWorker{kn: kn})
 	c, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger:               logger,
 		SoftStopTimeout:      SoftStopTimeout,
@@ -144,7 +146,7 @@ func (w *syncPayloadWorker) Timeout(*river.Job[knowledge.SyncPayloadArgs]) time.
 }
 
 func (w *syncPayloadWorker) Work(ctx context.Context, job *river.Job[knowledge.SyncPayloadArgs]) error {
-	return w.kn.SyncPayload(ctx, job.Args.DocumentID)
+	return w.kn.SyncPayload(ctx, job.Args.DocumentID, job.Attempt >= job.MaxAttempts)
 }
 
 type payloadIndexWorker struct {
@@ -157,7 +159,7 @@ func (w *payloadIndexWorker) Timeout(*river.Job[knowledge.CreatePayloadIndexArgs
 }
 
 func (w *payloadIndexWorker) Work(ctx context.Context, job *river.Job[knowledge.CreatePayloadIndexArgs]) error {
-	return w.kn.CreatePayloadIndex(ctx, job.Args)
+	return w.kn.CreatePayloadIndex(ctx, job.Args, job.Attempt >= job.MaxAttempts)
 }
 
 // EnsurePayloadIndexesArgs enqueues a payload index job for every Metadata Field: fields made
@@ -179,7 +181,8 @@ func (w *payloadIndexesWorker) Work(ctx context.Context, _ *river.Job[EnsurePayl
 	return w.kn.EnqueuePayloadIndexes(ctx)
 }
 
-// FailInterruptedWorkArgs fails Documents left queued, transcribing or indexing with no job to finish them.
+// FailInterruptedWorkArgs fails Documents left queued, transcribing or indexing, and re-indexes left
+// running, with no job to finish them.
 type FailInterruptedWorkArgs struct{}
 
 // Kind keeps its first name, so jobs already queued under it still run.
@@ -209,7 +212,7 @@ func (w *deleteDocumentWorker) Timeout(*river.Job[knowledge.DeleteDocumentArgs])
 }
 
 func (w *deleteDocumentWorker) Work(ctx context.Context, job *river.Job[knowledge.DeleteDocumentArgs]) error {
-	return w.kn.RemoveDocument(ctx, job.Args.KnowledgeBaseID, job.Args.DocumentID)
+	return w.kn.RemoveDocument(ctx, job.Args.KnowledgeBaseID, job.Args.DocumentID, job.Attempt >= job.MaxAttempts)
 }
 
 type embedChunkWorker struct {
@@ -222,7 +225,34 @@ func (w *embedChunkWorker) Timeout(*river.Job[knowledge.EmbedChunkArgs]) time.Du
 }
 
 func (w *embedChunkWorker) Work(ctx context.Context, job *river.Job[knowledge.EmbedChunkArgs]) error {
-	return w.kn.EmbedChunk(ctx, job.Args.ChunkID)
+	return w.kn.EmbedChunk(ctx, job.Args.ChunkID, job.Attempt >= job.MaxAttempts)
+}
+
+type reindexWorker struct {
+	river.WorkerDefaults[knowledge.ReindexArgs]
+	kn *knowledge.Service
+}
+
+// Timeout: about 50k Chunks take minutes to embed again; this stays clear of River's rescue.
+func (w *reindexWorker) Timeout(*river.Job[knowledge.ReindexArgs]) time.Duration {
+	return RescueStuckJobsAfter - 15*time.Minute
+}
+
+func (w *reindexWorker) Work(ctx context.Context, job *river.Job[knowledge.ReindexArgs]) error {
+	return w.kn.Reindex(ctx, job.Args, job.Attempt >= job.MaxAttempts)
+}
+
+type switchCollectionWorker struct {
+	river.WorkerDefaults[knowledge.SwitchCollectionArgs]
+	kn *knowledge.Service
+}
+
+func (w *switchCollectionWorker) Timeout(*river.Job[knowledge.SwitchCollectionArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *switchCollectionWorker) Work(ctx context.Context, job *river.Job[knowledge.SwitchCollectionArgs]) error {
+	return w.kn.SwitchCollection(ctx, job.Args, job.Attempt >= job.MaxAttempts)
 }
 
 // ReconcileVectorsArgs deletes vectors whose Chunk is gone from Postgres. It runs nightly.

@@ -17,7 +17,6 @@ import (
 	"rag-assistant/server/internal/chunk"
 	"rag-assistant/server/internal/db"
 	"rag-assistant/server/internal/extract"
-	"rag-assistant/server/internal/provider"
 	"rag-assistant/server/internal/vector"
 )
 
@@ -96,12 +95,14 @@ func (s *Service) DeleteDocument(ctx context.Context, id uuid.UUID) error {
 }
 
 // RemoveDocument is the work of a DeleteDocumentArgs job: it removes a deleted Document's files
-// (the original and its Images) and its vectors.
-func (s *Service) RemoveDocument(ctx context.Context, kbID, id uuid.UUID) error {
+// (the original and its Images) and its vectors. lastAttempt: see eachCollection.
+func (s *Service) RemoveDocument(ctx context.Context, kbID, id uuid.UUID, lastAttempt bool) error {
 	if err := os.RemoveAll(s.documentDir(kbID, id)); err != nil {
 		return fmt.Errorf("removing the document's files: %w", err)
 	}
-	return s.vectors.DeleteDocumentExcept(ctx, kbID, id, nil)
+	return s.eachCollection(ctx, kbID, lastAttempt, func(col vector.Collection, _ uuid.UUID) error {
+		return s.vectors.DeleteDocumentExcept(ctx, col, id, nil)
+	})
 }
 
 // UpdateChunk sets the Chunk's text (nil leaves it) and whether it is enabled (nil leaves it), and
@@ -176,7 +177,7 @@ func checkChunkText(text string, images []uuid.UUID, limit int) *FieldError {
 // writes its vector with its payload. If the Chunk, or its Document's payload, changed while that
 // ran, it is done again, and if the Chunk was deleted its vector is removed: whichever job writes
 // last, the vector ends up matching Postgres.
-func (s *Service) EmbedChunk(ctx context.Context, id uuid.UUID) error {
+func (s *Service) EmbedChunk(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
 	c, err := s.q.GetChunkPayload(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // deleted; whoever deleted it removes its vector
@@ -185,33 +186,32 @@ func (s *Service) EmbedChunk(ctx context.Context, id uuid.UUID) error {
 		return fmt.Errorf("loading chunk: %w", err)
 	}
 	for {
-		m, target, err := s.providers.Resolve(ctx, c.EmbeddingModelID)
-		if err != nil {
-			return fmt.Errorf("resolving the embedding model: %w", err)
-		}
-		vecs, err := provider.Embed(ctx, target, []string{chunk.EmbedText(c.Text)})
-		if err != nil {
-			var up *provider.UpstreamError
-			if errors.As(err, &up) && refused(up) {
-				// ponytail: the Chunk keeps its old vector; flag the Chunk if Admins need to see this.
-				return river.JobCancel(fmt.Errorf("embedding with %s refused: %w", m.Name, err))
-			}
-			return fmt.Errorf("embedding with %s: %w", m.Name, err)
-		}
 		var metadata map[string]any
 		if err := json.Unmarshal(c.Metadata, &metadata); err != nil {
 			return fmt.Errorf("decoding metadata: %w", err)
 		}
-		err = s.vectors.Upsert(ctx, c.KbID, []vector.Point{{
-			ChunkID: id, DocumentID: c.DocumentID, Vector: vecs[0], Metadata: metadata,
-			Enabled: c.Enabled, Held: c.Status == "needs_metadata",
-		}})
+		err := s.eachCollection(ctx, c.KbID, lastAttempt, func(col vector.Collection, modelID uuid.UUID) error {
+			vecs, err := s.embedTexts(ctx, modelID, []string{chunk.EmbedText(c.Text)})
+			if err != nil {
+				return err
+			}
+			return s.vectors.Upsert(ctx, col, []vector.Point{{
+				ChunkID: id, DocumentID: c.DocumentID, Vector: vecs[0], Metadata: metadata,
+				Enabled: c.Enabled, Held: c.Status == "needs_metadata",
+			}})
+		})
+		if errors.As(err, new(errPermanent)) {
+			// ponytail: the Chunk keeps its old vector; flag the Chunk if Admins need to see this.
+			return river.JobCancel(err)
+		}
 		if err != nil {
 			return err
 		}
 		now, err := s.q.GetChunkPayload(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return s.vectors.Delete(ctx, c.KbID, []uuid.UUID{id}) // deleted meanwhile, perhaps before its cleanup ran
+		if errors.Is(err, pgx.ErrNoRows) { // deleted meanwhile, perhaps before its cleanup ran
+			return s.eachCollection(ctx, c.KbID, lastAttempt, func(col vector.Collection, _ uuid.UUID) error {
+				return s.vectors.Delete(ctx, col, []uuid.UUID{id})
+			})
 		}
 		if err != nil {
 			return fmt.Errorf("loading chunk: %w", err)
@@ -254,7 +254,10 @@ func (s *Service) ReconcileVectors(ctx context.Context) (int, error) {
 			}
 			orphans := slices.DeleteFunc(ids, func(id uuid.UUID) bool { return slices.Contains(existing, id) })
 			if len(orphans) > 0 {
-				if err := s.vectors.Delete(ctx, kb.KnowledgeBase.ID, orphans); err != nil {
+				err := s.eachCollection(ctx, kb.KnowledgeBase.ID, false, func(col vector.Collection, _ uuid.UUID) error {
+					return s.vectors.Delete(ctx, col, orphans)
+				})
+				if err != nil {
 					return deleted, err
 				}
 				deleted += len(orphans)

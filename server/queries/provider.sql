@@ -79,6 +79,8 @@ FROM (
     UNION ALL
     SELECT speech_to_text_model_id, 'knowledge_base', id, name FROM knowledge_bases WHERE speech_to_text_model_id IS NOT NULL
     UNION ALL
+    SELECT reindex_model_id, 'knowledge_base', id, name FROM knowledge_bases WHERE reindex_model_id IS NOT NULL
+    UNION ALL
     SELECT chat_model_id, 'app', id, name FROM apps
     UNION ALL
     SELECT speech_to_text_model_id, 'app', id, name FROM apps WHERE speech_to_text_model_id IS NOT NULL

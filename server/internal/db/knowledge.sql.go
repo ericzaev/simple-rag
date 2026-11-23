@@ -12,6 +12,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const addReindexDone = `-- name: AddReindexDone :exec
+UPDATE knowledge_bases SET reindex_done = least(reindex_done + $1::int, reindex_total), updated_at = now()
+WHERE id = $2
+`
+
+type AddReindexDoneParams struct {
+	N  int32
+	ID uuid.UUID
+}
+
+func (q *Queries) AddReindexDone(ctx context.Context, arg AddReindexDoneParams) error {
+	_, err := q.db.Exec(ctx, addReindexDone, arg.N, arg.ID)
+	return err
+}
+
 const countDocumentsWithMetadata = `-- name: CountDocumentsWithMetadata :one
 SELECT count(*) FROM documents WHERE kb_id = $1 AND metadata @> $2::jsonb
 `
@@ -208,6 +223,26 @@ func (q *Queries) DeleteMetadataField(ctx context.Context, arg DeleteMetadataFie
 	return result.RowsAffected(), nil
 }
 
+const failReindex = `-- name: FailReindex :execrows
+UPDATE knowledge_bases SET reindex_model_id = NULL, reindex_vector_size = NULL, reindex_error = $1, updated_at = now()
+WHERE id = $2 AND reindex_model_id IS NOT NULL AND reindex_version = $3
+`
+
+type FailReindexParams struct {
+	Reason  *string
+	ID      uuid.UUID
+	Version int32
+}
+
+// Fails the re-index building version; 0 rows when it is not the one running (switched, failed already).
+func (q *Queries) FailReindex(ctx context.Context, arg FailReindexParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failReindex, arg.Reason, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const finishIndexed = `-- name: FinishIndexed :one
 UPDATE documents d SET
     status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
@@ -253,6 +288,27 @@ func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) 
 	return err
 }
 
+const finishReindex = `-- name: FinishReindex :execrows
+UPDATE knowledge_bases SET
+    embedding_model_id = reindex_model_id, vector_size = reindex_vector_size, collection_version = reindex_version,
+    reindex_model_id = NULL, reindex_vector_size = NULL, updated_at = now()
+WHERE id = $1 AND reindex_model_id IS NOT NULL AND reindex_version = $2
+`
+
+type FinishReindexParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// The collection version becomes the current one, with its Model; 0 rows when it is not the one running.
+func (q *Queries) FinishReindex(ctx context.Context, arg FinishReindexParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishReindex, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getChunkPayload = `-- name: GetChunkPayload :one
 SELECT c.text, c.text_hash, c.document_id, (c.enabled AND d.enabled)::boolean AS enabled,
        d.kb_id, d.status, d.metadata, kb.embedding_model_id
@@ -284,6 +340,33 @@ func (q *Queries) GetChunkPayload(ctx context.Context, id uuid.UUID) (GetChunkPa
 		&i.Status,
 		&i.Metadata,
 		&i.EmbeddingModelID,
+	)
+	return i, err
+}
+
+const getCollections = `-- name: GetCollections :one
+SELECT collection_version, embedding_model_id, reindex_model_id, reindex_vector_size, reindex_version FROM knowledge_bases WHERE id = $1
+`
+
+type GetCollectionsRow struct {
+	CollectionVersion int32
+	EmbeddingModelID  uuid.UUID
+	ReindexModelID    *uuid.UUID
+	ReindexVectorSize *int32
+	ReindexVersion    int32
+}
+
+// Where the Knowledge Base's vectors are written: its collection, and reindex_version while a
+// re-index builds it with reindex_model_id.
+func (q *Queries) GetCollections(ctx context.Context, id uuid.UUID) (GetCollectionsRow, error) {
+	row := q.db.QueryRow(ctx, getCollections, id)
+	var i GetCollectionsRow
+	err := row.Scan(
+		&i.CollectionVersion,
+		&i.EmbeddingModelID,
+		&i.ReindexModelID,
+		&i.ReindexVectorSize,
+		&i.ReindexVersion,
 	)
 	return i, err
 }
@@ -413,7 +496,7 @@ func (q *Queries) GetImage(ctx context.Context, arg GetImageParams) (GetImageRow
 }
 
 const getKnowledgeBase = `-- name: GetKnowledgeBase :one
-SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, kb.speech_to_text_model_id, m.max_input_tokens,
+SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, kb.speech_to_text_model_id, kb.collection_version, kb.reindex_version, kb.reindex_model_id, kb.reindex_vector_size, kb.reindex_done, kb.reindex_total, kb.reindex_error, m.max_input_tokens,
        (SELECT count(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count
 FROM knowledge_bases kb JOIN models m ON m.id = kb.embedding_model_id
 WHERE kb.id = $1
@@ -441,6 +524,13 @@ func (q *Queries) GetKnowledgeBase(ctx context.Context, id uuid.UUID) (GetKnowle
 		&i.KnowledgeBase.CreatedAt,
 		&i.KnowledgeBase.UpdatedAt,
 		&i.KnowledgeBase.SpeechToTextModelID,
+		&i.KnowledgeBase.CollectionVersion,
+		&i.KnowledgeBase.ReindexVersion,
+		&i.KnowledgeBase.ReindexModelID,
+		&i.KnowledgeBase.ReindexVectorSize,
+		&i.KnowledgeBase.ReindexDone,
+		&i.KnowledgeBase.ReindexTotal,
+		&i.KnowledgeBase.ReindexError,
 		&i.MaxInputTokens,
 		&i.DocumentCount,
 	)
@@ -598,6 +688,67 @@ func (q *Queries) ListChunks(ctx context.Context, arg ListChunksParams) ([]ListC
 	return items, nil
 }
 
+const listChunksToCopy = `-- name: ListChunksToCopy :many
+SELECT c.id, c.document_id, c.text, c.text_hash, (c.enabled AND d.enabled)::boolean AS enabled, d.status, d.metadata
+FROM chunks c JOIN documents d ON d.id = c.document_id
+WHERE d.kb_id = $1 AND c.id > $2
+  AND ($3::uuid[] IS NULL OR c.id = ANY ($3::uuid[]))
+ORDER BY c.id
+LIMIT $4
+`
+
+type ListChunksToCopyParams struct {
+	KbID   uuid.UUID
+	Cursor uuid.UUID
+	Ids    []uuid.UUID
+	Lim    int32
+}
+
+type ListChunksToCopyRow struct {
+	ID         uuid.UUID
+	DocumentID uuid.UUID
+	Text       string
+	TextHash   []byte
+	Enabled    bool
+	Status     string
+	Metadata   []byte
+}
+
+// The Knowledge Base's Chunks after cursor in id order, or those among ids, with their payload.
+// enabled is the Chunk's AND its Document's.
+func (q *Queries) ListChunksToCopy(ctx context.Context, arg ListChunksToCopyParams) ([]ListChunksToCopyRow, error) {
+	rows, err := q.db.Query(ctx, listChunksToCopy,
+		arg.KbID,
+		arg.Cursor,
+		arg.Ids,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChunksToCopyRow
+	for rows.Next() {
+		var i ListChunksToCopyRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DocumentID,
+			&i.Text,
+			&i.TextHash,
+			&i.Enabled,
+			&i.Status,
+			&i.Metadata,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDisabledChunkIDs = `-- name: ListDisabledChunkIDs :many
 SELECT id FROM chunks WHERE document_id = $1 AND NOT enabled
 `
@@ -737,7 +888,7 @@ func (q *Queries) ListExistingChunkIDs(ctx context.Context, ids []uuid.UUID) ([]
 }
 
 const listKnowledgeBases = `-- name: ListKnowledgeBases :many
-SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, kb.speech_to_text_model_id, m.max_input_tokens,
+SELECT kb.id, kb.name, kb.description, kb.embedding_model_id, kb.vector_size, kb.chunk_size, kb.chunk_overlap, kb.separator, kb.score_threshold, kb.created_at, kb.updated_at, kb.speech_to_text_model_id, kb.collection_version, kb.reindex_version, kb.reindex_model_id, kb.reindex_vector_size, kb.reindex_done, kb.reindex_total, kb.reindex_error, m.max_input_tokens,
        (SELECT count(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count
 FROM knowledge_bases kb JOIN models m ON m.id = kb.embedding_model_id
 ORDER BY kb.id
@@ -771,6 +922,13 @@ func (q *Queries) ListKnowledgeBases(ctx context.Context) ([]ListKnowledgeBasesR
 			&i.KnowledgeBase.CreatedAt,
 			&i.KnowledgeBase.UpdatedAt,
 			&i.KnowledgeBase.SpeechToTextModelID,
+			&i.KnowledgeBase.CollectionVersion,
+			&i.KnowledgeBase.ReindexVersion,
+			&i.KnowledgeBase.ReindexModelID,
+			&i.KnowledgeBase.ReindexVectorSize,
+			&i.KnowledgeBase.ReindexDone,
+			&i.KnowledgeBase.ReindexTotal,
+			&i.KnowledgeBase.ReindexError,
 			&i.MaxInputTokens,
 			&i.DocumentCount,
 		); err != nil {
@@ -1220,6 +1378,17 @@ func (q *Queries) SetDocumentText(ctx context.Context, arg SetDocumentTextParams
 	return err
 }
 
+const setReindexTotal = `-- name: SetReindexTotal :exec
+UPDATE knowledge_bases SET reindex_done = 0, updated_at = now(),
+    reindex_total = (SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.kb_id = $1)
+WHERE id = $1
+`
+
+func (q *Queries) SetReindexTotal(ctx context.Context, kbID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, setReindexTotal, kbID)
+	return err
+}
+
 const setTranscript = `-- name: SetTranscript :execrows
 UPDATE documents SET text = $2, status = 'queued', updated_at = now() WHERE id = $1
 `
@@ -1278,6 +1447,28 @@ func (q *Queries) StartIndexing(ctx context.Context, id uuid.UUID) (StartIndexin
 		&i.Separator,
 	)
 	return i, err
+}
+
+const startReindex = `-- name: StartReindex :one
+UPDATE knowledge_bases SET
+    reindex_model_id = $1, reindex_vector_size = $2, reindex_version = reindex_version + 1,
+    reindex_done = 0, reindex_total = 0, reindex_error = NULL, updated_at = now()
+WHERE id = $3 AND reindex_model_id IS NULL
+RETURNING reindex_version
+`
+
+type StartReindexParams struct {
+	ModelID    *uuid.UUID
+	VectorSize *int32
+	ID         uuid.UUID
+}
+
+// Takes the next collection version and returns it. No row when the Knowledge Base is gone or a re-index runs already.
+func (q *Queries) StartReindex(ctx context.Context, arg StartReindexParams) (int32, error) {
+	row := q.db.QueryRow(ctx, startReindex, arg.ModelID, arg.VectorSize, arg.ID)
+	var reindex_version int32
+	err := row.Scan(&reindex_version)
+	return reindex_version, err
 }
 
 const startTranscribing = `-- name: StartTranscribing :one

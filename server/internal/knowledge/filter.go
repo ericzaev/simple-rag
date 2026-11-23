@@ -3,7 +3,6 @@ package knowledge
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -209,12 +208,8 @@ func (s *Service) EnqueuePayloadIndexes(ctx context.Context) error {
 
 // CreatePayloadIndex is the work of a CreatePayloadIndexArgs job. A Knowledge Base deleted
 // meanwhile has nothing to index.
-func (s *Service) CreatePayloadIndex(ctx context.Context, a CreatePayloadIndexArgs) error {
-	err := s.vectors.CreatePayloadIndex(ctx, a.KnowledgeBaseID, a.Key, a.Type)
-	if vector.IsRejected(err) {
-		if _, gerr := s.Get(ctx, a.KnowledgeBaseID); errors.Is(gerr, ErrNotFound) {
-			return nil
-		}
-	}
-	return err
+func (s *Service) CreatePayloadIndex(ctx context.Context, a CreatePayloadIndexArgs, lastAttempt bool) error {
+	return s.eachCollection(ctx, a.KnowledgeBaseID, lastAttempt, func(col vector.Collection, _ uuid.UUID) error {
+		return s.vectors.CreatePayloadIndex(ctx, col, a.Key, a.Type)
+	})
 }

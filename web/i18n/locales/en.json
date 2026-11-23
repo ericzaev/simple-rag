@@ -181,6 +181,7 @@
     "out_of_range": "Out of range",
     "invalid": "Invalid value",
     "not_applicable": "Does not apply to this model type",
+    "unchanged": "This Model is already in use",
     "reserved": "This key belongs to a System Field",
     "taken": "This value is already taken",
     "immutable": "Cannot be changed",
@@ -210,7 +211,8 @@
     "in_use": "In use, cannot be deleted.",
     "upstream_error": "The Model Provider returned an error.",
     "duplicate": "This Document has already been uploaded.",
-    "not_indexed": "Chunks can be changed only once the Document is indexed."
+    "not_indexed": "Chunks can be changed only once the Document is indexed.",
+    "reindex_in_progress": "This Knowledge Base's Embedding Model is already being changed. Wait for the re-index to finish."
   },
   "common": {
     "retry": "Retry",
@@ -530,7 +532,9 @@
     },
     "state": {
       "ready": "Ready",
-      "warnings": "Check settings"
+      "warnings": "Check settings",
+      "reindexing": "Re-indexing",
+      "reindexFailed": "Re-index failed"
     },
     "separator": {
       "paragraph": "Paragraph (blank line)",
@@ -553,7 +557,7 @@
       "namePlaceholder": "For example, “Tenders”",
       "nameTaken": "A Knowledge Base with this name already exists",
       "showExisting": "Show",
-      "modelHint": "Sets the vector size. Cannot be changed after creation.",
+      "modelHint": "Sets the vector size. Can be changed only by re-indexing.",
       "modelLimit": "The Embedding Model accepts up to {n} tokens",
       "thresholdHint": "0 to 1. Depends on the Embedding Model: e5 typically 0.75–0.9, text-embedding-3 0.2–0.6",
       "overlapTooBig": "Overlap must be smaller than the chunk size",
@@ -574,7 +578,6 @@
       "dimensions": "Dimensions",
       "maxInput": "Max tokens",
       "unknown": "not set",
-      "modelFixed": "Fixed for now. Changing the Embedding Model with re-indexing arrives later.",
       "speech": "Audio",
       "speechNone": "None: audio is not accepted",
       "speechHint": "Turns uploaded audio into a Transcript. Change it at any time, no re-indexing. Audio is transcribed by the Model selected when its turn comes: queued audio uses the new Model, and clearing the Model fails queued audio.",
@@ -588,6 +591,25 @@
       "title": "Delete Knowledge Base “{name}”?",
       "body": "Deletes the Knowledge Base, its Documents ({n}), their Chunks and vectors in Qdrant. This cannot be undone.",
       "done": "Knowledge Base “{name}” deleted"
+    },
+    "reindex": {
+      "section": "Re-index",
+      "newModel": "New model",
+      "hint": "A new collection will be built and every Chunk embedded again. Search keeps using the current model until the switch.",
+      "action": "Change and re-index",
+      "confirmTitle": "Change the Embedding Model to \"{model}\"?",
+      "confirmBody": "Every Chunk of this Knowledge Base ({n} Documents) will be embedded again with \"{model}\" in the background, into a new collection. Meanwhile search keeps using the current model \"{current}\", and new or changed Documents are written to both collections. The switch happens on its own once everything is embedded.",
+      "probeFailed": "The new model did not answer a probe request. Nothing changed.",
+      "target": "→ {model}",
+      "progress": "{done} / {total} Chunks",
+      "running": "Running",
+      "switching": "Switching",
+      "runningHint": "Search uses the old collection. New and changed Documents are written to both collections.",
+      "switchingHint": "Every Chunk is embedded. Search switches to the new model once indexing of this Knowledge Base's Documents is done.",
+      "pickerLocked": "The model can be changed again once the re-index is over.",
+      "failed": "Re-index failed",
+      "failedHint": "Nothing switched: search uses the current model. Pick a model and start again.",
+      "switched": "Search switched to {model}"
     }
   },
   "documents": {

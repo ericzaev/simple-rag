@@ -365,7 +365,7 @@ export interface paths {
         /**
          * Replace a Knowledge Base's settings
          * @description The embedding Model cannot be changed here (sending `embedding_model_id` is 422
-         *     `unknown_field`). New chunking settings apply to Documents indexed from now on;
+         *     `unknown_field`; use `changeEmbeddingModel`). New chunking settings apply to Documents indexed from now on;
          *     existing Chunks are not re-split. The speech-to-text Model can change at any time (it
          *     applies to audio transcribed from then on); since this replaces the settings, omitting
          *     `speech_to_text_model_id` clears it. Same rules and errors as `createKnowledgeBase`.
@@ -377,6 +377,38 @@ export interface paths {
          * @description Documents and Chunks go at once; the vector collection is dropped by a background job.
          */
         delete: operations["deleteKnowledgeBase"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-bases/{id}/embedding-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change a Knowledge Base's embedding Model, re-indexing it in the background
+         * @description Embeds a short probe text with the new Model to learn its vector size (502
+         *     `upstream_error` with the provider's reason if that fails; nothing changes), then starts a
+         *     re-index and answers 202 with the Knowledge Base, whose `reindex` is `running`. The
+         *     re-index embeds every Chunk again with the new Model into a new vector collection, while
+         *     search keeps using the old one and the Knowledge Base keeps its old `embedding_model_id`
+         *     and `vector_size`. Documents added, edited or deleted meanwhile are written to both. Once
+         *     every Chunk is copied and no indexing of the Knowledge Base's Documents is pending, search
+         *     switches to the new collection: `embedding_model_id` and `vector_size` become the new
+         *     Model's and `reindex` becomes null. If the re-index fails, nothing switches and `reindex`
+         *     is `failed` with the reason.
+         *     `embedding_model_id` must name an embedding Model (422 `invalid_option` for an unknown id,
+         *     `not_applicable` for another type) other than the one the Knowledge Base uses (422
+         *     `unchanged`). 409 `reindex_in_progress` while a re-index is running.
+         */
+        put: operations["changeEmbeddingModel"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1200,7 +1232,8 @@ export interface components {
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
                  *     name_taken, duplicate, in_use, not_indexed (409: a Document's Chunks can be edited only while it
-                 *     is ready, needs_metadata or disabled), upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
+                 *     is ready, needs_metadata or disabled), reindex_in_progress (409: the Knowledge Base's embedding Model is
+                 *     already being changed), upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
                  *     audio_too_large (413: audio over its speech-to-text Model's max file size), internal,
                  *     canceled (the client left mid-request, so it never sees this).
                  */
@@ -1281,10 +1314,36 @@ export interface components {
             document_count: number;
             /** @description Settings that work but are probably a mistake. Empty when there are none. */
             warnings: components["schemas"]["Warning"][];
+            /** @description The latest change of embedding Model, while it runs or once it failed; null otherwise. */
+            reindex: components["schemas"]["Reindex"] | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        EmbeddingModelChange: {
+            /** Format: uuid */
+            embedding_model_id: string;
+        };
+        Reindex: {
+            /**
+             * @description `running`: Chunks are being embedded with the new Model, or all are and the switch
+             *     waits for the Knowledge Base's pending indexing. `failed`: nothing switched; the
+             *     Knowledge Base keeps its Model and search. Changing the Model again retries.
+             * @enum {string}
+             */
+            status: "running" | "failed";
+            /**
+             * Format: uuid
+             * @description The Model being switched to while running; null once failed.
+             */
+            embedding_model_id: string | null;
+            /** @description Chunks embedded with the new Model so far. */
+            done: number;
+            /** @description Chunks the Knowledge Base had when the re-index started. Documents added later are written to both collections and not counted. */
+            total: number;
+            /** @description Why it failed; null while running. */
+            error: string | null;
         };
         Warning: {
             /**
@@ -2656,6 +2715,37 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    changeEmbeddingModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmbeddingModelChange"];
+            };
+        };
+        responses: {
+            /** @description Re-index started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBase"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

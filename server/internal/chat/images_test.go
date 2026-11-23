@@ -34,7 +34,7 @@ func (w world) uploadSigns(kbName, name string, data []byte) (kbID, docID uuid.U
 	}
 	docID = testkit.Decode[httpapi.Document](w.t, b).Id
 	testkit.Eventually(w.t, "the signs ready", func() bool {
-		return testkit.Decode[httpapi.Document](w.t, w.must(http.StatusOK, "GET", "/api/documents/"+docID.String(), nil)).Status == httpapi.Ready
+		return testkit.Decode[httpapi.Document](w.t, w.must(http.StatusOK, "GET", "/api/documents/"+docID.String(), nil)).Status == httpapi.DocumentStatusReady
 	})
 	w.must(http.StatusOK, "PUT", "/api/apps/"+w.appID.String(), map[string]any{
 		"name": "Юрбот", "chat_model_id": w.chatID, "temperature": 0.3, "max_tokens": 700, "history_window": 6, "top_k": 3,

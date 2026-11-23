@@ -2,11 +2,13 @@
 import type { FormSubmitEvent } from '@nuxt/ui'
 import type { z } from 'zod'
 
-// "Нарезка и модель" tab: name, description, chunking, threshold and the speech-to-text Model. The embedding Model is fixed for now.
+// "Нарезка и модель" tab: name, description, chunking, threshold, the speech-to-text Model, and changing the
+// embedding Model (a background re-index; the parent page polls the Knowledge Base while it runs).
 const props = defineProps<{ knowledgeBase: KnowledgeBase, model?: Model, modelLabel: string }>()
 const emit = defineEmits<{ saved: [kb: KnowledgeBase] }>()
 
-const { t, locale } = useI18n()
+const i18n = useI18n()
+const { t, locale } = i18n
 const api = useApi()
 const toast = useToast()
 const showError = useApiErrors()
@@ -56,6 +58,44 @@ async function save(e: FormSubmitEvent<State>) {
   }
   toast.add({ color: 'success', title: t('knowledgeBases.settings.saved', { name: data.name }) })
   emit('saved', data)
+}
+
+// Changing the embedding Model. The Knowledge Base keeps showing its old Model until the server switches it.
+const embedding = useModels('embedding')
+await embedding.load()
+const embeddingItems = computed(() => embedding.models.value.map(m => ({ value: m.id, label: embedding.label(m) })))
+const reindex = computed(() => props.knowledgeBase.reindex)
+const running = computed(() => reindex.value?.status === 'running')
+// 0/0 right after the 202 (Chunks not counted yet) or for an empty Knowledge Base is not switching yet.
+const switching = computed(() => running.value && reindex.value!.total > 0 && reindex.value!.done >= reindex.value!.total)
+const newModelId = ref(kb.embedding_model_id)
+const newModelError = ref<string>()
+// 502 upstream_error: the probe embedding with the new Model failed; the provider's reason is worth showing in full.
+const probeError = ref<string>()
+watch(newModelId, () => {
+  newModelError.value = undefined
+  probeError.value = undefined
+})
+const changeOpen = ref(false)
+
+async function changeModel() {
+  const id = props.knowledgeBase.id
+  const { data, error } = await api.PUT('/api/knowledge-bases/{id}/embedding-model', { params: { path: { id } }, body: { embedding_model_id: newModelId.value } })
+  changeOpen.value = false
+  if (data) {
+    emit('saved', data)
+    return
+  }
+  const field = fieldErrors(error)?.find(e => e.field === 'embedding_model_id')
+  const body = errorBody(error)
+  if (field) newModelError.value = fieldMessage(i18n, field)
+  else if (body?.code === 'upstream_error') probeError.value = body.message
+  else showError(error)
+  // Someone else started one: show it.
+  if (body?.code === 'reindex_in_progress') {
+    const fresh = await api.GET('/api/knowledge-bases/{id}', { params: { path: { id } } })
+    if (fresh.data) emit('saved', fresh.data)
+  }
 }
 
 const deleteOpen = ref(false)
@@ -191,20 +231,85 @@ async function deleted() {
       </UCard>
     </UForm>
 
-    <UCard variant="outline" class="min-w-0 flex-[1_1_360px]" :ui="{ body: 'p-0 sm:p-0' }">
-      <template #header>
-        <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.fields.embeddingModel') }}</h2>
+    <div class="flex min-w-0 flex-[1_1_360px] flex-col gap-6">
+      <UCard variant="outline" :ui="{ body: 'p-0 sm:p-0' }">
+        <template #header>
+          <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.fields.embeddingModel') }}</h2>
+        </template>
+        <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
+          <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.currentModel') }}</dt>
+          <dd class="min-w-0 border-t border-default px-3.5 py-2">{{ modelLabel }}</dd>
+          <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.dimensions') }}</dt>
+          <dd class="border-t border-default px-3.5 py-2 tabular-nums">{{ knowledgeBase.vector_size }}</dd>
+          <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.maxInput') }}</dt>
+          <dd class="border-t border-default px-3.5 py-2 tabular-nums">{{ model?.max_input_tokens ?? t('knowledgeBases.settings.unknown') }}</dd>
+        </dl>
+        <div class="flex flex-col gap-4 border-t border-default p-5">
+          <UFormField
+            :label="t('knowledgeBases.reindex.newModel')"
+            name="embedding_model_id"
+            :error="newModelError"
+            :help="running ? t('knowledgeBases.reindex.pickerLocked') : undefined"
+          >
+            <USelect v-model="newModelId" :items="embeddingItems" :disabled="running" class="w-full" />
+          </UFormField>
+          <UAlert
+            v-if="probeError"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-circle-alert"
+            :title="t('knowledgeBases.reindex.probeFailed')"
+            :description="probeError"
+            role="alert"
+          />
+          <UAlert v-if="!running" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('knowledgeBases.reindex.hint')" role="status" />
+          <div>
+            <UButton :disabled="running || !newModelId || newModelId === knowledgeBase.embedding_model_id" @click="changeOpen = true">{{ t('knowledgeBases.reindex.action') }}</UButton>
+          </div>
+        </div>
+      </UCard>
+
+      <UCard v-if="reindex" variant="outline">
+        <template #header>
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-base font-medium text-highlighted">{{ t('knowledgeBases.reindex.section') }}</h2>
+            <UBadge v-if="running" color="info" variant="subtle" class="ms-auto">
+              {{ t(switching ? 'knowledgeBases.reindex.switching' : 'knowledgeBases.reindex.running') }}
+            </UBadge>
+          </div>
+        </template>
+        <div v-if="running" class="flex flex-col gap-2" role="status">
+          <div class="flex flex-wrap justify-between gap-2 text-[13px]">
+            <span class="min-w-0">{{ t('knowledgeBases.reindex.target', { model: embedding.label(embedding.find(reindex.embedding_model_id ?? '')) }) }}</span>
+            <span class="tabular-nums">{{ t('knowledgeBases.reindex.progress', { done: reindex.done, total: reindex.total }) }}</span>
+          </div>
+          <KnowledgeBasesReindexBar :reindex="reindex" size="sm" :aria-label="t('knowledgeBases.reindex.section')" />
+          <span class="text-xs text-muted">{{ t(switching ? 'knowledgeBases.reindex.switchingHint' : 'knowledgeBases.reindex.runningHint') }}</span>
+        </div>
+        <UAlert
+          v-else
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          :title="t('knowledgeBases.reindex.failed')"
+          :description="`${reindex.error ?? ''} ${t('knowledgeBases.reindex.failedHint')}`.trim()"
+          role="alert"
+        />
+      </UCard>
+    </div>
+
+    <UModal
+      v-model:open="changeOpen"
+      :title="t('knowledgeBases.reindex.confirmTitle', { model: embedding.label(embedding.find(newModelId)) })"
+      :description="t('knowledgeBases.reindex.confirmBody', { model: embedding.label(embedding.find(newModelId)), current: modelLabel, n: knowledgeBase.document_count })"
+    >
+      <template #footer>
+        <div class="flex w-full justify-end gap-2">
+          <UButton color="neutral" variant="outline" @click="changeOpen = false">{{ t('common.cancel') }}</UButton>
+          <UButton loading-auto @click="changeModel">{{ t('knowledgeBases.reindex.action') }}</UButton>
+        </div>
       </template>
-      <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
-        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.currentModel') }}</dt>
-        <dd class="min-w-0 border-t border-default px-3.5 py-2">{{ modelLabel }}</dd>
-        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.dimensions') }}</dt>
-        <dd class="border-t border-default px-3.5 py-2 tabular-nums">{{ knowledgeBase.vector_size }}</dd>
-        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('knowledgeBases.settings.maxInput') }}</dt>
-        <dd class="border-t border-default px-3.5 py-2 tabular-nums">{{ model?.max_input_tokens ?? t('knowledgeBases.settings.unknown') }}</dd>
-      </dl>
-      <p class="border-t border-default px-5 py-4 text-xs text-muted">{{ t('knowledgeBases.settings.modelFixed') }}</p>
-    </UCard>
+    </UModal>
 
     <ProvidersDeleteConfirm
       v-model:open="deleteOpen"

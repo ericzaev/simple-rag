@@ -46,8 +46,17 @@ type KnowledgeBase struct {
 	Settings
 	DocumentCount int
 	Warnings      []Warning
+	Reindex       *Reindex // the latest change of embedding Model, while it runs or once it failed
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+// Reindex is a change of embedding Model: running, or failed with Error.
+type Reindex struct {
+	Status           string     // running or failed
+	EmbeddingModelID *uuid.UUID // the Model being switched to; nil once failed
+	Done, Total      int        // Chunks embedded with it, of those there were when it started
+	Error            *string
 }
 
 // Settings are what an Admin can change on a Knowledge Base.
@@ -242,14 +251,12 @@ func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (K
 	if err != nil {
 		return KnowledgeBase{}, err
 	}
-	m, target, err := s.providers.Resolve(ctx, modelID)
-	switch {
-	case errors.Is(err, provider.ErrNotFound):
-		fields = append(fields, FieldError{"embedding_model_id", "invalid_option", "no Model has this id"})
-	case err != nil:
+	m, target, fe, err := s.embeddingModel(ctx, modelID)
+	if err != nil {
 		return KnowledgeBase{}, err
-	case m.Type != provider.TypeEmbedding:
-		fields = append(fields, FieldError{"embedding_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick an embedding Model", m.Name, m.Type)})
+	}
+	if fe != nil {
+		fields = append(fields, *fe)
 	}
 	if len(fields) > 0 {
 		return KnowledgeBase{}, ValidationError{fields}
@@ -258,22 +265,20 @@ func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (K
 		return KnowledgeBase{}, err
 	}
 
-	pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
-	defer cancel()
-	vecs, err := provider.Embed(pctx, target, []string{"dimension probe"})
+	size, err := vectorSize(ctx, m, target)
 	if err != nil {
-		return KnowledgeBase{}, ErrEmbedding{fmt.Sprintf("could not embed a probe text with %s: %s", m.Name, embedReason(err)), err}
+		return KnowledgeBase{}, err
 	}
 
 	id, err := uuid.NewV7()
 	if err != nil {
 		return KnowledgeBase{}, err
 	}
-	if err := s.vectors.CreateCollection(ctx, id, len(vecs[0])); err != nil {
+	if err := s.vectors.CreateCollection(ctx, id, size); err != nil {
 		return KnowledgeBase{}, errors.Join(err, s.vectors.DropKnowledgeBase(context.WithoutCancel(ctx), id))
 	}
 	_, err = s.q.CreateKnowledgeBase(ctx, db.CreateKnowledgeBaseParams{
-		ID: id, Name: in.Name, Description: in.Description, EmbeddingModelID: modelID, VectorSize: int32(len(vecs[0])),
+		ID: id, Name: in.Name, Description: in.Description, EmbeddingModelID: modelID, VectorSize: int32(size),
 		ChunkSize: int32(in.ChunkSize), ChunkOverlap: int32(in.ChunkOverlap), Separator: in.Separator, ScoreThreshold: in.ScoreThreshold,
 		SpeechToTextModelID: in.SpeechToTextModelID,
 	})
@@ -289,7 +294,7 @@ func (s *Service) Create(ctx context.Context, modelID uuid.UUID, in Settings) (K
 	return s.Get(ctx, id)
 }
 
-// Update replaces the settings. The embedding Model cannot change here.
+// Update replaces the settings. The embedding Model changes through ChangeEmbeddingModel.
 func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (KnowledgeBase, error) {
 	fields, err := s.validate(ctx, &in)
 	if err != nil {
@@ -569,6 +574,12 @@ func toChunk(r db.ListChunksRow) Chunk {
 	return Chunk{r.ID, int(r.Position), r.Text, int(r.TokenCount), hex.EncodeToString(r.TextHash), r.Enabled}
 }
 
+// switchRetries and switchRetryWait bound how long a search waits out a collection switch.
+const (
+	switchRetries   = 3
+	switchRetryWait = 100 * time.Millisecond
+)
+
 // rrfK damps reciprocal rank fusion: a Chunk at rank r in its Knowledge Base scores 1/(rrfK+r).
 const rrfK = 60
 
@@ -587,6 +598,25 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 			err = ctx.Err() // the caller left; not a failure of ours
 		}
 	}()
+	hits, err := s.retrieve(ctx, kbIDs, query, topK, static, extracted)
+	// A switch to a new collection (ADR 0004) moves the alias a moment before the Knowledge Base
+	// row names the new Model, and Qdrant refuses the old Model's vector meanwhile: read the
+	// settings again once the switch is through. Search keeps working throughout.
+	// ponytail: Models of equal dimension are not refused, so a search in that moment gets the
+	// old Model's vector scored against the new one's; search the collection named with the Model
+	// in one row read if that ever matters (it gives up reaching it only through the alias).
+	for try := 0; vector.IsWrongDimension(err) && try < switchRetries; try++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(switchRetryWait):
+		}
+		hits, err = s.retrieve(ctx, kbIDs, query, topK, static, extracted)
+	}
+	return hits, err
+}
+
+func (s *Service) retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int, static, extracted []Condition) ([]Hit, error) {
 	kbs, err := s.q.ListSearchSettings(ctx, kbIDs)
 	if err != nil {
 		return nil, fmt.Errorf("loading search settings: %w", err)
@@ -767,7 +797,7 @@ func (e errPermanent) Error() string { return e.reason }
 // job; other failures are returned so River retries them.
 func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
 	var kbID uuid.UUID // known once indexing started
-	err := s.index(ctx, id, &kbID)
+	err := s.index(ctx, id, &kbID, lastAttempt)
 	return s.settle(ctx, id, kbID, err, lastAttempt, "indexing took too long and was stopped")
 }
 
@@ -830,7 +860,7 @@ const (
 	InterruptedIndexingReason      = "indexing was interrupted; add the Document again"
 )
 
-// FailInterruptedWork marks failed, without Chunks, every queued, transcribing or indexing
+// FailInterruptedWork fails interrupted re-indexes (see failInterruptedReindexes), and marks failed, without Chunks, every queued, transcribing or indexing
 // Document that no index_document or transcribe_document job will work any more: its job was discarded because the process
 // died during the last attempt, or finished without settling the status. A job still
 // running in a dead process is first rescued by River, after an hour.
@@ -860,7 +890,7 @@ SELECT id, kb_id FROM failed`, InterruptedIndexingReason, InterruptedTranscripti
 		return 0, fmt.Errorf("failing interrupted work: %w", err)
 	}
 	// The rows are committed: try every folder, and report the count either way.
-	var errs []error
+	errs := []error{s.failInterruptedReindexes(ctx)}
 	for _, d := range failed {
 		errs = append(errs, s.removeImages(d.KbID, d.ID))
 	}
@@ -887,7 +917,7 @@ func (s *Service) startIndexing(ctx context.Context, id uuid.UUID) (doc db.Start
 }
 
 // index indexes the Document id, setting *kbID to its Knowledge Base once it has started.
-func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err error) {
+func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, lastAttempt bool) (err error) {
 	doc, err := s.startIndexing(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) || err == nil && doc.Status == "needs_metadata" {
 		return nil // deleted since the job was enqueued, or it waits for required Metadata
@@ -896,10 +926,6 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err
 		return fmt.Errorf("starting indexing: %w", err)
 	}
 	*kbID = doc.KbID
-	m, target, err := s.providers.Resolve(ctx, doc.EmbeddingModelID)
-	if err != nil {
-		return fmt.Errorf("resolving the embedding model: %w", err)
-	}
 	text := extract.Disarm(doc.Text) // raw text or a Transcript: a typed marker is not an Image
 	var images []extract.Image
 	extracted := doc.FileName != nil && !provider.IsAudio(*doc.FileName)
@@ -925,7 +951,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err
 		_, gerr := s.q.GetDocumentPayload(cctx, id)
 		switch {
 		case errors.Is(gerr, pgx.ErrNoRows):
-			err = s.RemoveDocument(cctx, doc.KbID, id)
+			err = s.RemoveDocument(cctx, doc.KbID, id, lastAttempt)
 		case gerr != nil && err == nil:
 			err = fmt.Errorf("checking the document still exists: %w", gerr)
 		}
@@ -936,21 +962,14 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err
 		return err
 	}
 
-	vecs := make([][]float32, 0, len(chunks))
-	for batch := range slices.Chunk(chunks, embedBatch) {
-		inputs := make([]string, len(batch))
-		for i, c := range batch {
-			inputs[i] = chunk.EmbedText(c.Text)
-		}
-		v, err := provider.Embed(ctx, target, inputs)
-		if err != nil {
-			var up *provider.UpstreamError
-			if errors.As(err, &up) && refused(up) {
-				return errPermanent{fmt.Sprintf("embedding with %s failed: %s", m.Name, up.Error())}
-			}
-			return fmt.Errorf("embedding with %s: %w", m.Name, err)
-		}
-		vecs = append(vecs, v...)
+	inputs := make([]string, len(chunks))
+	for i, c := range chunks {
+		inputs[i] = chunk.EmbedText(c.Text)
+	}
+	// By embedding Model: a re-index writes the vectors of another into the collection it builds.
+	vecs := map[uuid.UUID][][]float32{}
+	if vecs[doc.EmbeddingModelID], err = s.embedTexts(ctx, doc.EmbeddingModelID, inputs); err != nil {
+		return err
 	}
 
 	p := db.UpsertChunksParams{DocumentID: id}
@@ -981,7 +1000,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err
 			return fmt.Errorf("storing chunks: %w", err)
 		}
 		for _, r := range rows {
-			points[r.Position] = vector.Point{ChunkID: r.ID, DocumentID: id, Vector: vecs[r.Position], Enabled: r.Enabled}
+			points[r.Position] = vector.Point{ChunkID: r.ID, DocumentID: id, Enabled: r.Enabled}
 		}
 		return q.DeleteChunksFrom(ctx, db.DeleteChunksFromParams{DocumentID: id, Position: int32(len(chunks))})
 	})
@@ -1013,10 +1032,23 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err
 		points[i].Enabled = points[i].Enabled && cur.Enabled
 		keep[i] = points[i].ChunkID
 	}
-	err = s.vectors.Upsert(ctx, doc.KbID, points)
-	if err == nil {
-		err = s.vectors.DeleteDocumentExcept(ctx, doc.KbID, id, keep)
-	}
+	err = s.eachCollection(ctx, doc.KbID, lastAttempt, func(col vector.Collection, modelID uuid.UUID) error {
+		v, ok := vecs[modelID]
+		if !ok {
+			var err error
+			if v, err = s.embedTexts(ctx, modelID, inputs); err != nil {
+				return err
+			}
+			vecs[modelID] = v
+		}
+		for i := range points {
+			points[i].Vector = v[i]
+		}
+		if err := s.vectors.Upsert(ctx, col, points); err != nil {
+			return err
+		}
+		return s.vectors.DeleteDocumentExcept(ctx, col, id, keep)
+	})
 	if vector.IsRejected(err) {
 		return errPermanent{fmt.Sprintf("storing the vectors failed: %s", err)}
 	}
@@ -1149,7 +1181,7 @@ func isViolation(err error, code string) bool {
 }
 
 func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) KnowledgeBase {
-	return KnowledgeBase{
+	kb := KnowledgeBase{
 		ID: r.ID, EmbeddingModelID: r.EmbeddingModelID, VectorSize: int(r.VectorSize),
 		Settings: Settings{
 			Name: r.Name, Description: r.Description, ChunkSize: int(r.ChunkSize), ChunkOverlap: int(r.ChunkOverlap),
@@ -1158,6 +1190,13 @@ func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) Know
 		DocumentCount: int(docs), Warnings: warnings(int(r.ChunkSize), maxInputTokens),
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
+	switch {
+	case r.ReindexModelID != nil:
+		kb.Reindex = &Reindex{"running", r.ReindexModelID, int(r.ReindexDone), int(r.ReindexTotal), nil}
+	case r.ReindexError != nil:
+		kb.Reindex = &Reindex{"failed", nil, int(r.ReindexDone), int(r.ReindexTotal), r.ReindexError}
+	}
+	return kb
 }
 
 func toDocument(r db.GetDocumentRow) (Document, error) {

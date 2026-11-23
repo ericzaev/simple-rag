@@ -71,6 +71,14 @@ func (s *server) UpdateKnowledgeBase(ctx context.Context, req UpdateKnowledgeBas
 	return UpdateKnowledgeBase200JSONResponse(toKnowledgeBase(kb)), nil
 }
 
+func (s *server) ChangeEmbeddingModel(ctx context.Context, req ChangeEmbeddingModelRequestObject) (ChangeEmbeddingModelResponseObject, error) {
+	kb, err := s.knowledge.ChangeEmbeddingModel(ctx, req.Id, req.Body.EmbeddingModelId)
+	if err != nil {
+		return nil, err
+	}
+	return ChangeEmbeddingModel202JSONResponse(toKnowledgeBase(kb)), nil
+}
+
 func (s *server) DeleteKnowledgeBase(ctx context.Context, req DeleteKnowledgeBaseRequestObject) (DeleteKnowledgeBaseResponseObject, error) {
 	if err := s.knowledge.Delete(ctx, req.Id); err != nil {
 		return nil, err
@@ -367,10 +375,14 @@ func toKnowledgeBase(kb knowledge.KnowledgeBase) KnowledgeBase {
 	for i, w := range kb.Warnings {
 		ws[i] = Warning{Code: w.Code, Field: w.Field, Message: w.Message}
 	}
+	var re *Reindex
+	if r := kb.Reindex; r != nil {
+		re = &Reindex{Status: ReindexStatus(r.Status), EmbeddingModelId: r.EmbeddingModelID, Done: r.Done, Total: r.Total, Error: r.Error}
+	}
 	return KnowledgeBase{
 		Id: kb.ID, Name: kb.Name, Description: kb.Description, EmbeddingModelId: kb.EmbeddingModelID, SpeechToTextModelId: kb.SpeechToTextModelID, VectorSize: kb.VectorSize,
 		ChunkSize: kb.ChunkSize, ChunkOverlap: kb.ChunkOverlap, Separator: Separator(kb.Separator), ScoreThreshold: kb.ScoreThreshold,
-		DocumentCount: kb.DocumentCount, Warnings: ws, CreatedAt: kb.CreatedAt, UpdatedAt: kb.UpdatedAt,
+		DocumentCount: kb.DocumentCount, Warnings: ws, Reindex: re, CreatedAt: kb.CreatedAt, UpdatedAt: kb.UpdatedAt,
 	}
 }
 

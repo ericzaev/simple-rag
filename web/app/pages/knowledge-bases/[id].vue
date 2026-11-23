@@ -34,6 +34,21 @@ await Promise.all([load(), embedding.load()])
 useHead({ title: () => kb.value?.name ?? t('knowledgeBases.title') })
 
 const model = computed(() => kb.value && embedding.find(kb.value.embedding_model_id))
+
+// A running re-index: poll the Knowledge Base until the server switches it (reindex null) or fails it.
+const toast = useToast()
+usePoll(() => kb.value?.reindex?.status === 'running', async () => {
+  const { data, response } = await api.GET('/api/knowledge-bases/{id}', { params: { path: { id } } })
+  // Deleted meanwhile: same as opening a missing Knowledge Base, and the poll stops with it.
+  if (response.status === 404) {
+    kb.value = undefined
+    failure.value = 'not_found'
+    return
+  }
+  if (!data) return
+  if (!data.reindex) toast.add({ color: 'success', title: t('knowledgeBases.reindex.switched', { model: embedding.label(embedding.find(data.embedding_model_id)) }) })
+  kb.value = data
+})
 const onSettings = computed(() => route.name === 'knowledge-bases-id-settings')
 // The breadcrumb names the tab when it isn't Documents.
 const subTab = computed(() => ({

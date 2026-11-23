@@ -20,6 +20,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"rag-assistant/server/internal/db"
+	"rag-assistant/server/internal/vector"
 )
 
 // Field is one Metadata Field of a Knowledge Base's schema.
@@ -394,7 +395,7 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, sync, index []uuid.UUI
 // it is held back for Metadata (needs_metadata), and whether it and each Chunk are enabled into
 // its vectors' payload. One that runs while the Document is indexed may be overwritten by the
 // index job's vectors, which then enqueues another.
-func (s *Service) SyncPayload(ctx context.Context, id uuid.UUID) error {
+func (s *Service) SyncPayload(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
 	d, err := s.q.GetDocumentPayload(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // deleted
@@ -410,7 +411,9 @@ func (s *Service) SyncPayload(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("loading disabled chunks: %w", err)
 	}
-	return s.vectors.SetPayload(ctx, d.KbID, id, m, d.Status == "needs_metadata", d.Enabled, disabled)
+	return s.eachCollection(ctx, d.KbID, lastAttempt, func(col vector.Collection, _ uuid.UUID) error {
+		return s.vectors.SetPayload(ctx, col, id, m, d.Status == "needs_metadata", d.Enabled, disabled)
+	})
 }
 
 // checkMetadata checks the values in, a merge patch where nil removes a value, against fields.

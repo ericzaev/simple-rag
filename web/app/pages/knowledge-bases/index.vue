@@ -30,6 +30,12 @@ async function load() {
 }
 await Promise.all([load(), embedding.load()])
 
+// A re-index's progress and switch update in place.
+usePoll(() => kbs.value.some(k => k.reindex?.status === 'running'), async () => {
+  const { data } = await api.GET('/api/knowledge-bases')
+  if (data) kbs.value = data.items
+})
+
 const columns = computed<TableColumn<KnowledgeBase>[]>(() => [
   { accessorKey: 'name', header: t('knowledgeBases.fields.name') },
   { accessorKey: 'embedding_model_id', header: t('knowledgeBases.fields.embeddingModel') },
@@ -111,7 +117,14 @@ async function create(e: FormSubmitEvent<State>) {
           {{ embedding.label(embedding.find(row.original.embedding_model_id)) }}
         </template>
         <template #state-cell="{ row }">
-          <UBadge v-if="row.original.warnings.length" color="warning" variant="subtle" :title="row.original.warnings.map(w => warningText(t, w, row.original.chunk_size, embedding.find(row.original.embedding_model_id))).join('\n')">
+          <div v-if="row.original.reindex?.status === 'running'" class="flex max-w-40 flex-col gap-1.5">
+            <UBadge color="info" variant="subtle" class="self-start">{{ t('knowledgeBases.state.reindexing') }}</UBadge>
+            <KnowledgeBasesReindexBar :reindex="row.original.reindex" size="xs" :aria-label="`${t('knowledgeBases.state.reindexing')} ${row.original.name}`" />
+          </div>
+          <UBadge v-else-if="row.original.reindex" color="error" variant="subtle" :title="row.original.reindex.error ?? undefined">
+            {{ t('knowledgeBases.state.reindexFailed') }}
+          </UBadge>
+          <UBadge v-else-if="row.original.warnings.length" color="warning" variant="subtle" :title="row.original.warnings.map(w => warningText(t, w, row.original.chunk_size, embedding.find(row.original.embedding_model_id))).join('\n')">
             {{ t('knowledgeBases.state.warnings') }}
           </UBadge>
           <UBadge v-else color="success" variant="subtle">{{ t('knowledgeBases.state.ready') }}</UBadge>

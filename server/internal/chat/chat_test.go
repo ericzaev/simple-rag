@@ -124,7 +124,7 @@ func (w world) upload(kbID uuid.UUID, name string, data []byte) uuid.UUID {
 func (w world) ready(id uuid.UUID) uuid.UUID {
 	w.t.Helper()
 	testkit.Eventually(w.t, "Document ready", func() bool {
-		return testkit.Decode[httpapi.Document](w.t, w.must(http.StatusOK, "GET", "/api/documents/"+id.String(), nil)).Status == httpapi.Ready
+		return testkit.Decode[httpapi.Document](w.t, w.must(http.StatusOK, "GET", "/api/documents/"+id.String(), nil)).Status == httpapi.DocumentStatusReady
 	})
 	return id
 }

@@ -297,3 +297,47 @@ ORDER BY a.name, c.position;
 -- LockKnowledgeBaseForMetadata for several Knowledge Bases, in id order.
 -- name: LockKnowledgeBasesForMetadata :many
 SELECT id FROM knowledge_bases WHERE id = ANY (sqlc.arg(ids)::uuid[]) ORDER BY id FOR SHARE;
+
+-- Where the Knowledge Base's vectors are written: its collection, and reindex_version while a
+-- re-index builds it with reindex_model_id.
+-- name: GetCollections :one
+SELECT collection_version, embedding_model_id, reindex_model_id, reindex_vector_size, reindex_version FROM knowledge_bases WHERE id = $1;
+
+-- Takes the next collection version and returns it. No row when the Knowledge Base is gone or a re-index runs already.
+-- name: StartReindex :one
+UPDATE knowledge_bases SET
+    reindex_model_id = sqlc.arg(model_id), reindex_vector_size = sqlc.arg(vector_size), reindex_version = reindex_version + 1,
+    reindex_done = 0, reindex_total = 0, reindex_error = NULL, updated_at = now()
+WHERE id = sqlc.arg(id) AND reindex_model_id IS NULL
+RETURNING reindex_version;
+
+-- name: SetReindexTotal :exec
+UPDATE knowledge_bases SET reindex_done = 0, updated_at = now(),
+    reindex_total = (SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.kb_id = $1)
+WHERE id = $1;
+
+-- name: AddReindexDone :exec
+UPDATE knowledge_bases SET reindex_done = least(reindex_done + sqlc.arg(n)::int, reindex_total), updated_at = now()
+WHERE id = sqlc.arg(id);
+
+-- The Knowledge Base's Chunks after cursor in id order, or those among ids, with their payload.
+-- enabled is the Chunk's AND its Document's.
+-- name: ListChunksToCopy :many
+SELECT c.id, c.document_id, c.text, c.text_hash, (c.enabled AND d.enabled)::boolean AS enabled, d.status, d.metadata
+FROM chunks c JOIN documents d ON d.id = c.document_id
+WHERE d.kb_id = sqlc.arg(kb_id) AND c.id > sqlc.arg(cursor)
+  AND (sqlc.narg(ids)::uuid[] IS NULL OR c.id = ANY (sqlc.narg(ids)::uuid[]))
+ORDER BY c.id
+LIMIT sqlc.arg(lim);
+
+-- Fails the re-index building version; 0 rows when it is not the one running (switched, failed already).
+-- name: FailReindex :execrows
+UPDATE knowledge_bases SET reindex_model_id = NULL, reindex_vector_size = NULL, reindex_error = sqlc.arg(reason), updated_at = now()
+WHERE id = sqlc.arg(id) AND reindex_model_id IS NOT NULL AND reindex_version = sqlc.arg(version);
+
+-- The collection version becomes the current one, with its Model; 0 rows when it is not the one running.
+-- name: FinishReindex :execrows
+UPDATE knowledge_bases SET
+    embedding_model_id = reindex_model_id, vector_size = reindex_vector_size, collection_version = reindex_version,
+    reindex_model_id = NULL, reindex_vector_size = NULL, updated_at = now()
+WHERE id = sqlc.arg(id) AND reindex_model_id IS NOT NULL AND reindex_version = sqlc.arg(version);
