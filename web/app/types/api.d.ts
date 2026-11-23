@@ -382,6 +382,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/knowledge-bases/{id}/metadata-fields": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a Knowledge Base's Metadata Fields, oldest first
+         * @description The Knowledge Base's own Metadata Field schema. System Fields are not listed: every Document
+         *     has them as read-only properties (`title`, `file_name`, `created_at`, `updated_at`,
+         *     `external_id`), and the Document list filters them under the keys `title`, `filename`,
+         *     `created_at`, `updated_at` and `external_id`.
+         */
+        get: operations["listMetadataFields"];
+        put?: never;
+        /**
+         * Add a Metadata Field
+         * @description `key` must match `^[a-z][a-z0-9_]*$` (422 `invalid_format`) and is immutable. A key that is
+         *     a System Field key (title, filename, created_at, updated_at, external_id) is 422 `key`
+         *     `reserved`; one the Knowledge Base already has is 422 `key` `taken`. `select` and
+         *     `multi_select` need at least one option (422 `options` `required`), with unique keys of the
+         *     same pattern (422 `options.<index>.key` `taken` or `invalid_format`) and non-blank labels
+         *     (422 `options.<index>.label` `required`); other types take no options (422 `options` `not_applicable`).
+         *
+         *     A required field moves every `ready` Document of the Knowledge Base to `needs_metadata` (they
+         *     all lack the new value). Their Chunks and vectors are kept but are not searchable until the
+         *     value is filled; filling it makes them `ready` again without re-embedding. Documents still
+         *     `queued`, `transcribing` or `indexing` become `needs_metadata` instead of `ready` when their
+         *     indexing finishes (one never indexed stops before it is embedded).
+         */
+        post: operations["createMetadataField"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-bases/{id}/metadata-fields/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace a Metadata Field's label, required flag and options
+         * @description The key cannot change, and neither can the type: a different `type` is 422 `type` `immutable`
+         *     (delete the field and add a new one instead). `options` replaces the list: an option keeps
+         *     its key and may get a new label, new keys are added, and a missing key removes that option.
+         *     Removing an option that a Document's Metadata still uses is refused with 422
+         *     `options.<optkey>` `in_use`, one error per such option (relabel it instead, or move those
+         *     Documents to another option first with the bulk update). Option keys start with a letter, so
+         *     these never collide with the `options.<index>.key|label` paths.
+         *
+         *     Making the field required moves the `ready` Documents without a value to `needs_metadata`, as
+         *     adding a required field does. Making it optional releases the
+         *     `needs_metadata` Documents it was holding back: one that has Chunks becomes `ready` at once,
+         *     one that has none is queued for indexing.
+         */
+        put: operations["updateMetadataField"];
+        post?: never;
+        /**
+         * Delete a Metadata Field and every Document's value for it
+         * @description The values go at once; the vector payloads are updated by a background job, without
+         *     re-embedding. If the field was required, the `needs_metadata` Documents it was holding back
+         *     are released as when it is made optional.
+         */
+        delete: operations["deleteMetadataField"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/knowledge-bases/{id}/documents": {
         parameters: {
             query?: never;
@@ -396,6 +471,9 @@ export interface paths {
          * Add a raw-text Document
          * @description The Document is created `queued` and indexed in the background: poll `getDocument` until
          *     its status is `ready` or `failed`. A blank title or text is 422 `required`.
+         *     `metadata` is checked against the Knowledge Base's Metadata Fields like an `updateDocument`
+         *     patch, with every error in one 422. A Document created without a value for a required field
+         *     is `needs_metadata` and is not indexed until the values are filled.
          *     The body may be up to 8 MiB (other JSON bodies: 1 MiB), room for the 1,000,000-character
          *     text in any script; past it the answer is 413 `payload_too_large`.
          *     A text identical to one already in the Knowledge Base (same `content_hash`) is 409
@@ -405,7 +483,14 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Merge-patch the Metadata of several Documents at once
+         * @description Applies the same `metadata` merge patch to every Document in `document_ids` (see
+         *     `updateDocument`), all or nothing: an invalid patch, or an id that is not a Document of this
+         *     Knowledge Base (422 `document_ids.<index>` `not_found`, one error per such id), changes nothing. Each Document's vector
+         *     payload is updated by its own background job, without re-embedding.
+         */
+        patch: operations["updateDocumentsMetadata"];
         trace?: never;
     };
     "/api/knowledge-bases/{id}/documents/upload": {
@@ -421,6 +506,13 @@ export interface paths {
          * Upload one file as a Document
          * @description One file per request, in a multipart part named `file`; upload several files with
          *     several requests. The part's filename becomes the Document's title and `file_name`.
+         *     An optional part named `metadata`, which must come before `file`, holds the Document's
+         *     Metadata as a JSON object, checked like `createTextDocument`'s `metadata` (422 fields
+         *     `metadata.<key>`; text that is not a JSON object is 422 `metadata` `invalid_format`), before
+         *     the file is stored. A `metadata` part after `file` is 422 `metadata` `invalid_format`, and
+         *     any other part `unknown_field`; nothing is stored. Without a value for a required field, a file Document is `needs_metadata`
+         *     and is not extracted or indexed until the values are filled. Audio is transcribed first either
+         *     way, and its Transcript waits as `needs_metadata`.
          *     Accepted: .txt, .md, .html (.htm), .csv, .docx, .pdf, and audio: .mp3, .wav, .m4a, .ogg,
          *     .webm; else 422 `file` `unsupported_file_type`.
          *     A missing or empty `file` part is 422 `file` `required`; any other part is 422 `unknown_field`.
@@ -515,7 +607,23 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Merge-patch a Document's Metadata
+         * @description `metadata` is a JSON merge patch over the Document's Metadata: a key sets that field's value,
+         *     `null` removes it, and keys not sent are left alone. Values by field type: text a string
+         *     (trimmed; blank removes the value; at most 1000 characters), number a JSON number, date a
+         *     `YYYY-MM-DD` string, select an option key, multi_select an array of option keys (empty removes
+         *     the value), boolean `true`/`false`. Every error comes in one 422, with `field`
+         *     `metadata.<key>`: `unknown_field` (not a field of this Knowledge Base; System Fields cannot be
+         *     set), `invalid_type`, `invalid_option` (not an option key), `invalid_date`, `too_long`.
+         *
+         *     Removing the value of a required field is allowed: a `ready` Document then becomes
+         *     `needs_metadata` and leaves search (its Chunks and vectors are kept). Filling the last missing
+         *     required value of a `needs_metadata` Document makes it `ready` at once if it has Chunks, or
+         *     queues it for indexing. A Document still `queued` or `indexing` gets its status when its
+         *     indexing finishes. The vector payload is updated by a background job, without re-embedding.
+         */
+        patch: operations["updateDocument"];
         trace?: never;
     };
     "/api/documents/{id}/chunks": {
@@ -1105,13 +1213,74 @@ export interface components {
         /**
          * @description queued: waiting for a job. transcribing: audio being turned into a Transcript by the
          *     speech-to-text Model. indexing: being split and embedded. ready: searchable.
-         *     failed: indexing gave up; `error` says why. needs_metadata and disabled come with later features.
+         *     failed: indexing gave up; `error` says why. needs_metadata: a required Metadata Field has no
+         *     value, so the Document is not searchable (any Chunks it has are kept) until it is filled.
+         *     disabled comes with a later feature.
          * @enum {string}
          */
         DocumentStatus: "queued" | "transcribing" | "indexing" | "ready" | "failed" | "needs_metadata" | "disabled";
+        /** @enum {string} */
+        MetadataFieldType: "text" | "number" | "date" | "select" | "multi_select" | "boolean";
+        MetadataOption: {
+            /** @description Immutable; what Metadata values and filters hold. */
+            key: string;
+            /** @description Shown to people; can change. */
+            label: string;
+        };
+        NewMetadataField: {
+            key: string;
+            /** @description Trimmed; must not be blank. */
+            label: string;
+            type: components["schemas"]["MetadataFieldType"];
+            /** @default false */
+            required: boolean;
+            /** @description For select and multi_select only, in display order. */
+            options?: components["schemas"]["MetadataOption"][];
+        };
+        /** @description NewMetadataField without the key. `type` must be the field's own. */
+        MetadataFieldUpdate: {
+            label: string;
+            type: components["schemas"]["MetadataFieldType"];
+            required: boolean;
+            options?: components["schemas"]["MetadataOption"][];
+        };
+        MetadataField: {
+            key: string;
+            label: string;
+            type: components["schemas"]["MetadataFieldType"];
+            required: boolean;
+            /** @description Empty unless the type is select or multi_select. */
+            options: components["schemas"]["MetadataOption"][];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        MetadataFieldList: {
+            items: components["schemas"]["MetadataField"][];
+        };
+        /**
+         * @description A Document's values by Metadata Field key: text a string, number a number, date a
+         *     `YYYY-MM-DD` string, select an option key, multi_select an array of option keys, boolean a
+         *     boolean. A field without a value is absent. Map keys to labels with `listMetadataFields`.
+         */
+        Metadata: {
+            [key: string]: unknown;
+        };
+        DocumentPatch: {
+            metadata: components["schemas"]["Metadata"];
+        };
+        DocumentsMetadataPatch: {
+            document_ids: string[];
+            metadata: components["schemas"]["Metadata"];
+        };
+        DocumentList: {
+            items: components["schemas"]["Document"][];
+        };
         NewTextDocument: {
             title: string;
             text: string;
+            metadata?: components["schemas"]["Metadata"];
         };
         Document: {
             /** Format: uuid */
@@ -1135,6 +1304,9 @@ export interface components {
              * @description The uploaded file's size in bytes; null for a raw-text Document.
              */
             file_size: number | null;
+            /** @description The External ID an outside system gave the Document; null when none. Read-only here. */
+            external_id: string | null;
+            metadata: components["schemas"]["Metadata"];
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1263,6 +1435,23 @@ export interface components {
              *     `![](image :<uuid>)` (with a space) and is never an Image.
              */
             image_ids: string[];
+            /**
+             * @description The Document's Metadata when it was retrieved, ready to show (the chat Model saw the same
+             *     labels and values), in the Knowledge Base's field order; fields without a value are left
+             *     out. Empty when the Document has none, and in answers saved before Metadata existed.
+             */
+            metadata: components["schemas"]["RetrievedMetadata"][];
+        };
+        RetrievedMetadata: {
+            key: string;
+            /** @description The field's label at retrieval time. */
+            label: string;
+            type: components["schemas"]["MetadataFieldType"];
+            /**
+             * @description As in `Metadata`, except that select gives the option's label (a string) and multi_select
+             *     the options' labels (an array of strings) instead of their keys.
+             */
+            value: unknown;
         };
         TokenUsage: {
             prompt_tokens: number;
@@ -1468,7 +1657,12 @@ export interface components {
         FieldError: {
             /** @description Dotted path of the field in the request body, e.g. `email` or `metadata.signed_at`. */
             field: string;
-            /** @description required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, not_applicable, invalid. */
+            /**
+             * @description required, unknown_field, invalid_type, invalid_option, invalid_format, invalid_date, too_short,
+             *     too_long, out_of_range, not_applicable, taken (a key already in use), reserved (a System Field
+             *     key), immutable (a property that cannot change), in_use (a select option Documents still use),
+             *     not_found (an id in the body that names nothing there), invalid.
+             */
             code: string;
             message: string;
         };
@@ -1495,6 +1689,8 @@ export interface components {
     };
     parameters: {
         Id: string;
+        /** @description A Metadata Field's key. */
+        FieldKey: string;
         /** @description The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`. */
         PageCursor: string;
         Limit: number;
@@ -2175,10 +2371,147 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    listMetadataFields: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every Metadata Field */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataFieldList"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createMetadataField: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMetadataField"];
+            };
+        };
+        responses: {
+            /** @description The new field */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataField"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateMetadataField: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                /** @description A Metadata Field's key. */
+                key: components["parameters"]["FieldKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataFieldUpdate"];
+            };
+        };
+        responses: {
+            /** @description The updated field */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataField"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteMetadataField: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                /** @description A Metadata Field's key. */
+                key: components["parameters"]["FieldKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
     listDocuments: {
         parameters: {
             query?: {
                 status?: components["schemas"]["DocumentStatus"];
+                /**
+                 * @description Repeat for several conditions, which must all hold: `?filter=type:eq:supply&filter=signed_at:gte:2024-01-01`.
+                 *     Each is `<key>:<op>:<value>`; the value is everything after the second colon (URL-encode it).
+                 *     `key` is a Metadata Field key or a System Field key (`title`, `filename`, `created_at`,
+                 *     `updated_at`, `external_id`). Operators by type:
+                 *     - text, and the System Fields title, filename, external_id: `eq` (exact) and `contains`
+                 *       (case-insensitive substring);
+                 *     - number: `eq`, `gt`, `gte`, `lt`, `lte`;
+                 *     - date, and the System Fields created_at, updated_at (compared by their day in `tz`): `eq`, `gt`,
+                 *       `gte`, `lt`, `lte`, with a `YYYY-MM-DD` value;
+                 *     - select: `eq` with an option key;
+                 *     - multi_select: `eq` with an option key, true when the option is among the values;
+                 *     - boolean: `eq` with `true` or `false`.
+                 *     A Document without a value for the key never matches. An unknown key is 422 `filter`
+                 *     `unknown_field`; an operator the type lacks, or a value that is not an option, is
+                 *     `invalid_option`; a value of the wrong type is `invalid_type` (`invalid_date` for dates);
+                 *     a condition without two colons is `invalid_format`. At most 20 conditions. Values are trimmed.
+                 */
+                filter?: string[];
+                /**
+                 * @description Search: a case-insensitive substring of the title, the filename or any text Metadata value.
+                 *     Trimmed; blank searches nothing. Combined with `status` and `filter`.
+                 */
+                q?: string;
+                /**
+                 * @description The IANA time zone (e.g. `Europe/Moscow`) whose calendar days the `created_at` and `updated_at`
+                 *     filters compare; UTC when absent. Any other name is 422 `tz` `invalid_option`.
+                 */
+                tz?: string;
                 /** @description The `next_cursor` of the previous page. */
                 cursor?: string;
                 limit?: number;
@@ -2236,6 +2569,35 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    updateDocumentsMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentsMetadataPatch"];
+            };
+        };
+        responses: {
+            /** @description The updated Documents, in `document_ids` order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentList"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
     uploadDocument: {
         parameters: {
             query?: never;
@@ -2248,6 +2610,8 @@ export interface operations {
         requestBody: {
             content: {
                 "multipart/form-data": {
+                    /** @description A JSON object, as `NewTextDocument.metadata`; send it before `file`. */
+                    metadata?: string;
                     /** Format: binary */
                     file: string;
                 };
@@ -2339,6 +2703,35 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentPatch"];
+            };
+        };
+        responses: {
+            /** @description The updated Document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
             default: components["responses"]["Error"];
         };
     };

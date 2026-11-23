@@ -12,11 +12,14 @@ export type Chunk = components['schemas']['Chunk']
 export type App = components['schemas']['App']
 export type AppInput = components['schemas']['AppInput']
 export type RetrievedChunk = components['schemas']['RetrievedChunk']
+export type MetadataField = components['schemas']['MetadataField']
+export type MetadataFieldType = components['schemas']['MetadataFieldType']
+export type Metadata = components['schemas']['Metadata']
 export type ChatMessageEvent = components['schemas']['ChatMessageEvent']
 export type ChatMessageEndEvent = components['schemas']['ChatMessageEndEvent']
 export type ChatErrorEvent = components['schemas']['ChatErrorEvent']
 type ErrorBody = components['schemas']['Error']['error']
-type FieldError = components['schemas']['FieldError']
+export type FieldError = components['schemas']['FieldError']
 
 export const useApi = () => useNuxtApp().$api
 
@@ -34,6 +37,10 @@ export const duplicateOf = (error: unknown) => {
   return body?.code === 'duplicate' ? body.existing_id : undefined
 }
 
+// A 422's field errors, or undefined for any other error.
+export const fieldErrors = (error: unknown): FieldError[] | undefined =>
+  isObject(error) && Array.isArray(error.errors) ? (error.errors as FieldError[]) : undefined
+
 type Translate = { t: (key: string) => string, te: (key: string) => boolean }
 // A 422 field error in the UI language, or the server's message for a code the UI doesn't know.
 export const fieldMessage = ({ t, te }: Translate, e: FieldError) =>
@@ -48,8 +55,9 @@ export function useApiErrors() {
   // vueApp context lets useToast's inject() work outside a component's setup.
   const toast = nuxtApp.vueApp.runWithContext(useToast)
   return (error: unknown, form?: { setErrors: (errors: { name: string, message: string }[]) => void }) => {
-    if (form && isObject(error) && Array.isArray(error.errors)) {
-      form.setErrors((error.errors as FieldError[]).map(e => ({ name: e.field, message: fieldMessage(i18n, e) })))
+    const fields = fieldErrors(error)
+    if (form && fields) {
+      form.setErrors(fields.map(e => ({ name: e.field, message: fieldMessage(i18n, e) })))
       return
     }
     const body = errorBody(error)

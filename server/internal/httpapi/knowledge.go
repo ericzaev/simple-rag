@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -82,7 +83,10 @@ func (s *server) ListDocuments(ctx context.Context, req ListDocumentsRequestObje
 	if req.Params.Limit != nil {
 		limit = *req.Params.Limit
 	}
-	docs, next, err := s.knowledge.ListDocuments(ctx, req.Id, (*string)(req.Params.Status), req.Params.Cursor, limit)
+	docs, next, err := s.knowledge.ListDocuments(ctx, req.Id, knowledge.DocumentQuery{
+		Status: (*string)(req.Params.Status), Filters: deref(req.Params.Filter), Search: deref(req.Params.Q),
+		TimeZone: deref(req.Params.Tz), Cursor: req.Params.Cursor, Limit: limit,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -94,21 +98,22 @@ func (s *server) ListDocuments(ctx context.Context, req ListDocumentsRequestObje
 }
 
 func (s *server) CreateTextDocument(ctx context.Context, req CreateTextDocumentRequestObject) (CreateTextDocumentResponseObject, error) {
-	d, err := s.knowledge.CreateTextDocument(ctx, req.Id, req.Body.Title, req.Body.Text)
+	d, err := s.knowledge.CreateTextDocument(ctx, req.Id, req.Body.Title, req.Body.Text, deref(req.Body.Metadata))
 	if err != nil {
 		return nil, err
 	}
 	return CreateTextDocument202JSONResponse(toDocument(d)), nil
 }
 
-// UploadDocument takes the one part named file; see the operation in api/openapi.yaml.
+// UploadDocument takes an optional metadata part, then the part named file; see the operation
+// in api/openapi.yaml.
 func (s *server) UploadDocument(ctx context.Context, req UploadDocumentRequestObject) (UploadDocumentResponseObject, error) {
 	defer drainBody(ctx)
-	name, file, err := s.filePart(req.Body)
+	metadata, name, file, err := s.uploadParts(req.Body)
 	if err != nil {
 		return nil, err
 	}
-	d, err := s.knowledge.UploadDocument(ctx, req.Id, name, file)
+	d, err := s.knowledge.UploadDocument(ctx, req.Id, name, metadata, file)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +143,63 @@ func (s *server) filePart(mr *multipart.Reader) (string, io.Reader, error) {
 		return "", nil, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the only part is file"}}
 	}
 	return p.FileName(), http.MaxBytesReader(nil, p, s.maxUpload), nil
+}
+
+// uploadParts reads the optional metadata part, a JSON object, and up to the part named file,
+// an upload, and returns its filename and its bytes capped at the upload limit.
+func (s *server) uploadParts(mr *multipart.Reader) (map[string]any, string, io.Reader, error) {
+	var metadata map[string]any
+	for {
+		p, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			return nil, "", nil, fieldErrors{{Field: "file", Code: "required", Message: "send the file as a multipart part named file"}}
+		}
+		if err != nil {
+			return nil, "", nil, requestError(err)
+		}
+		switch p.FormName() {
+		case "file":
+			return metadata, p.FileName(), &lastPart{http.MaxBytesReader(nil, p, s.maxUpload), mr}, nil
+		case "metadata":
+			if metadata != nil {
+				return nil, "", nil, fieldErrors{{Field: "metadata", Code: "invalid", Message: "send one metadata part"}}
+			}
+			raw, err := io.ReadAll(io.LimitReader(p, maxJSONBody))
+			if err != nil {
+				return nil, "", nil, requestError(err)
+			}
+			if err := json.Unmarshal(raw, &metadata); err != nil || metadata == nil { // one object, nothing after it
+				return nil, "", nil, fieldErrors{{Field: "metadata", Code: "invalid_format", Message: "metadata must be a JSON object"}}
+			}
+		default:
+			return nil, "", nil, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the parts are metadata (optional) and file"}}
+		}
+	}
+}
+
+// lastPart reads the file part and, at its end, makes sure no part follows: a metadata part
+// sent after the file would otherwise be dropped. The failure ends the file's read, so nothing
+// is stored.
+type lastPart struct {
+	io.Reader
+	mr *multipart.Reader
+}
+
+func (l *lastPart) Read(b []byte) (int, error) {
+	n, err := l.Reader.Read(b)
+	if err != io.EOF {
+		return n, err
+	}
+	p, err := l.mr.NextPart()
+	switch {
+	case errors.Is(err, io.EOF):
+		return n, io.EOF
+	case err != nil:
+		return n, err
+	case p.FormName() == "metadata":
+		return n, fieldErrors{{Field: "metadata", Code: "invalid_format", Message: "send the metadata part before the file part"}}
+	}
+	return n, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the parts are metadata (optional) and file"}}
 }
 
 func (s *server) DownloadDocumentFile(ctx context.Context, req DownloadDocumentFileRequestObject) (DownloadDocumentFileResponseObject, error) {
@@ -188,6 +250,79 @@ func (s *server) GetDocument(ctx context.Context, req GetDocumentRequestObject) 
 	return GetDocument200JSONResponse(toDocument(d)), nil
 }
 
+func (s *server) UpdateDocument(ctx context.Context, req UpdateDocumentRequestObject) (UpdateDocumentResponseObject, error) {
+	d, err := s.knowledge.UpdateDocumentMetadata(ctx, req.Id, req.Body.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	return UpdateDocument200JSONResponse(toDocument(d)), nil
+}
+
+func (s *server) UpdateDocumentsMetadata(ctx context.Context, req UpdateDocumentsMetadataRequestObject) (UpdateDocumentsMetadataResponseObject, error) {
+	docs, err := s.knowledge.UpdateMetadata(ctx, req.Id, req.Body.DocumentIds, req.Body.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	out := DocumentList{Items: make([]Document, len(docs))}
+	for i, d := range docs {
+		out.Items[i] = toDocument(d)
+	}
+	return UpdateDocumentsMetadata200JSONResponse(out), nil
+}
+
+func (s *server) ListMetadataFields(ctx context.Context, req ListMetadataFieldsRequestObject) (ListMetadataFieldsResponseObject, error) {
+	fs, err := s.knowledge.Fields(ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	out := MetadataFieldList{Items: make([]MetadataField, len(fs))}
+	for i, f := range fs {
+		out.Items[i] = toMetadataField(f)
+	}
+	return ListMetadataFields200JSONResponse(out), nil
+}
+
+func (s *server) CreateMetadataField(ctx context.Context, req CreateMetadataFieldRequestObject) (CreateMetadataFieldResponseObject, error) {
+	b := req.Body
+	f, err := s.knowledge.CreateField(ctx, req.Id, knowledge.FieldInput{Key: b.Key, Label: b.Label, Type: string(b.Type), Required: deref(b.Required), Options: toOptions(b.Options)})
+	if err != nil {
+		return nil, err
+	}
+	return CreateMetadataField201JSONResponse(toMetadataField(f)), nil
+}
+
+func (s *server) UpdateMetadataField(ctx context.Context, req UpdateMetadataFieldRequestObject) (UpdateMetadataFieldResponseObject, error) {
+	b := req.Body
+	f, err := s.knowledge.UpdateField(ctx, req.Id, req.Key, knowledge.FieldInput{Label: b.Label, Type: string(b.Type), Required: b.Required, Options: toOptions(b.Options)})
+	if err != nil {
+		return nil, err
+	}
+	return UpdateMetadataField200JSONResponse(toMetadataField(f)), nil
+}
+
+func (s *server) DeleteMetadataField(ctx context.Context, req DeleteMetadataFieldRequestObject) (DeleteMetadataFieldResponseObject, error) {
+	if err := s.knowledge.DeleteField(ctx, req.Id, req.Key); err != nil {
+		return nil, err
+	}
+	return DeleteMetadataField204Response{}, nil
+}
+
+func toOptions(in *[]MetadataOption) []knowledge.Option {
+	var out []knowledge.Option
+	for _, o := range deref(in) {
+		out = append(out, knowledge.Option{Key: o.Key, Label: o.Label})
+	}
+	return out
+}
+
+func toMetadataField(f knowledge.Field) MetadataField {
+	out := MetadataField{Key: f.Key, Label: f.Label, Type: MetadataFieldType(f.Type), Required: f.Required, Options: []MetadataOption{}, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
+	for _, o := range f.Options {
+		out.Options = append(out.Options, MetadataOption{Key: o.Key, Label: o.Label})
+	}
+	return out
+}
+
 func (s *server) ListChunks(ctx context.Context, req ListChunksRequestObject) (ListChunksResponseObject, error) {
 	limit := 100
 	if req.Params.Limit != nil {
@@ -220,7 +355,7 @@ func toDocument(d knowledge.Document) Document {
 	return Document{
 		Id: d.ID, KnowledgeBaseId: d.KnowledgeBaseID, Title: d.Title, Status: DocumentStatus(d.Status), Error: d.Error,
 		ChunkCount: d.ChunkCount, ContentHash: d.ContentHash, FileName: d.FileName, FileSize: d.FileSize,
-		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		ExternalId: d.ExternalID, Metadata: d.Metadata, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }
 

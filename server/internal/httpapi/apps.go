@@ -272,6 +272,10 @@ func toRetrieved(cs []chat.Chunk) []RetrievedChunk {
 		if out[i].ImageIds == nil { // a snapshot stored before Images existed
 			out[i].ImageIds = []uuid.UUID{}
 		}
+		out[i].Metadata = []RetrievedMetadata{} // empty in snapshots stored before Metadata existed
+		for _, m := range c.Metadata {
+			out[i].Metadata = append(out[i].Metadata, RetrievedMetadata{Key: m.Key, Label: m.Label, Type: MetadataFieldType(m.Type), Value: m.Value})
+		}
 	}
 	return out
 }

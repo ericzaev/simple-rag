@@ -23,6 +23,7 @@ type Point struct {
 	ChunkID    uuid.UUID
 	DocumentID uuid.UUID
 	Vector     []float32
+	Metadata   map[string]any // the Document's, by field key; nil is none
 }
 
 type Client struct {
@@ -70,7 +71,7 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 	ps := make([]point, len(points))
 	for i, p := range points {
 		ps[i] = point{p.ChunkID, p.Vector, map[string]any{
-			"kb_id": kbID, "document_id": p.DocumentID, "chunk_id": p.ChunkID,
+			"kb_id": kbID, "document_id": p.DocumentID, "chunk_id": p.ChunkID, "metadata": orEmpty(p.Metadata), "held": false,
 			"enabled": true, // ponytail: Chunks and Documents can't be disabled yet (ticket 16)
 		}}
 	}
@@ -82,13 +83,34 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 	return nil
 }
 
+// SetPayload replaces the metadata payload of every point of the Document, keeping the vectors,
+// and sets held: a held Document (waiting for required Metadata) is left out of Search. held is
+// apart from enabled, which is the Admin's switch (ticket 16).
+func (c *Client) SetPayload(ctx context.Context, kbID, documentID uuid.UUID, metadata map[string]any, held bool) error {
+	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/payload?wait=true", map[string]any{
+		"payload": map[string]any{"metadata": orEmpty(metadata), "held": held},
+		"filter":  map[string]any{"must": []any{map[string]any{"key": "document_id", "match": map[string]any{"value": documentID}}}},
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("setting metadata payload: %w", err)
+	}
+	return nil
+}
+
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
 // Hit is a point a search found.
 type Hit struct {
 	ChunkID uuid.UUID
 	Score   float32
 }
 
-// Search returns up to limit enabled points scoring at least threshold, best first.
+// Search returns up to limit enabled points, not held, scoring at least threshold, best first.
 func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limit int, threshold float32) ([]Hit, error) {
 	var out struct {
 		Result []struct {
@@ -98,7 +120,10 @@ func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limi
 	}
 	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/search", map[string]any{
 		"vector": vec, "limit": limit, "score_threshold": threshold,
-		"filter": map[string]any{"must": []any{map[string]any{"key": "enabled", "match": map[string]any{"value": true}}}},
+		"filter": map[string]any{
+			"must":     []any{map[string]any{"key": "enabled", "match": map[string]any{"value": true}}},
+			"must_not": []any{map[string]any{"key": "held", "match": map[string]any{"value": true}}},
+		},
 	}, &out)
 	if err != nil {
 		return nil, fmt.Errorf("searching: %w", err)

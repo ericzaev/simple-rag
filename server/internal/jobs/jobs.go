@@ -26,12 +26,13 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 	river.AddWorker(workers, &indexDocumentWorker{kn: kn})
 	river.AddWorker(workers, &transcribeDocumentWorker{kn: kn, timeout: transcribeTimeout})
 	river.AddWorker(workers, &dropVectorsWorker{kn: kn})
+	river.AddWorker(workers, &syncPayloadWorker{kn: kn})
 	river.AddWorker(workers, &failInterruptedWorker{kn: kn})
 	c, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger:               logger,
 		SoftStopTimeout:      SoftStopTimeout,
 		RescueStuckJobsAfter: RescueStuckJobsAfter,
-		Queues:               map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 10}},
+		Queues:               map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 10}, knowledge.PayloadQueue: {MaxWorkers: 1}},
 		Workers:              workers,
 		PeriodicJobs: []*river.PeriodicJob{
 			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
@@ -120,6 +121,19 @@ func (w *dropVectorsWorker) Timeout(*river.Job[knowledge.DropVectorsArgs]) time.
 
 func (w *dropVectorsWorker) Work(ctx context.Context, job *river.Job[knowledge.DropVectorsArgs]) error {
 	return w.kn.DropVectors(ctx, job.Args.KnowledgeBaseID)
+}
+
+type syncPayloadWorker struct {
+	river.WorkerDefaults[knowledge.SyncPayloadArgs]
+	kn *knowledge.Service
+}
+
+func (w *syncPayloadWorker) Timeout(*river.Job[knowledge.SyncPayloadArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *syncPayloadWorker) Work(ctx context.Context, job *river.Job[knowledge.SyncPayloadArgs]) error {
+	return w.kn.SyncPayload(ctx, job.Args.DocumentID)
 }
 
 // FailInterruptedWorkArgs fails Documents left queued, transcribing or indexing with no job to finish them.

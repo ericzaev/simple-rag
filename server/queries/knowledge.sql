@@ -28,26 +28,17 @@ WHERE id = $1;
 -- name: DeleteKnowledgeBase :execrows
 DELETE FROM knowledge_bases WHERE id = $1;
 
--- name: ListDocuments :many
-SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
-       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
-FROM documents d
-WHERE d.kb_id = sqlc.arg(kb_id)
-  AND (sqlc.narg(status)::text IS NULL OR d.status = sqlc.narg(status)::text)
-  AND (sqlc.narg(cursor)::uuid IS NULL OR d.id > sqlc.narg(cursor)::uuid)
-ORDER BY d.id
-LIMIT sqlc.arg(lim);
-
 -- name: GetDocument :one
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
+       d.external_id, d.metadata,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.id = $1;
 
 -- No row when a Document without External ID, and not failed, has the same content_hash in the Knowledge Base.
 -- name: CreateDocument :one
-INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size, status, metadata)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (kb_id, content_hash) WHERE external_id IS NULL AND status <> 'failed' DO NOTHING
 RETURNING id;
 
@@ -57,12 +48,19 @@ SELECT id FROM documents WHERE kb_id = $1 AND content_hash = $2 AND external_id 
 -- name: SetDocumentText :exec
 UPDATE documents SET text = $2, updated_at = now() WHERE id = $1;
 
--- Everything the index job needs, or no row when the Document is gone.
+-- Everything the index job needs, or no row when the Document is gone or waits for Metadata.
+-- A Document lacking a required value and without Chunks is not indexed: it becomes
+-- needs_metadata instead. One with Chunks (a retry, a re-index) is indexed, and FinishIndexed
+-- decides, so its Chunks always end with their vectors.
 -- name: StartIndexing :one
-UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
+UPDATE documents d SET
+    status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+                       OR EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id)
+                  THEN 'indexing' ELSE 'needs_metadata' END,
+    error = NULL, updated_at = now()
 FROM knowledge_bases kb
-WHERE d.id = $1 AND kb.id = d.kb_id
-RETURNING d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator;
+WHERE d.id = $1 AND kb.id = d.kb_id AND d.status <> 'needs_metadata'
+RETURNING d.status, d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator;
 
 -- What the transcribe job needs, or no row when the Document is gone or has its Transcript
 -- (never empty) already: a re-run or rescue of a job that finished must not transcribe it
@@ -80,6 +78,16 @@ UPDATE documents SET text = $2, status = 'queued', updated_at = now() WHERE id =
 -- name: FinishIndexing :exec
 UPDATE documents SET status = sqlc.arg(status), error = sqlc.narg(error), updated_at = now()
 WHERE id = sqlc.arg(id);
+
+-- An indexed Document becomes ready, or needs_metadata when a required field was added while
+-- it was indexed. changed: its Metadata is no longer what its vectors were written with.
+-- name: FinishIndexed :one
+UPDATE documents d SET
+    status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+                  THEN 'ready' ELSE 'needs_metadata' END,
+    error = NULL, updated_at = now()
+WHERE d.id = sqlc.arg(id) AND d.status = 'indexing'
+RETURNING d.status, d.metadata <> sqlc.arg(indexed_metadata)::jsonb AS changed;
 
 -- Re-indexing keeps each position's id, so its vector is overwritten rather than duplicated.
 -- name: UpsertChunks :many
@@ -110,7 +118,7 @@ ORDER BY id;
 -- Chunk was deleted, or whose Document is not ready, is dropped. image_ids are the Document's
 -- Images named in the text: a marker-shaped string without one is not an Image of the Chunk.
 -- name: ListReadyChunks :many
-SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id,
+SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
        ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
 WHERE c.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready';
@@ -138,3 +146,88 @@ LIMIT 1;
 
 -- name: DeleteDocumentImages :exec
 DELETE FROM images WHERE document_id = $1;
+
+-- name: ListMetadataFields :many
+SELECT * FROM metadata_fields WHERE kb_id = ANY (sqlc.arg(kb_ids)::uuid[]) ORDER BY id;
+
+-- Schema changes take the Knowledge Base row FOR UPDATE and Metadata writes FOR SHARE, so a
+-- write is always checked against the schema it commits under.
+-- name: LockKnowledgeBaseForSchemaChange :one
+SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE;
+
+-- name: LockKnowledgeBaseForMetadata :one
+SELECT id FROM knowledge_bases WHERE id = $1 FOR SHARE;
+
+-- name: CreateMetadataField :one
+INSERT INTO metadata_fields (kb_id, key, label, type, required, options)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (kb_id, key) DO NOTHING
+RETURNING *;
+
+-- name: UpdateMetadataField :one
+UPDATE metadata_fields SET label = $3, required = $4, options = $5, updated_at = now()
+WHERE kb_id = $1 AND key = $2
+RETURNING *;
+
+-- name: DeleteMetadataField :execrows
+DELETE FROM metadata_fields WHERE kb_id = $1 AND key = $2;
+
+-- How many of the Knowledge Base's Documents hold the value: {"key": "opt"} for select,
+-- {"key": ["opt"]} for multi_select.
+-- name: CountDocumentsWithMetadata :one
+SELECT count(*) FROM documents WHERE kb_id = $1 AND metadata @> sqlc.arg(value)::jsonb;
+
+-- The Documents a new required value holds back: ready ones lacking it stop being searchable,
+-- keeping their Chunks and vectors. Documents still on their way are held back by their index job.
+-- name: RequireMetadataValue :many
+UPDATE documents SET status = 'needs_metadata', updated_at = now()
+WHERE kb_id = $1 AND status = 'ready' AND NOT metadata ? sqlc.arg(key)::text
+RETURNING id;
+
+-- Removes a deleted field's values and returns the Documents whose payload must follow.
+-- name: RemoveMetadataValue :many
+UPDATE documents SET metadata = metadata - sqlc.arg(key)::text, updated_at = now()
+WHERE kb_id = $1 AND metadata ? sqlc.arg(key)::text
+RETURNING id;
+
+-- Merge-patches the Metadata of the Knowledge Base's Documents among ids (null removes a value).
+-- name: PatchMetadata :many
+UPDATE documents SET metadata = jsonb_strip_nulls(metadata || sqlc.arg(patch)::jsonb), updated_at = now()
+WHERE kb_id = $1 AND id = ANY (sqlc.arg(ids)::uuid[])
+RETURNING id;
+
+-- Releases the given needs_metadata Documents that now have every required value: one with
+-- Chunks has its vectors and is ready at once, one without is queued for indexing.
+-- name: ReleaseCompleteDocuments :many
+UPDATE documents d SET
+    status = CASE WHEN EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id) THEN 'ready' ELSE 'queued' END,
+    updated_at = now()
+WHERE d.kb_id = $1 AND d.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'needs_metadata'
+  AND d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+RETURNING d.id, d.status;
+
+-- ReleaseCompleteDocuments for every Document of the Knowledge Base, after a field stops being required.
+-- name: ReleaseCompleteKnowledgeBase :many
+UPDATE documents d SET
+    status = CASE WHEN EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id) THEN 'ready' ELSE 'queued' END,
+    updated_at = now()
+WHERE d.kb_id = $1 AND d.status = 'needs_metadata'
+  AND d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+RETURNING d.id, d.status;
+
+-- Holds back the given ready Documents whose required value was removed, keeping their Chunks and vectors.
+-- name: HoldIncompleteDocuments :exec
+UPDATE documents d SET status = 'needs_metadata', updated_at = now()
+WHERE d.kb_id = $1 AND d.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready'
+  AND NOT d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required);
+
+-- name: ListDocumentsByID :many
+SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
+       d.external_id, d.metadata,
+       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
+FROM documents d
+WHERE d.kb_id = $1 AND d.id = ANY (sqlc.arg(ids)::uuid[]);
+
+-- What the payload sync needs, or no row when the Document is gone.
+-- name: GetDocumentPayload :one
+SELECT kb_id, status, metadata FROM documents WHERE id = $1;

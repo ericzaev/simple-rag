@@ -515,7 +515,17 @@ func prompt(systemPrompt string, chunks []Chunk, history []provider.Message, que
 	}
 	b.WriteString(rules + "\n\nContext:\n")
 	for _, c := range chunks {
-		fmt.Fprintf(&b, "\n[%d] %s\n%s\n", c.N, c.DocumentTitle, c.Text)
+		fmt.Fprintf(&b, "\n[%d] %s\n", c.N, knowledge.FormatValue(c.DocumentTitle))
+		for i, m := range c.Metadata {
+			if i > 0 {
+				b.WriteString("; ")
+			}
+			b.WriteString(knowledge.FormatValue(m.Label) + ": " + knowledge.FormatValue(m.Value))
+		}
+		if len(c.Metadata) > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(c.Text + "\n")
 	}
 	msgs := append([]provider.Message{{Role: "system", Content: b.String()}}, history...)
 	return append(msgs, provider.Message{Role: "user", Content: question})

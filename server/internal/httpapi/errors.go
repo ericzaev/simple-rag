@@ -147,6 +147,7 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		dup        knowledge.ErrDuplicate
 		bigAudio   provider.FileTooLargeError
 		badAudio   chat.AudioError
+		notInKB    knowledge.ErrNotInKnowledgeBase
 		tooLarge   *http.MaxBytesError
 	)
 	switch {
@@ -168,6 +169,12 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		out := make(fieldErrors, len(ave.Fields))
 		for i, f := range ave.Fields {
 			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
+		}
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
+	case errors.As(err, &notInKB):
+		out := make(fieldErrors, len(notInKB.Indexes))
+		for i, n := range notInKB.Indexes {
+			out[i] = FieldError{Field: fmt.Sprintf("document_ids.%d", n), Code: "not_found", Message: "not a Document of this Knowledge Base"}
 		}
 		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
 	case errors.As(err, &badAudio):

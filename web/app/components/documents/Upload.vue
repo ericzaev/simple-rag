@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { z } from 'zod'
+
 // Upload files to a Knowledge Base: the parent calls pick(); each file is its own request, sent one
 // after another, with its own outcome. Accepted Documents go to the parent, whose list polls them.
-const props = defineProps<{ knowledgeBase: KnowledgeBase }>()
+// With a Metadata Field schema, pick() first asks for the values, which go with every file picked; the
+// dialog stays open while those files upload, so a Metadata 422 shows under its fields as well as on the rows.
+const props = defineProps<{ knowledgeBase: KnowledgeBase, fields: MetadataField[] }>()
 const emit = defineEmits<{ added: [doc: KbDocument] }>()
 
 const i18n = useI18n()
@@ -11,31 +15,59 @@ const showError = useApiErrors()
 const speech = useModels('speech-to-text')
 let speechLoaded: Promise<void> | undefined
 
-interface Row { key: number, name: string, size: number, outcome: UploadOutcome, id?: string, message?: string }
+interface Row { key: number, name: string, size: number, outcome: UploadOutcome, id?: string, message?: string, metaErrors?: FieldError[] }
 const rows = ref<Row[]>([])
 const busy = computed(() => rows.value.some(r => r.outcome === 'waiting' || r.outcome === 'uploading'))
 
 const input = useTemplateRef('input')
-defineExpose({ pick: () => input.value?.click() })
+const metaOpen = ref(false)
+const metaForm = useTemplateRef('metaForm')
+// Kept between openings, so the next batch starts from the last values. Named `metadata.<key>` like the 422 paths.
+const meta = reactive({ metadata: {} as Record<string, unknown> })
+const metaSchema = computed(() => z.object({ metadata: metadataSchema(props.fields, t) }))
+const sending = ref(false)
+// The file picker opens only from the user's gesture, which Safari and older Firefox drop across an await:
+// check the values synchronously, then click, all in the same handler. UForm still shows the errors.
+function choose() {
+  const checked = metaSchema.value.safeParse(meta)
+  if (checked.success) return input.value?.click()
+  metaForm.value?.setErrors(checked.error.issues.map(i => ({ name: i.path.join('.'), message: i.message })))
+}
+defineExpose({ pick: () => (props.fields.length ? (metaOpen.value = true) : input.value?.click()) })
 
 let queue: Promise<unknown> = Promise.resolve()
 let seq = 0
-function picked(e: Event) {
+async function picked(e: Event) {
   const el = e.target as HTMLInputElement
-  for (const file of el.files ?? []) {
+  const metadata = filledMetadata(props.fields, meta.metadata)
+  const batch = [...el.files ?? []].map((file) => {
     const row = reactive<Row>({ key: seq++, name: file.name, size: file.size, outcome: 'waiting' })
     rows.value.push(row)
     // ponytail: one file at a time keeps 50 MB uploads from competing; run a few in parallel if big batches feel slow.
-    queue = queue.then(() => upload(file, row))
-  }
+    queue = queue.then(() => upload(file, metadata, row))
+    return row
+  })
   el.value = '' // so picking the same file again still fires change
+  if (!metaOpen.value || !batch.length) return
+  sending.value = true
+  await queue
+  sending.value = false
+  // Every file carried the same values, so one file's Metadata errors are the batch's.
+  const errors = batch.find(r => r.metaErrors)?.metaErrors
+  if (!errors) metaOpen.value = false
+  else metaForm.value?.setErrors(errors.map(f => ({ name: f.field, message: fieldMessage(i18n, f) })))
 }
 
-async function upload(file: File, row: Row) {
+// A 422 on the Metadata names the field by its label, all errors at once.
+const label = (field: string) => props.fields.find(f => `metadata.${f.key}` === field)?.label ?? field
+
+async function upload(file: File, metadata: Metadata, row: Row) {
   // The server would refuse it as a missing file; say what is actually wrong without the round trip.
   if (file.size === 0) return Object.assign(row, { outcome: 'error', message: t('documents.upload.empty') })
   row.outcome = 'uploading'
   const body = new FormData()
+  // The server reads the parts in order and checks the Metadata before storing the file: metadata comes first.
+  if (Object.keys(metadata).length) body.append('metadata', JSON.stringify(metadata))
   body.append('file', file)
   try {
     // openapi-fetch sends FormData as is and lets the browser set the boundary; the generated type says string for binary.
@@ -65,9 +97,13 @@ async function upload(file: File, row: Row) {
     }
     row.outcome = 'error'
     // A proxy's HTML error arrives as a string: only our JSON body has fields; the rest falls to the toast.
-    const fields = typeof error === 'object' && error !== null && 'errors' in error && Array.isArray(error.errors) ? error.errors : []
+    const fields = fieldErrors(error) ?? []
     if (fields.some(f => f.code === 'unsupported_file_type')) row.outcome = 'unsupported'
     else if (fields.some(f => f.code === 'speech_to_text_model_required')) Object.assign(row, { outcome: 'no_speech_model', message: t('documents.upload.noSpeechModel') })
+    else if (fields.some(f => f.field.startsWith('metadata'))) {
+      row.metaErrors = fields
+      row.message = fields.map(f => `${label(f.field)}: ${fieldMessage(i18n, f)}`).join('; ')
+    }
     else if (fields[0]) row.message = fieldMessage(i18n, fields[0])
     else showError(error) // anything unexpected: the shared toast with the request id
   }
@@ -89,6 +125,17 @@ async function upload(file: File, row: Row) {
       aria-hidden="true"
       @change="picked"
     >
+    <UModal v-model:open="metaOpen" :title="t('documents.upload.title')" :description="t('documents.upload.metadataHint')">
+      <template #body>
+        <UForm ref="metaForm" novalidate :schema="metaSchema" :state="meta" class="flex flex-col gap-[18px]">
+          <MetadataFields :fields="fields" :state="meta.metadata" />
+          <div class="flex justify-end gap-2">
+            <UButton color="neutral" variant="outline" @click="metaOpen = false">{{ t('common.cancel') }}</UButton>
+            <UButton icon="i-lucide-upload" :loading="sending" @click="choose">{{ t('documents.upload.choose') }}</UButton>
+          </div>
+        </UForm>
+      </template>
+    </UModal>
     <UCard v-if="rows.length" variant="outline" class="mt-4" :ui="{ body: 'p-0 sm:p-0' }">
       <template #header>
         <div class="flex w-full flex-wrap items-center gap-3">

@@ -35,11 +35,16 @@ useHead({ title: () => kb.value?.name ?? t('knowledgeBases.title') })
 
 const model = computed(() => kb.value && embedding.find(kb.value.embedding_model_id))
 const onSettings = computed(() => route.name === 'knowledge-bases-id-settings')
+// The breadcrumb names the tab when it isn't Documents.
+const subTab = computed(() => ({
+  'knowledge-bases-id-settings': t('knowledgeBases.tabs.settings'),
+  'knowledge-bases-id-metadata-fields': t('knowledgeBases.tabs.metadataFields'),
+} as Record<string, string>)[String(route.name)])
 
 // The other tabs arrive with their tickets.
 const tabs = computed(() => [
   { label: t('knowledgeBases.tabs.documents'), to: `/knowledge-bases/${id}` },
-  { label: t('knowledgeBases.tabs.metadataFields') },
+  { label: t('knowledgeBases.tabs.metadataFields'), to: `/knowledge-bases/${id}/metadata-fields` },
   { label: t('knowledgeBases.tabs.settings'), to: `/knowledge-bases/${id}/settings` },
   { label: t('knowledgeBases.tabs.apiKeys') },
 ])
@@ -51,11 +56,11 @@ const tabs = computed(() => [
       <ULink to="/knowledge-bases" raw class="link">{{ t('knowledgeBases.title') }}</ULink>
       <template v-if="kb">
         <span aria-hidden="true">/</span>
-        <ULink v-if="onSettings" :to="`/knowledge-bases/${kb.id}`" raw class="link">{{ kb.name }}</ULink>
+        <ULink v-if="subTab" :to="`/knowledge-bases/${kb.id}`" raw class="link">{{ kb.name }}</ULink>
         <span v-else>{{ kb.name }}</span>
-        <template v-if="onSettings">
+        <template v-if="subTab">
           <span aria-hidden="true">/</span>
-          <span>{{ t('knowledgeBases.tabs.settings') }}</span>
+          <span>{{ subTab }}</span>
         </template>
       </template>
     </nav>

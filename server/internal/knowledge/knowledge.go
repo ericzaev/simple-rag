@@ -8,12 +8,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // tz names for the Document list, whatever the host has
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -71,6 +75,8 @@ type Document struct {
 	ContentHash     string // hex sha256 of the uploaded file's bytes, or of the raw text
 	FileName        *string
 	FileSize        *int64
+	ExternalID      *string
+	Metadata        map[string]any // by field key, as stored
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -95,6 +101,9 @@ type Hit struct {
 	// ImageIDs are the Images whose markers are in Text, in order. Absent from snapshots
 	// stored before Images existed.
 	ImageIDs []uuid.UUID `json:"image_ids,omitempty"`
+	// Metadata is the Document's, as shown to people and the chat Model. Absent from snapshots
+	// stored before Metadata existed.
+	Metadata []MetadataValue `json:"metadata,omitempty"`
 }
 
 var ErrNotFound = errors.New("not found")
@@ -307,32 +316,106 @@ func (s *Service) DropVectors(ctx context.Context, kbID uuid.UUID) error {
 	return s.vectors.DropKnowledgeBase(ctx, kbID)
 }
 
-// ListDocuments returns up to limit Documents (clamped to 1..200) after cursor, oldest
-// first, only those in status when set, and the cursor of the next page.
-func (s *Service) ListDocuments(ctx context.Context, kbID uuid.UUID, status *string, cursor *uuid.UUID, limit int) ([]Document, *uuid.UUID, error) {
-	if _, err := s.Get(ctx, kbID); err != nil {
+// DocumentQuery selects a page of a Knowledge Base's Documents.
+type DocumentQuery struct {
+	Status   *string
+	Filters  []string // each `key:op:value`, see documentFilter; all must hold
+	Search   string   // case-insensitive substring of the title, filename or a text Metadata value
+	TimeZone string   // IANA name whose days the created_at and updated_at filters compare; "" is UTC
+	Cursor   *uuid.UUID
+	Limit    int // clamped to 1..200
+}
+
+// ListDocuments returns a page of the Knowledge Base's Documents matching q, oldest first, and
+// the cursor of the next page. This is the one query built by hand (ADR 0005).
+func (s *Service) ListDocuments(ctx context.Context, kbID uuid.UUID, q DocumentQuery) ([]Document, *uuid.UUID, error) {
+	fields, err := s.Fields(ctx, kbID)
+	if err != nil {
 		return nil, nil, err
 	}
-	limit = min(max(limit, 1), 200)
-	rows, err := s.q.ListDocuments(ctx, db.ListDocumentsParams{KbID: kbID, Status: status, Cursor: cursor, Lim: int32(limit + 1)})
+	var errs []FieldError
+	tz := cmp.Or(q.TimeZone, "UTC")
+	if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
+		errs = append(errs, FieldError{"tz", "invalid_option", "tz must be an IANA time zone name, such as Europe/Moscow"})
+		tz = "UTC"
+	}
+	args := []any{kbID}
+	arg := func(v any) string { args = append(args, v); return "$" + strconv.Itoa(len(args)) }
+	conds := []string{"d.kb_id = $1"}
+	if q.Status != nil {
+		conds = append(conds, "d.status = "+arg(*q.Status))
+	}
+	if q.Cursor != nil {
+		conds = append(conds, "d.id > "+arg(*q.Cursor))
+	}
+	if search := strings.TrimSpace(q.Search); search != "" {
+		var textKeys []string
+		for _, f := range fields {
+			if f.Type == "text" {
+				textKeys = append(textKeys, f.Key)
+			}
+		}
+		p := arg("%" + escapeLike(search) + "%")
+		conds = append(conds, "(d.title ILIKE "+p+" OR d.file_name ILIKE "+p+
+			" OR EXISTS (SELECT 1 FROM jsonb_each_text(d.metadata) m WHERE m.key = ANY ("+arg(textKeys)+"::text[]) AND m.value ILIKE "+p+"))")
+	}
+	for _, f := range q.Filters {
+		cond, fe := documentFilter(fields, f, tz, arg)
+		if fe != nil {
+			errs = append(errs, *fe)
+			continue
+		}
+		conds = append(conds, cond)
+	}
+	if len(errs) > 0 {
+		return nil, nil, ValidationError{errs}
+	}
+	limit := min(max(q.Limit, 1), 200)
+	sql := `SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
+       d.external_id, d.metadata, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
+FROM documents d WHERE ` + strings.Join(conds, " AND ") + " ORDER BY d.id LIMIT " + arg(limit+1)
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing documents: %w", err)
+	}
+	rs, err := pgx.CollectRows(rows, pgx.RowToStructByName[documentRow])
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing documents: %w", err)
 	}
 	var next *uuid.UUID
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = &rows[limit-1].ID
+	if len(rs) > limit {
+		rs = rs[:limit]
+		next = &rs[limit-1].ID
 	}
-	out := make([]Document, len(rows))
-	for i, r := range rows {
-		out[i] = toDocument(db.GetDocumentRow(r))
+	docs := make([]Document, len(rs))
+	for i, r := range rs {
+		if docs[i], err = toDocument(db.GetDocumentRow(r)); err != nil {
+			return nil, nil, err
+		}
 	}
-	return out, next, nil
+	return docs, next, nil
 }
 
-// CreateTextDocument stores a raw-text Document as queued and enqueues its indexing in
-// the same transaction.
-func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title, text string) (Document, error) {
+// documentRow is a row of ListDocuments, decoded by column name.
+type documentRow struct {
+	ID          uuid.UUID `db:"id"`
+	KbID        uuid.UUID `db:"kb_id"`
+	Title       string    `db:"title"`
+	ContentHash []byte    `db:"content_hash"`
+	FileName    *string   `db:"file_name"`
+	FileSize    *int64    `db:"file_size"`
+	Status      string    `db:"status"`
+	Error       *string   `db:"error"`
+	CreatedAt   time.Time `db:"created_at"`
+	UpdatedAt   time.Time `db:"updated_at"`
+	ExternalID  *string   `db:"external_id"`
+	Metadata    []byte    `db:"metadata"`
+	ChunkCount  int64     `db:"chunk_count"`
+}
+
+// CreateTextDocument stores a raw-text Document with its Metadata, and enqueues its indexing in
+// the same transaction; without a required value it is needs_metadata and waits.
+func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title, text string, metadata map[string]any) (Document, error) {
 	title = strings.TrimSpace(title)
 	var fields []FieldError
 	if title == "" {
@@ -341,26 +424,53 @@ func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title,
 	if strings.TrimSpace(text) == "" {
 		fields = append(fields, FieldError{"text", "required", "text must not be blank"})
 	}
-	if len(fields) > 0 {
-		return Document{}, ValidationError{fields}
+	schema, err := s.Fields(ctx, kbID)
+	if err != nil {
+		return Document{}, err
+	}
+	if _, errs := checkMetadata(schema, metadata); len(fields)+len(errs) > 0 {
+		return Document{}, ValidationError{append(fields, errs...)}
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Document{}, fmt.Errorf("generating the document id: %w", err)
 	}
-	if err := s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text)}, IndexDocumentArgs{id}); err != nil {
+	if err := s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text)}, metadata, false); err != nil {
 		return Document{}, err
 	}
 	return s.GetDocument(ctx, id)
 }
 
-// insertDocument creates a queued Document and enqueues job, its indexing or transcription,
-// in one transaction. A Document with the same content in the Knowledge Base makes it
-// ErrDuplicate; the unique index decides, so of two concurrent identical uploads exactly one wins.
-func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams, job river.JobArgs) error {
+// insertDocument creates a Document with metadata, checked against the schema it commits
+// under, and enqueues its next job in one transaction: transcription for audio, else indexing,
+// or none when a required value is missing (it is needs_metadata). A Document with the same
+// content in the Knowledge Base makes it ErrDuplicate; the unique index decides, so of two
+// concurrent identical uploads exactly one wins.
+func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams, metadata map[string]any, audio bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		_, err := q.CreateDocument(ctx, p)
+		fields, err := lockedFields(ctx, q, p.KbID)
+		if err != nil {
+			return err
+		}
+		clean, errs := checkMetadata(fields, metadata)
+		if len(errs) > 0 {
+			return ValidationError{errs}
+		}
+		maps.DeleteFunc(clean, func(_ string, v any) bool { return v == nil })
+		if p.Metadata, err = json.Marshal(clean); err != nil {
+			return err
+		}
+		var job river.JobArgs
+		switch p.Status = "queued"; {
+		case audio: // transcribed first either way; the index job holds it back
+			job = TranscribeDocumentArgs{p.ID}
+		case complete(fields, clean):
+			job = IndexDocumentArgs{p.ID}
+		default:
+			p.Status = "needs_metadata"
+		}
+		_, err = q.CreateDocument(ctx, p)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			existing, err := q.GetDocumentByContentHash(ctx, db.GetDocumentByContentHashParams{KbID: p.KbID, ContentHash: p.ContentHash})
@@ -372,6 +482,9 @@ func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams,
 			return ErrNotFound
 		case err != nil:
 			return fmt.Errorf("creating document: %w", err)
+		}
+		if job == nil {
+			return nil
 		}
 		if _, err := s.queue.InsertTx(ctx, tx, job, nil); err != nil {
 			return fmt.Errorf("enqueueing %s: %w", job.Kind(), err)
@@ -388,7 +501,7 @@ func (s *Service) GetDocument(ctx context.Context, id uuid.UUID) (Document, erro
 	if err != nil {
 		return Document{}, fmt.Errorf("loading document: %w", err)
 	}
-	return toDocument(r), nil
+	return toDocument(r)
 }
 
 // ListChunks returns up to limit Chunks (clamped to 1..500) after the position cursor, in
@@ -466,6 +579,14 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 	if err != nil {
 		return nil, fmt.Errorf("checking hits: %w", err)
 	}
+	fields, err := fieldsOf(ctx, s.q, kbIDs...)
+	if err != nil {
+		return nil, err
+	}
+	schemas := map[uuid.UUID][]Field{}
+	for _, f := range fields {
+		schemas[f.KnowledgeBaseID] = append(schemas[f.KnowledgeBaseID], f)
+	}
 	byID := make(map[uuid.UUID]db.ListReadyChunksRow, len(rows))
 	for _, r := range rows {
 		byID[r.ID] = r
@@ -480,7 +601,11 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 		for _, h := range list {
 			if r, ok := byID[h.ChunkID]; ok {
 				rank++
-				all = append(all, fused{Hit{r.ID, r.DocumentID, r.KbID, r.DocumentTitle, r.Text, h.Score, imageIDs(r.Text, r.ImageIds)}, 1 / float64(rrfK+rank)})
+				meta, err := display(schemas[r.KbID], r.Metadata)
+				if err != nil {
+					return nil, err
+				}
+				all = append(all, fused{Hit{r.ID, r.DocumentID, r.KbID, r.DocumentTitle, r.Text, h.Score, imageIDs(r.Text, r.ImageIds), meta}, 1 / float64(rrfK+rank)})
 			}
 		}
 	}
@@ -605,11 +730,30 @@ SELECT id, kb_id FROM failed`, InterruptedIndexingReason, InterruptedTranscripti
 	return int64(len(failed)), errors.Join(errs...)
 }
 
+// startIndexing runs StartIndexing under the schema lock, so its decision to hold the Document
+// back sees the same required fields as a schema change releasing it. ErrNotFound or
+// pgx.ErrNoRows when the Document or its Knowledge Base is gone.
+func (s *Service) startIndexing(ctx context.Context, id uuid.UUID) (doc db.StartIndexingRow, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		d, err := q.GetDocumentPayload(ctx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := lockedFields(ctx, q, d.KbID); err != nil {
+			return err
+		}
+		doc, err = q.StartIndexing(ctx, id)
+		return err
+	})
+	return doc, err
+}
+
 // index indexes the Document id, setting *kbID to its Knowledge Base once it has started.
 func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) error {
-	doc, err := s.q.StartIndexing(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // deleted since the job was enqueued
+	doc, err := s.startIndexing(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) || err == nil && doc.Status == "needs_metadata" {
+		return nil // deleted since the job was enqueued, or it waits for required Metadata
 	}
 	if err != nil {
 		return fmt.Errorf("starting indexing: %w", err)
@@ -703,9 +847,22 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 		return err
 	}
 
+	// The vectors carry the Metadata as of now; finishing re-syncs it if it changes meanwhile.
+	cur, err := s.q.GetDocumentPayload(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // deleted meanwhile
+	}
+	if err != nil {
+		return fmt.Errorf("loading metadata: %w", err)
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(cur.Metadata, &metadata); err != nil {
+		return fmt.Errorf("decoding metadata: %w", err)
+	}
 	keep := make([]uuid.UUID, len(points))
-	for i, pt := range points {
-		keep[i] = pt.ChunkID
+	for i := range points {
+		points[i].Metadata = metadata
+		keep[i] = points[i].ChunkID
 	}
 	err = s.vectors.Upsert(ctx, doc.KbID, points)
 	if err == nil {
@@ -717,7 +874,32 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	if err != nil {
 		return err
 	}
-	return s.q.FinishIndexing(ctx, db.FinishIndexingParams{ID: id, Status: "ready"})
+	return s.finishIndexed(ctx, doc.KbID, id, cur.Metadata)
+}
+
+// finishIndexed makes the indexed Document ready, or needs_metadata when a required field was
+// added meanwhile, under the schema lock. If its Metadata changed since its vectors were written
+// with indexed, a payload sync follows: a sync that ran meanwhile may have been overwritten.
+func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, indexed []byte) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if _, err := lockedFields(ctx, q, kbID); errors.Is(err, ErrNotFound) {
+			return nil // the Knowledge Base was deleted meanwhile
+		} else if err != nil {
+			return err
+		}
+		r, err := q.FinishIndexed(ctx, db.FinishIndexedParams{ID: id, IndexedMetadata: indexed})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // deleted, or failed by the interrupted-work sweep
+		}
+		if err != nil {
+			return fmt.Errorf("finishing indexing: %w", err)
+		}
+		if r.Changed || r.Status == "needs_metadata" { // the vectors were written searchable
+			return s.enqueue(ctx, tx, []uuid.UUID{id}, nil)
+		}
+		return nil
+	})
 }
 
 // refused reports whether the provider refused a request for good: retrying won't help.
@@ -828,10 +1010,14 @@ func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) Know
 	}
 }
 
-func toDocument(r db.GetDocumentRow) Document {
-	return Document{
+func toDocument(r db.GetDocumentRow) (Document, error) {
+	d := Document{
 		ID: r.ID, KnowledgeBaseID: r.KbID, Title: r.Title, Status: r.Status, Error: r.Error,
 		ChunkCount: int(r.ChunkCount), ContentHash: hex.EncodeToString(r.ContentHash), FileName: r.FileName, FileSize: r.FileSize,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		ExternalID: r.ExternalID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
+	if err := json.Unmarshal(r.Metadata, &d.Metadata); err != nil {
+		return Document{}, fmt.Errorf("decoding metadata of %s: %w", r.ID, err)
+	}
+	return d, nil
 }

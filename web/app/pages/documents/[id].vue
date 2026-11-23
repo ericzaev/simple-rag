@@ -1,9 +1,13 @@
 <script setup lang="ts">
-// A Document: status, error and its Chunks in text order. Editing and disabling Chunks come later.
+import { z } from 'zod'
+
+// A Document: status, error, its Chunks in text order, its Metadata (a form built from the Knowledge
+// Base's schema) and System Fields. Editing and disabling Chunks come later.
 definePageMeta({ layout: 'admin' })
 
 const { t, locale } = useI18n()
 const api = useApi()
+const toast = useToast()
 const route = useRoute()
 const id = route.params.id as string
 const showError = useApiErrors()
@@ -52,10 +56,42 @@ async function loadChunks(cursor?: number) {
   if (cursor === undefined) chunksFailed.value = true
 }
 
+// The Metadata form holds the values as edited; save sends only what changed meaning (metadataPatch).
+const fields = ref<MetadataField[]>([])
+const fieldsFailed = ref(false)
+// The form's names are `metadata.<key>`, the server's 422 paths, so the values sit under `metadata`.
+const meta = reactive({ metadata: {} as Record<string, unknown> })
+const metaSchema = computed(() => z.object({ metadata: metadataSchema(fields.value, t) }))
+const metaForm = useTemplateRef('metaForm')
+async function loadFields(kbId: string) {
+  fieldsFailed.value = false
+  const { data } = await api.GET('/api/knowledge-bases/{id}/metadata-fields', { params: { path: { id: kbId } } }).catch(() => ({ data: undefined }))
+  if (data) fields.value = data.items
+  else fieldsFailed.value = true
+}
+// Required values the form is about to remove: allowed, but the Document then waits as needs_metadata.
+const clearing = computed(() => fields.value.filter(f => f.required && f.key in (doc.value?.metadata ?? {}) && isBlank(meta.metadata[f.key])))
+// Required fields without a value: why the Document is needs_metadata.
+const missing = computed(() => fields.value.filter(f => f.required && !(f.key in (doc.value?.metadata ?? {}))))
+
+async function saveMeta() {
+  const d = doc.value!
+  const { data, error } = await api.PATCH('/api/documents/{id}', {
+    params: { path: { id } },
+    body: { metadata: metadataPatch(fields.value, meta.metadata, d.metadata) },
+  })
+  if (!data) return showError(error, metaForm.value ?? undefined)
+  doc.value = data
+  meta.metadata = { ...data.metadata }
+  toast.add({ color: 'success', title: t('metadata.saved') })
+}
+
 await load()
 if (doc.value) {
+  meta.metadata = { ...doc.value.metadata }
   await Promise.all([
     loadChunks(),
+    loadFields(doc.value.knowledge_base_id),
     // Only for the breadcrumb; the page works without it.
     api.GET('/api/knowledge-bases/{id}', { params: { path: { id: doc.value.knowledge_base_id } } }).then(r => (kbName.value = r.data?.name), () => {}),
   ])
@@ -64,7 +100,8 @@ if (doc.value) {
 const audio = computed(() => isAudio(doc.value?.file_name ?? null))
 useHead({ title: () => doc.value?.title ?? t('documents.title') })
 
-// Never shown as done before the server says so: poll until ready or failed, then read the Chunks.
+// Never shown as done before the server says so: poll until ready, failed or needs_metadata, then read the Chunks.
+// Polling replaces only the Document, not the Metadata being edited.
 usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
   const { data } = await api.GET('/api/documents/{id}', { params: { path: { id } } })
   if (!data) return
@@ -122,6 +159,16 @@ usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
         class="mt-5"
         role="alert"
       />
+      <UAlert
+        v-if="doc.status === 'needs_metadata'"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        :title="t('metadata.needs.title')"
+        :description="missing.length ? t('metadata.needs.missing', { fields: missing.map(f => f.label).join(', ') }) : undefined"
+        class="mt-5"
+        role="status"
+      />
 
       <div class="mt-6 flex flex-wrap items-start gap-6">
         <UCard variant="outline" class="min-w-0 flex-[999_1_600px]">
@@ -143,7 +190,7 @@ usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
             role="alert"
           />
           <p v-else-if="!chunks.length" class="py-4 text-center text-muted">
-            {{ inProgress(doc.status) ? t(audio ? 'chunks.pendingAudio' : 'chunks.pending') : t('chunks.empty') }}
+            {{ inProgress(doc.status) ? t(audio ? 'chunks.pendingAudio' : 'chunks.pending') : doc.status === 'needs_metadata' ? t('chunks.waitingMetadata') : t('chunks.empty') }}
           </p>
           <div v-else class="flex flex-col gap-3">
             <article v-for="c in chunks" :key="c.id" class="rounded-md border border-default bg-card">
@@ -159,25 +206,65 @@ usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
           </div>
         </UCard>
 
-        <UCard variant="outline" class="min-w-0 flex-[1_1_340px]" :ui="{ body: 'p-0 sm:p-0' }">
-          <template #header>
-            <h2 class="text-base font-medium text-highlighted">{{ t('documents.systemFields') }}</h2>
-          </template>
-          <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
-            <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">title</dt>
-            <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">{{ doc.title }}</dd>
-            <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">filename</dt>
-            <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">{{ doc.file_name ?? '—' }}</dd>
-            <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">created_at</dt>
-            <dd class="border-t border-default px-3.5 py-2">{{ when(doc.created_at) }}</dd>
-            <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">updated_at</dt>
-            <dd class="border-t border-default px-3.5 py-2">{{ when(doc.updated_at) }}</dd>
-            <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">content_hash</dt>
-            <dd class="min-w-0 border-t border-default px-3.5 py-2">
-              <code class="block truncate font-mono text-xs" :title="doc.content_hash">{{ doc.content_hash }}</code>
-            </dd>
-          </dl>
-        </UCard>
+        <div class="flex min-w-0 flex-[1_1_340px] flex-col gap-6">
+          <UCard variant="outline">
+            <template #header>
+              <h2 class="text-base font-medium text-highlighted">{{ t('metadata.title') }}</h2>
+            </template>
+            <UAlert
+              v-if="fieldsFailed"
+              color="error"
+              variant="subtle"
+              icon="i-lucide-circle-alert"
+              :description="t('metadata.loadFailed')"
+              :actions="[{ label: t('common.retry'), color: 'neutral', variant: 'outline', onClick: () => loadFields(doc!.knowledge_base_id) }]"
+              role="alert"
+            />
+            <p v-else-if="!fields.length" class="text-[13px] text-muted">
+              {{ t('metadata.noneInKb') }}
+              <ULink :to="`/knowledge-bases/${doc.knowledge_base_id}/metadata-fields`" raw class="link">{{ t('metadata.addFields') }}</ULink>
+            </p>
+            <UForm v-else ref="metaForm" novalidate :schema="metaSchema" :state="meta" class="flex flex-col gap-[18px]" @submit="saveMeta">
+              <MetadataFields :fields="fields" :state="meta.metadata" />
+              <UAlert
+                v-if="clearing.length"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :description="t('metadata.removesRequired', { fields: clearing.map(f => f.label).join(', ') })"
+                role="status"
+              />
+              <div>
+                <UButton type="submit" loading-auto>{{ t('metadata.save') }}</UButton>
+              </div>
+            </UForm>
+          </UCard>
+
+          <UCard variant="outline" :ui="{ body: 'p-0 sm:p-0' }">
+            <template #header>
+              <h2 class="text-base font-medium text-highlighted">{{ t('documents.systemFields') }}</h2>
+            </template>
+            <dl class="grid grid-cols-[130px_minmax(0,1fr)] text-[13px]">
+              <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">title</dt>
+              <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">{{ doc.title }}</dd>
+              <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">filename</dt>
+              <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">{{ doc.file_name ?? '—' }}</dd>
+              <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">external_id</dt>
+              <dd class="min-w-0 break-words border-t border-default px-3.5 py-2">
+                <template v-if="doc.external_id">{{ doc.external_id }}</template>
+                <span v-else class="text-muted">—</span>
+              </dd>
+              <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">created_at</dt>
+              <dd class="border-t border-default px-3.5 py-2">{{ when(doc.created_at) }}</dd>
+              <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">updated_at</dt>
+              <dd class="border-t border-default px-3.5 py-2">{{ when(doc.updated_at) }}</dd>
+              <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">content_hash</dt>
+              <dd class="min-w-0 border-t border-default px-3.5 py-2">
+                <code class="block truncate font-mono text-xs" :title="doc.content_hash">{{ doc.content_hash }}</code>
+              </dd>
+            </dl>
+          </UCard>
+        </div>
       </div>
     </template>
   </div>

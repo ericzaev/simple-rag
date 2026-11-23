@@ -35,8 +35,7 @@ async function accept(e: FormSubmitEvent<{ password: string }>) {
   else showError(error, form.value ?? undefined)
 }
 
-const isTokenError = (error: unknown) =>
-  !!error && typeof error === 'object' && 'errors' in error && Array.isArray(error.errors) && error.errors.some(e => e?.field === 'token')
+const isTokenError = (error: unknown) => !!fieldErrors(error)?.some(e => e.field === 'token')
 </script>
 
 <template>

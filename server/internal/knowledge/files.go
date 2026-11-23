@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
 
 	"rag-assistant/server/internal/db"
 	"rag-assistant/server/internal/extract"
@@ -25,8 +24,10 @@ import (
 // and creates it as a queued Document. A file's text is extracted and indexed by the index
 // job; audio is first transcribed by the transcribe job, with the Knowledge Base's
 // speech-to-text Model, within that Model's max file size.
+// metadata is checked before r is read; without a required value a file Document is
+// needs_metadata and waits, while audio is transcribed first.
 // r's errors are returned wrapped, so a size limit it enforces reaches the caller.
-func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name string, r io.Reader) (Document, error) {
+func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name string, metadata map[string]any, r io.Reader) (Document, error) {
 	name = strings.TrimSpace(name)
 	audio := provider.IsAudio(name)
 	switch {
@@ -38,6 +39,13 @@ func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name strin
 	kb, err := s.Get(ctx, kbID)
 	if err != nil {
 		return Document{}, err
+	}
+	fields, err := fieldsOf(ctx, s.q, kbID)
+	if err != nil {
+		return Document{}, err
+	}
+	if _, errs := checkMetadata(fields, metadata); len(errs) > 0 {
+		return Document{}, ValidationError{errs}
 	}
 	var stt provider.Model // the speech-to-text Model when the file is audio
 	if audio {
@@ -70,11 +78,7 @@ func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name strin
 		err = provider.FileTooLargeError{Model: stt.Name, Size: size, Limit: *stt.MaxFileSizeBytes}
 	}
 	if err == nil {
-		var job river.JobArgs = IndexDocumentArgs{id}
-		if audio {
-			job = TranscribeDocumentArgs{id}
-		}
-		err = s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: name, ContentHash: hash, FileName: &name, FileSize: &size}, job)
+		err = s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: name, ContentHash: hash, FileName: &name, FileSize: &size}, metadata, audio)
 	}
 	if err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {

@@ -146,7 +146,12 @@
     "too_long": "Too long",
     "out_of_range": "Out of range",
     "invalid": "Invalid value",
-    "not_applicable": "Does not apply to this model type"
+    "not_applicable": "Does not apply to this model type",
+    "reserved": "This key belongs to a System Field",
+    "taken": "This key is already taken",
+    "immutable": "Cannot be changed",
+    "in_use": "Used by Documents — cannot be removed",
+    "invalid_date": "Invalid date"
   },
   "errors": {
     "invalid_credentials": "Wrong email or password.",
@@ -176,7 +181,9 @@
     "loadMore": "Show more",
     "today": "today, {time}",
     "yesterday": "yesterday, {time}",
-    "delete": "Delete"
+    "delete": "Delete",
+    "yes": "Yes",
+    "no": "No"
   },
   "chat": {
     "title": "Chat",
@@ -531,7 +538,7 @@
     "loadOneFailed": "Could not load the Document.",
     "notFound": "Document not found: it may have been deleted.",
     "empty": "No Documents yet",
-    "emptyFiltered": "No Documents with this status",
+    "emptyFiltered": "No Documents match the search and filters",
     "allStatuses": "All statuses",
     "addText": "Add text",
     "shown": "Shown: {n}",
@@ -582,12 +589,53 @@
       },
       "audioLimit": "The Model “{model}” takes audio up to {size}. Audio is never split.",
       "noSpeechModel": "The Knowledge Base has no speech-to-text Model.",
-      "openSettings": "Choose in settings"
+      "openSettings": "Choose in settings",
+      "choose": "Choose files",
+      "metadataHint": "The values apply to every file you choose. Without the required fields a Document gets the status “Needs metadata”."
     },
     "openExisting": "Open Document",
     "failedAudio": "Processing the audio failed",
     "transcript": "Transcript",
-    "transcriptHint": "Text recognized from the audio by the speech-to-text Model, by Chunk."
+    "transcriptHint": "Text recognized from the audio by the speech-to-text Model, by Chunk.",
+    "waitingMetadata": "Some Documents are waiting for required fields and are not searchable.",
+    "showWaiting": "Show",
+    "select": {
+      "all": "Select all",
+      "one": "Select “{title}”",
+      "count": "Selected: {n}"
+    },
+    "filter": {
+      "add": "Filter",
+      "field": "Field",
+      "op": "Condition",
+      "value": "Value",
+      "apply": "Add",
+      "active": "Filters",
+      "remove": "Remove filter “{text}”",
+      "clear": "Clear filters",
+      "ops": {
+        "eq": "=",
+        "contains": "contains",
+        "gt": ">",
+        "gte": "≥",
+        "lt": "<",
+        "lte": "≤"
+      }
+    },
+    "bulk": {
+      "open": "Set field ({n})",
+      "title": "Set a field on the selected Documents",
+      "description": "The value is written to every selected Document: {n}.",
+      "field": "Field",
+      "value": "Value",
+      "blankHint": "An empty value removes the field from the selected Documents.",
+      "apply": "Apply",
+      "failed": "No Document was changed",
+      "done": "Field “{label}” updated on {n} Documents",
+      "notFound": "Document “{title}” is not in this Knowledge Base — reload the list."
+    },
+    "search": "Title, file or field value",
+    "searchLabel": "Search Documents"
   },
   "chunks": {
     "title": "Chunks",
@@ -596,7 +644,8 @@
     "empty": "No Chunks",
     "n": "Chunk {n}",
     "tokens": "{n} tokens",
-    "pendingAudio": "Chunks appear after transcribing and indexing."
+    "pendingAudio": "Chunks appear after transcribing and indexing.",
+    "waitingMetadata": "Chunks appear once the required Metadata fields are filled in."
   },
   "images": {
     "alt": "Image from the document",
@@ -605,5 +654,86 @@
     "unavailable": "Image unavailable",
     "more": "{n} more images",
     "less": "Collapse images"
+  },
+  "metadata": {
+    "title": "Metadata",
+    "save": "Save",
+    "saved": "Metadata saved",
+    "loadFailed": "Could not load the Metadata Fields.",
+    "noneInKb": "This Knowledge Base has no Metadata Fields.",
+    "addFields": "Add fields",
+    "needs": {
+      "title": "Fill in the required fields — the Document is indexed after that",
+      "missing": "Missing: {fields}."
+    },
+    "unset": "not set",
+    "clear": "Clear",
+    "clearValue": "Clear “{label}”",
+    "schemaNote": "Schema changes update only the Qdrant payload — embeddings are not recomputed. A new required field moves existing Documents to “Needs metadata”.",
+    "add": "Field",
+    "empty": "No Metadata Fields yet",
+    "actions": "Actions",
+    "edit": "Edit field “{label}”",
+    "newTitle": "New field",
+    "editTitle": "Field “{label}”",
+    "closeEditor": "Close the editor",
+    "fields": {
+      "label": "Label",
+      "key": "Key",
+      "type": "Type",
+      "required": "Required",
+      "options": "Options"
+    },
+    "keyHint": "Latin letters, digits and “_”, starting with a letter. Cannot be changed after creation",
+    "keyFormat": "Only a–z, 0–9 and _, starting with a letter",
+    "keyFixed": "Used in the API and filters — cannot be changed",
+    "typeFixed": "The type cannot change: delete the field and create a new one",
+    "optionsLegend": "Options: key · label",
+    "optionKey": "Option key",
+    "optionLabel": "Label of option {key}",
+    "optionLabelPlaceholder": "Label",
+    "removeOption": "Remove option {key}",
+    "addOption": "Option",
+    "create": "Create",
+    "delete": "Delete field",
+    "deleteTitle": "Delete field “{label}”?",
+    "deleteBody": "Deletes the field and its values on every Document. The Qdrant payload is updated without recomputing embeddings. This cannot be undone.",
+    "created": "Field “{label}” created",
+    "updated": "Field “{label}” saved",
+    "deleted": "Field “{label}” deleted",
+    "systemTitle": "System Fields",
+    "systemHint": "Every Document has them; read-only, available in filters. These keys are taken.",
+    "description": "Description",
+    "system": {
+      "title": "Document title",
+      "filename": "File name",
+      "created_at": "Created",
+      "updated_at": "Updated",
+      "external_id": "ID in an outside system"
+    },
+    "types": {
+      "text": "text — string",
+      "number": "number — number",
+      "date": "date — date",
+      "select": "select — one option",
+      "multi_select": "multi_select — several options",
+      "boolean": "boolean — yes / no"
+    },
+    "systemNames": {
+      "title": "Title",
+      "filename": "File name",
+      "created_at": "Created",
+      "updated_at": "Updated",
+      "external_id": "External ID"
+    },
+    "typeNames": {
+      "text": "Text",
+      "number": "Number",
+      "date": "Date",
+      "select": "One option",
+      "multi_select": "Several options",
+      "boolean": "Yes / no"
+    },
+    "removesRequired": "Without the required fields ({fields}) the Document gets the status “Needs metadata” and leaves search until they are filled."
   }
 }

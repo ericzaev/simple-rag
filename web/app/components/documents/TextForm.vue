@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { FormSubmitEvent } from '@nuxt/ui'
 
 // Add a raw-text Document. Mounted per opening (v-if in the parent), so state starts fresh.
-const props = defineProps<{ knowledgeBaseId: string }>()
+const props = defineProps<{ knowledgeBaseId: string, fields: MetadataField[] }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ added: [doc: KbDocument] }>()
 
@@ -16,15 +16,17 @@ const showError = useApiErrors()
 const schema = computed(() => z.object({
   title: z.string().trim().min(1, t('validation.required')).max(500, t('validation.too_long')),
   text: z.string().refine(s => s.trim() !== '', t('validation.required')).refine(s => s.length <= 1_000_000, t('validation.too_long')),
+  metadata: metadataSchema(props.fields, t),
 }))
 type State = z.output<typeof schema.value>
-const state = reactive({ title: '', text: '' })
+// Metadata blanks are left out of the request, as on upload.
+const state = reactive({ title: '', text: '', metadata: {} as Record<string, unknown> })
 const form = useTemplateRef('form')
 const duplicateId = ref<string>()
 watch(() => state.text, () => (duplicateId.value = undefined))
 
 async function save(e: FormSubmitEvent<State>) {
-  const { data, error } = await api.POST('/api/knowledge-bases/{id}/documents', { params: { path: { id: props.knowledgeBaseId } }, body: e.data })
+  const { data, error } = await api.POST('/api/knowledge-bases/{id}/documents', { params: { path: { id: props.knowledgeBaseId } }, body: { title: e.data.title, text: e.data.text, metadata: filledMetadata(props.fields, state.metadata) } })
   if (!data) {
     duplicateId.value = duplicateOf(error)
     if (duplicateId.value) form.value?.setErrors([{ name: 'text', message: t('errors.duplicate') }])
@@ -51,6 +53,10 @@ async function save(e: FormSubmitEvent<State>) {
             <ULink v-if="duplicateId" :to="`/documents/${duplicateId}`" raw class="link">{{ t('documents.openExisting') }}</ULink>
           </template>
         </UFormField>
+        <template v-if="fields.length">
+          <h3 class="text-sm font-medium text-highlighted">{{ t('metadata.title') }}</h3>
+          <MetadataFields :fields="fields" :state="state.metadata" />
+        </template>
         <div class="flex justify-end gap-2">
           <UButton color="neutral" variant="outline" @click="open = false">{{ t('common.cancel') }}</UButton>
           <UButton type="submit" loading-auto>{{ t('documents.textForm.submit') }}</UButton>

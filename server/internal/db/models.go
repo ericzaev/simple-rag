@@ -66,6 +66,7 @@ type Document struct {
 	ExternalID  *string
 	FileName    *string
 	FileSize    *int64
+	Metadata    []byte
 }
 
 type Image struct {
@@ -110,6 +111,18 @@ type Message struct {
 	GenerationMs     *int32
 	Feedback         *string
 	UpdatedAt        time.Time
+}
+
+type MetadataField struct {
+	ID        uuid.UUID
+	KbID      uuid.UUID
+	Key       string
+	Label     string
+	Type      string
+	Required  bool
+	Options   []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Model struct {

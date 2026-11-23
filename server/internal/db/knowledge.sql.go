@@ -12,9 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const countDocumentsWithMetadata = `-- name: CountDocumentsWithMetadata :one
+SELECT count(*) FROM documents WHERE kb_id = $1 AND metadata @> $2::jsonb
+`
+
+type CountDocumentsWithMetadataParams struct {
+	KbID  uuid.UUID
+	Value []byte
+}
+
+// How many of the Knowledge Base's Documents hold the value: {"key": "opt"} for select,
+// {"key": ["opt"]} for multi_select.
+func (q *Queries) CountDocumentsWithMetadata(ctx context.Context, arg CountDocumentsWithMetadataParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDocumentsWithMetadata, arg.KbID, arg.Value)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createDocument = `-- name: CreateDocument :one
-INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size, status, metadata)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (kb_id, content_hash) WHERE external_id IS NULL AND status <> 'failed' DO NOTHING
 RETURNING id
 `
@@ -27,6 +45,8 @@ type CreateDocumentParams struct {
 	ContentHash []byte
 	FileName    *string
 	FileSize    *int64
+	Status      string
+	Metadata    []byte
 }
 
 // No row when a Document without External ID, and not failed, has the same content_hash in the Knowledge Base.
@@ -39,6 +59,8 @@ func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) 
 		arg.ContentHash,
 		arg.FileName,
 		arg.FileSize,
+		arg.Status,
+		arg.Metadata,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -83,6 +105,46 @@ func (q *Queries) CreateKnowledgeBase(ctx context.Context, arg CreateKnowledgeBa
 	return id, err
 }
 
+const createMetadataField = `-- name: CreateMetadataField :one
+INSERT INTO metadata_fields (kb_id, key, label, type, required, options)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (kb_id, key) DO NOTHING
+RETURNING id, kb_id, key, label, type, required, options, created_at, updated_at
+`
+
+type CreateMetadataFieldParams struct {
+	KbID     uuid.UUID
+	Key      string
+	Label    string
+	Type     string
+	Required bool
+	Options  []byte
+}
+
+func (q *Queries) CreateMetadataField(ctx context.Context, arg CreateMetadataFieldParams) (MetadataField, error) {
+	row := q.db.QueryRow(ctx, createMetadataField,
+		arg.KbID,
+		arg.Key,
+		arg.Label,
+		arg.Type,
+		arg.Required,
+		arg.Options,
+	)
+	var i MetadataField
+	err := row.Scan(
+		&i.ID,
+		&i.KbID,
+		&i.Key,
+		&i.Label,
+		&i.Type,
+		&i.Required,
+		&i.Options,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const deleteChunksFrom = `-- name: DeleteChunksFrom :exec
 DELETE FROM chunks WHERE document_id = $1 AND position >= $2
 `
@@ -118,6 +180,51 @@ func (q *Queries) DeleteKnowledgeBase(ctx context.Context, id uuid.UUID) (int64,
 	return result.RowsAffected(), nil
 }
 
+const deleteMetadataField = `-- name: DeleteMetadataField :execrows
+DELETE FROM metadata_fields WHERE kb_id = $1 AND key = $2
+`
+
+type DeleteMetadataFieldParams struct {
+	KbID uuid.UUID
+	Key  string
+}
+
+func (q *Queries) DeleteMetadataField(ctx context.Context, arg DeleteMetadataFieldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMetadataField, arg.KbID, arg.Key)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const finishIndexed = `-- name: FinishIndexed :one
+UPDATE documents d SET
+    status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+                  THEN 'ready' ELSE 'needs_metadata' END,
+    error = NULL, updated_at = now()
+WHERE d.id = $1 AND d.status = 'indexing'
+RETURNING d.status, d.metadata <> $2::jsonb AS changed
+`
+
+type FinishIndexedParams struct {
+	ID              uuid.UUID
+	IndexedMetadata []byte
+}
+
+type FinishIndexedRow struct {
+	Status  string
+	Changed bool
+}
+
+// An indexed Document becomes ready, or needs_metadata when a required field was added while
+// it was indexed. changed: its Metadata is no longer what its vectors were written with.
+func (q *Queries) FinishIndexed(ctx context.Context, arg FinishIndexedParams) (FinishIndexedRow, error) {
+	row := q.db.QueryRow(ctx, finishIndexed, arg.ID, arg.IndexedMetadata)
+	var i FinishIndexedRow
+	err := row.Scan(&i.Status, &i.Changed)
+	return i, err
+}
+
 const finishIndexing = `-- name: FinishIndexing :exec
 UPDATE documents SET status = $1, error = $2, updated_at = now()
 WHERE id = $3
@@ -136,6 +243,7 @@ func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) 
 
 const getDocument = `-- name: GetDocument :one
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
+       d.external_id, d.metadata,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.id = $1
@@ -152,6 +260,8 @@ type GetDocumentRow struct {
 	Error       *string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ExternalID  *string
+	Metadata    []byte
 	ChunkCount  int64
 }
 
@@ -169,6 +279,8 @@ func (q *Queries) GetDocument(ctx context.Context, id uuid.UUID) (GetDocumentRow
 		&i.Error,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExternalID,
+		&i.Metadata,
 		&i.ChunkCount,
 	)
 	return i, err
@@ -188,6 +300,24 @@ func (q *Queries) GetDocumentByContentHash(ctx context.Context, arg GetDocumentB
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getDocumentPayload = `-- name: GetDocumentPayload :one
+SELECT kb_id, status, metadata FROM documents WHERE id = $1
+`
+
+type GetDocumentPayloadRow struct {
+	KbID     uuid.UUID
+	Status   string
+	Metadata []byte
+}
+
+// What the payload sync needs, or no row when the Document is gone.
+func (q *Queries) GetDocumentPayload(ctx context.Context, id uuid.UUID) (GetDocumentPayloadRow, error) {
+	row := q.db.QueryRow(ctx, getDocumentPayload, id)
+	var i GetDocumentPayloadRow
+	err := row.Scan(&i.KbID, &i.Status, &i.Metadata)
+	return i, err
 }
 
 const getImage = `-- name: GetImage :one
@@ -273,6 +403,23 @@ func (q *Queries) GetKnowledgeBaseByName(ctx context.Context, name string) (uuid
 	return id, err
 }
 
+const holdIncompleteDocuments = `-- name: HoldIncompleteDocuments :exec
+UPDATE documents d SET status = 'needs_metadata', updated_at = now()
+WHERE d.kb_id = $1 AND d.id = ANY ($2::uuid[]) AND d.status = 'ready'
+  AND NOT d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+`
+
+type HoldIncompleteDocumentsParams struct {
+	KbID uuid.UUID
+	Ids  []uuid.UUID
+}
+
+// Holds back the given ready Documents whose required value was removed, keeping their Chunks and vectors.
+func (q *Queries) HoldIncompleteDocuments(ctx context.Context, arg HoldIncompleteDocumentsParams) error {
+	_, err := q.db.Exec(ctx, holdIncompleteDocuments, arg.KbID, arg.Ids)
+	return err
+}
+
 const listChunks = `-- name: ListChunks :many
 SELECT id, position, text, text_hash, token_count FROM chunks
 WHERE document_id = $1
@@ -321,25 +468,20 @@ func (q *Queries) ListChunks(ctx context.Context, arg ListChunksParams) ([]ListC
 	return items, nil
 }
 
-const listDocuments = `-- name: ListDocuments :many
+const listDocumentsByID = `-- name: ListDocumentsByID :many
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
+       d.external_id, d.metadata,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
-WHERE d.kb_id = $1
-  AND ($2::text IS NULL OR d.status = $2::text)
-  AND ($3::uuid IS NULL OR d.id > $3::uuid)
-ORDER BY d.id
-LIMIT $4
+WHERE d.kb_id = $1 AND d.id = ANY ($2::uuid[])
 `
 
-type ListDocumentsParams struct {
-	KbID   uuid.UUID
-	Status *string
-	Cursor *uuid.UUID
-	Lim    int32
+type ListDocumentsByIDParams struct {
+	KbID uuid.UUID
+	Ids  []uuid.UUID
 }
 
-type ListDocumentsRow struct {
+type ListDocumentsByIDRow struct {
 	ID          uuid.UUID
 	KbID        uuid.UUID
 	Title       string
@@ -350,23 +492,20 @@ type ListDocumentsRow struct {
 	Error       *string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ExternalID  *string
+	Metadata    []byte
 	ChunkCount  int64
 }
 
-func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]ListDocumentsRow, error) {
-	rows, err := q.db.Query(ctx, listDocuments,
-		arg.KbID,
-		arg.Status,
-		arg.Cursor,
-		arg.Lim,
-	)
+func (q *Queries) ListDocumentsByID(ctx context.Context, arg ListDocumentsByIDParams) ([]ListDocumentsByIDRow, error) {
+	rows, err := q.db.Query(ctx, listDocumentsByID, arg.KbID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDocumentsRow
+	var items []ListDocumentsByIDRow
 	for rows.Next() {
-		var i ListDocumentsRow
+		var i ListDocumentsByIDRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.KbID,
@@ -378,6 +517,8 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 			&i.Error,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ExternalID,
+			&i.Metadata,
 			&i.ChunkCount,
 		); err != nil {
 			return nil, err
@@ -438,8 +579,42 @@ func (q *Queries) ListKnowledgeBases(ctx context.Context) ([]ListKnowledgeBasesR
 	return items, nil
 }
 
+const listMetadataFields = `-- name: ListMetadataFields :many
+SELECT id, kb_id, key, label, type, required, options, created_at, updated_at FROM metadata_fields WHERE kb_id = ANY ($1::uuid[]) ORDER BY id
+`
+
+func (q *Queries) ListMetadataFields(ctx context.Context, kbIds []uuid.UUID) ([]MetadataField, error) {
+	rows, err := q.db.Query(ctx, listMetadataFields, kbIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MetadataField
+	for rows.Next() {
+		var i MetadataField
+		if err := rows.Scan(
+			&i.ID,
+			&i.KbID,
+			&i.Key,
+			&i.Label,
+			&i.Type,
+			&i.Required,
+			&i.Options,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReadyChunks = `-- name: ListReadyChunks :many
-SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id,
+SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
        ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
 WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready'
@@ -451,6 +626,7 @@ type ListReadyChunksRow struct {
 	DocumentID    uuid.UUID
 	DocumentTitle string
 	KbID          uuid.UUID
+	Metadata      []byte
 	ImageIds      []uuid.UUID
 }
 
@@ -472,6 +648,7 @@ func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListR
 			&i.DocumentID,
 			&i.DocumentTitle,
 			&i.KbID,
+			&i.Metadata,
 			&i.ImageIds,
 		); err != nil {
 			return nil, err
@@ -509,6 +686,204 @@ func (q *Queries) ListSearchSettings(ctx context.Context, ids []uuid.UUID) ([]Li
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockKnowledgeBaseForMetadata = `-- name: LockKnowledgeBaseForMetadata :one
+SELECT id FROM knowledge_bases WHERE id = $1 FOR SHARE
+`
+
+func (q *Queries) LockKnowledgeBaseForMetadata(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockKnowledgeBaseForMetadata, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const lockKnowledgeBaseForSchemaChange = `-- name: LockKnowledgeBaseForSchemaChange :one
+SELECT id FROM knowledge_bases WHERE id = $1 FOR UPDATE
+`
+
+// Schema changes take the Knowledge Base row FOR UPDATE and Metadata writes FOR SHARE, so a
+// write is always checked against the schema it commits under.
+func (q *Queries) LockKnowledgeBaseForSchemaChange(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockKnowledgeBaseForSchemaChange, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const patchMetadata = `-- name: PatchMetadata :many
+UPDATE documents SET metadata = jsonb_strip_nulls(metadata || $2::jsonb), updated_at = now()
+WHERE kb_id = $1 AND id = ANY ($3::uuid[])
+RETURNING id
+`
+
+type PatchMetadataParams struct {
+	KbID  uuid.UUID
+	Patch []byte
+	Ids   []uuid.UUID
+}
+
+// Merge-patches the Metadata of the Knowledge Base's Documents among ids (null removes a value).
+func (q *Queries) PatchMetadata(ctx context.Context, arg PatchMetadataParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, patchMetadata, arg.KbID, arg.Patch, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const releaseCompleteDocuments = `-- name: ReleaseCompleteDocuments :many
+UPDATE documents d SET
+    status = CASE WHEN EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id) THEN 'ready' ELSE 'queued' END,
+    updated_at = now()
+WHERE d.kb_id = $1 AND d.id = ANY ($2::uuid[]) AND d.status = 'needs_metadata'
+  AND d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+RETURNING d.id, d.status
+`
+
+type ReleaseCompleteDocumentsParams struct {
+	KbID uuid.UUID
+	Ids  []uuid.UUID
+}
+
+type ReleaseCompleteDocumentsRow struct {
+	ID     uuid.UUID
+	Status string
+}
+
+// Releases the given needs_metadata Documents that now have every required value: one with
+// Chunks has its vectors and is ready at once, one without is queued for indexing.
+func (q *Queries) ReleaseCompleteDocuments(ctx context.Context, arg ReleaseCompleteDocumentsParams) ([]ReleaseCompleteDocumentsRow, error) {
+	rows, err := q.db.Query(ctx, releaseCompleteDocuments, arg.KbID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReleaseCompleteDocumentsRow
+	for rows.Next() {
+		var i ReleaseCompleteDocumentsRow
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const releaseCompleteKnowledgeBase = `-- name: ReleaseCompleteKnowledgeBase :many
+UPDATE documents d SET
+    status = CASE WHEN EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id) THEN 'ready' ELSE 'queued' END,
+    updated_at = now()
+WHERE d.kb_id = $1 AND d.status = 'needs_metadata'
+  AND d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+RETURNING d.id, d.status
+`
+
+type ReleaseCompleteKnowledgeBaseRow struct {
+	ID     uuid.UUID
+	Status string
+}
+
+// ReleaseCompleteDocuments for every Document of the Knowledge Base, after a field stops being required.
+func (q *Queries) ReleaseCompleteKnowledgeBase(ctx context.Context, kbID uuid.UUID) ([]ReleaseCompleteKnowledgeBaseRow, error) {
+	rows, err := q.db.Query(ctx, releaseCompleteKnowledgeBase, kbID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReleaseCompleteKnowledgeBaseRow
+	for rows.Next() {
+		var i ReleaseCompleteKnowledgeBaseRow
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const removeMetadataValue = `-- name: RemoveMetadataValue :many
+UPDATE documents SET metadata = metadata - $2::text, updated_at = now()
+WHERE kb_id = $1 AND metadata ? $2::text
+RETURNING id
+`
+
+type RemoveMetadataValueParams struct {
+	KbID uuid.UUID
+	Key  string
+}
+
+// Removes a deleted field's values and returns the Documents whose payload must follow.
+func (q *Queries) RemoveMetadataValue(ctx context.Context, arg RemoveMetadataValueParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, removeMetadataValue, arg.KbID, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const requireMetadataValue = `-- name: RequireMetadataValue :many
+UPDATE documents SET status = 'needs_metadata', updated_at = now()
+WHERE kb_id = $1 AND status = 'ready' AND NOT metadata ? $2::text
+RETURNING id
+`
+
+type RequireMetadataValueParams struct {
+	KbID uuid.UUID
+	Key  string
+}
+
+// The Documents a new required value holds back: ready ones lacking it stop being searchable,
+// keeping their Chunks and vectors. Documents still on their way are held back by their index job.
+func (q *Queries) RequireMetadataValue(ctx context.Context, arg RequireMetadataValueParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, requireMetadataValue, arg.KbID, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -584,13 +959,18 @@ func (q *Queries) SetTranscript(ctx context.Context, arg SetTranscriptParams) (i
 }
 
 const startIndexing = `-- name: StartIndexing :one
-UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
+UPDATE documents d SET
+    status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
+                       OR EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id)
+                  THEN 'indexing' ELSE 'needs_metadata' END,
+    error = NULL, updated_at = now()
 FROM knowledge_bases kb
-WHERE d.id = $1 AND kb.id = d.kb_id
-RETURNING d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator
+WHERE d.id = $1 AND kb.id = d.kb_id AND d.status <> 'needs_metadata'
+RETURNING d.status, d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator
 `
 
 type StartIndexingRow struct {
+	Status           string
 	Text             string
 	KbID             uuid.UUID
 	FileName         *string
@@ -600,11 +980,15 @@ type StartIndexingRow struct {
 	Separator        string
 }
 
-// Everything the index job needs, or no row when the Document is gone.
+// Everything the index job needs, or no row when the Document is gone or waits for Metadata.
+// A Document lacking a required value and without Chunks is not indexed: it becomes
+// needs_metadata instead. One with Chunks (a retry, a re-index) is indexed, and FinishIndexed
+// decides, so its Chunks always end with their vectors.
 func (q *Queries) StartIndexing(ctx context.Context, id uuid.UUID) (StartIndexingRow, error) {
 	row := q.db.QueryRow(ctx, startIndexing, id)
 	var i StartIndexingRow
 	err := row.Scan(
+		&i.Status,
 		&i.Text,
 		&i.KbID,
 		&i.FileName,
@@ -672,6 +1056,43 @@ func (q *Queries) UpdateKnowledgeBase(ctx context.Context, arg UpdateKnowledgeBa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateMetadataField = `-- name: UpdateMetadataField :one
+UPDATE metadata_fields SET label = $3, required = $4, options = $5, updated_at = now()
+WHERE kb_id = $1 AND key = $2
+RETURNING id, kb_id, key, label, type, required, options, created_at, updated_at
+`
+
+type UpdateMetadataFieldParams struct {
+	KbID     uuid.UUID
+	Key      string
+	Label    string
+	Required bool
+	Options  []byte
+}
+
+func (q *Queries) UpdateMetadataField(ctx context.Context, arg UpdateMetadataFieldParams) (MetadataField, error) {
+	row := q.db.QueryRow(ctx, updateMetadataField,
+		arg.KbID,
+		arg.Key,
+		arg.Label,
+		arg.Required,
+		arg.Options,
+	)
+	var i MetadataField
+	err := row.Scan(
+		&i.ID,
+		&i.KbID,
+		&i.Key,
+		&i.Label,
+		&i.Type,
+		&i.Required,
+		&i.Options,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const upsertChunks = `-- name: UpsertChunks :many
