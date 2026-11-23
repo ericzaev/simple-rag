@@ -105,6 +105,7 @@ type LogSummary struct {
 	FeedbackUp, FeedbackDown int
 	NoContext                bool           // some answer is the not-found reply
 	NoCategory               bool           // some answer is the App's no-Category reply
+	RetriedWithoutFilters    bool           // some answer's retrieval was retried without its extracted filters
 	Categories               []string       // the answers' Categories, each once, in order of first use
 	TotalTokens              int            // the chat and Classification Models' reported usage
 	Latency                  *time.Duration // mean Classification + retrieval + generation time of the answers; nil when none has timing
@@ -199,12 +200,25 @@ func (s *Service) start(ctx context.Context, app apps.App, userID, conv uuid.UUI
 		kbIDs, query = cat.KnowledgeBaseIDs, cl.StandaloneQuestion
 	case len(cats) > 0 && app.NoCategoryReply != nil && !cl.outage:
 		t.reply = *app.NoCategoryReply
+		cl.Filters = nil // nothing is searched, so none was used
 	default: // no Category fit, the App has none, or the Classification Model is down: search them all
 		query = cl.StandaloneQuestion
 	}
 	if t.reply == "" {
+		// The filter is the Category's static one AND the extracted one (AND enabled, which search
+		// adds). Ticket 19 adds the API caller's filters to static: kept on the retry too.
+		var static, extracted []knowledge.Condition
+		if cl != nil {
+			static, extracted = cl.StaticFilter, cl.Filters
+		}
 		started := time.Now()
-		hits, err := s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK)
+		hits, err := s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK, static, extracted)
+		if err == nil && len(hits) == 0 && len(extracted) > 0 {
+			// ponytail: the retry embeds the question again; pass the vectors along if that cost shows.
+			cl.RetriedWithoutFilters = true
+			s.logger.InfoContext(ctx, "nothing matched the extracted filters; retrying without them", "app_id", app.ID, "filters", extracted)
+			hits, err = s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK, static, nil)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -459,7 +473,7 @@ func (s *Service) Logs(ctx context.Context, appID uuid.UUID, cursor string, limi
 		out[i] = LogSummary{
 			Summary: Summary{r.ID, appID, r.FirstQuestion, r.CreatedAt, r.UpdatedAt}, UserID: r.UserID, UserEmail: r.UserEmail,
 			MessageCount: int(r.MessageCount), FeedbackUp: int(r.FeedbackUp), FeedbackDown: int(r.FeedbackDown),
-			NoContext: r.NoContext, NoCategory: r.NoCategory, Categories: r.Categories, TotalTokens: int(r.TotalTokens),
+			NoContext: r.NoContext, NoCategory: r.NoCategory, RetriedWithoutFilters: r.RetriedWithoutFilters, Categories: r.Categories, TotalTokens: int(r.TotalTokens),
 		}
 		if r.TimedAnswers > 0 {
 			out[i].Latency = ptr(time.Duration(r.TotalMs/r.TimedAnswers) * time.Millisecond)

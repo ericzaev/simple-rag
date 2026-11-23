@@ -19,6 +19,7 @@ import (
 
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/db"
+	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
 
@@ -53,11 +54,12 @@ type Settings struct {
 }
 
 // Category is a named topic of an App: its questions search only its Knowledge Bases, which
-// are some of the App's.
+// are some of the App's, and only their Documents matching its static Metadata filter.
 type Category struct {
-	Name             string      `json:"name"`
-	Description      string      `json:"description"`
-	KnowledgeBaseIDs []uuid.UUID `json:"knowledge_base_ids"`
+	Name             string                `json:"name"`
+	Description      string                `json:"description"`
+	KnowledgeBaseIDs []uuid.UUID           `json:"knowledge_base_ids"`
+	Filter           []knowledge.Condition `json:"filter"`
 }
 
 // ClassifierID is the chat Model that runs Classification.
@@ -87,10 +89,11 @@ type Service struct {
 	pool      *pgxpool.Pool
 	q         *db.Queries
 	providers *provider.Service
+	knowledge *knowledge.Service // Metadata Field schemas, which Category filters are checked against
 }
 
-func New(pool *pgxpool.Pool, providers *provider.Service) *Service {
-	return &Service{pool: pool, q: db.New(pool), providers: providers}
+func New(pool *pgxpool.Pool, providers *provider.Service, kn *knowledge.Service) *Service {
+	return &Service{pool: pool, q: db.New(pool), providers: providers, knowledge: kn}
 }
 
 // List returns every App.
@@ -176,7 +179,7 @@ func (s *Service) Create(ctx context.Context, in Settings) (App, error) {
 		if err != nil {
 			return s.writeError("creating app", err)
 		}
-		return s.setKnowledgeBasesAndCategories(ctx, q, id, in)
+		return s.setKnowledgeBasesAndCategories(ctx, tx, id, in)
 	})
 	if err != nil {
 		return App{}, err
@@ -206,7 +209,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (App, e
 		if n == 0 {
 			return ErrNotFound
 		}
-		return s.setKnowledgeBasesAndCategories(ctx, q, id, in)
+		return s.setKnowledgeBasesAndCategories(ctx, tx, id, in)
 	})
 	if err != nil {
 		return App{}, err
@@ -226,7 +229,32 @@ func (s *Service) SetPublished(ctx context.Context, id uuid.UUID, published bool
 }
 
 // setKnowledgeBasesAndCategories replaces the App's Knowledge Bases, then its Categories.
-func (s *Service) setKnowledgeBasesAndCategories(ctx context.Context, q *db.Queries, appID uuid.UUID, in Settings) error {
+// Static filters were checked by validate; they are checked again here, against the schemas read
+// under a lock that keeps them from changing (a field deleted meanwhile) until the commit.
+func (s *Service) setKnowledgeBasesAndCategories(ctx context.Context, tx pgx.Tx, appID uuid.UUID, in Settings) error {
+	q := s.q.WithTx(tx)
+	var filtered []uuid.UUID // the Knowledge Bases of Categories with a filter
+	for _, c := range in.Categories {
+		if len(c.Filter) > 0 {
+			filtered = append(filtered, c.KnowledgeBaseIDs...)
+		}
+	}
+	if len(filtered) > 0 {
+		schema, err := s.knowledge.LockedFields(ctx, tx, filtered)
+		if err != nil {
+			return err
+		}
+		var fields []FieldError
+		for i, c := range in.Categories {
+			_, errs := knowledge.CheckFilter(knowledge.FieldsIn(schema, c.KnowledgeBaseIDs), c.Filter)
+			for _, e := range errs {
+				fields = append(fields, FieldError{fmt.Sprintf("categories.%d.filter.%s", i, e.Field), e.Code, e.Message})
+			}
+		}
+		if len(fields) > 0 {
+			return ValidationError{fields}
+		}
+	}
 	if err := q.SetAppKnowledgeBases(ctx, db.SetAppKnowledgeBasesParams{AppID: appID, Ids: in.KnowledgeBaseIDs}); err != nil {
 		return s.writeError("attaching knowledge bases", err)
 	}
@@ -234,7 +262,11 @@ func (s *Service) setKnowledgeBasesAndCategories(ctx context.Context, q *db.Quer
 		return fmt.Errorf("removing categories: %w", err)
 	}
 	for i, c := range in.Categories {
-		err := q.CreateCategory(ctx, db.CreateCategoryParams{AppID: appID, Position: int32(i), Name: c.Name, Description: c.Description, KbIds: c.KnowledgeBaseIDs})
+		filter, err := json.Marshal(c.Filter)
+		if err != nil {
+			return fmt.Errorf("encoding the filter of category %d: %w", i, err)
+		}
+		err = q.CreateCategory(ctx, db.CreateCategoryParams{AppID: appID, Position: int32(i), Name: c.Name, Description: c.Description, KbIds: c.KnowledgeBaseIDs, Filter: filter})
 		if err != nil {
 			return s.writeError("creating categories", err)
 		}
@@ -299,6 +331,10 @@ func (s *Service) validate(ctx context.Context, in *Settings) error {
 			fields = append(fields, FieldError{m.field, "not_applicable", fmt.Sprintf("%s is a %s Model; pick a %s Model", got.Name, got.Type, m.want)})
 		}
 	}
+	schema, err := s.knowledge.FieldsOf(ctx, in.KnowledgeBaseIDs) // every Category's filter is checked against its Knowledge Bases' part
+	if err != nil {
+		return fmt.Errorf("loading metadata fields: %w", err)
+	}
 	names := map[string]bool{}
 	for i := range in.Categories {
 		c := &in.Categories[i]
@@ -316,10 +352,20 @@ func (s *Service) validate(ctx context.Context, in *Settings) error {
 		if c.Description == "" {
 			fields = append(fields, FieldError{fmt.Sprintf("categories.%d.description", i), "required", "description must not be blank: Classification reads it"})
 		}
+		attached := true
 		for j, id := range c.KnowledgeBaseIDs {
 			if !slices.Contains(in.KnowledgeBaseIDs, id) {
+				attached = false
 				fields = append(fields, FieldError{fmt.Sprintf("categories.%d.knowledge_base_ids.%d", i, j), "not_attached", "a Category can only use the App's own Knowledge Bases"})
 			}
+		}
+		if !attached {
+			continue // its filter would be checked against the wrong fields
+		}
+		var errs []knowledge.FieldError
+		c.Filter, errs = knowledge.CheckFilter(knowledge.FieldsIn(schema, c.KnowledgeBaseIDs), c.Filter)
+		for _, e := range errs {
+			fields = append(fields, FieldError{fmt.Sprintf("categories.%d.filter.%s", i, e.Field), e.Code, e.Message})
 		}
 	}
 	existing, err := s.q.ListExistingKnowledgeBaseIDs(ctx, in.KnowledgeBaseIDs)

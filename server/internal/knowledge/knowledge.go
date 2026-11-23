@@ -565,8 +565,10 @@ const rrfK = 60
 // Hits are checked against Postgres, so a vector whose Chunk is gone, or whose Document
 // is not ready, is dropped before ranking. Chunks with the same text hash are collapsed into
 // one Hit, its best-ranked, listing every Document they were found in, before the cut to topK.
-// Each Hit keeps its own similarity score.
-func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int) (_ []Hit, err error) {
+// Each Hit keeps its own similarity score. Only Documents matching the static and extracted
+// filters are searched, per Knowledge Base: one without a static condition's field skips that
+// condition, and one without an extracted condition's field is not searched (see searchConditions).
+func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int, static, extracted []Condition) (_ []Hit, err error) {
 	defer func() {
 		if err != nil && ctx.Err() != nil {
 			err = ctx.Err() // the caller left; not a failure of ours
@@ -576,11 +578,24 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 	if err != nil {
 		return nil, fmt.Errorf("loading search settings: %w", err)
 	}
-	queryVecs := map[uuid.UUID][]float32{}  // by embedding Model: embed once per Model
-	lists := make([][]vector.Hit, len(kbs)) // per Knowledge Base, best first
-	kbVecs := make([][]float32, len(kbs))   // the question's, per Knowledge Base
+	fields, err := fieldsOf(ctx, s.q, kbIDs...)
+	if err != nil {
+		return nil, err
+	}
+	schemas := map[uuid.UUID][]Field{}
+	for _, f := range fields {
+		schemas[f.KnowledgeBaseID] = append(schemas[f.KnowledgeBaseID], f)
+	}
+	queryVecs := map[uuid.UUID][]float32{}          // by embedding Model: embed once per Model
+	lists := make([][]vector.Hit, len(kbs))         // per Knowledge Base, best first
+	kbVecs := make([][]float32, len(kbs))           // the question's, per Knowledge Base
+	kbConds := make([][]vector.Condition, len(kbs)) // the filter, per Knowledge Base
 	var ids []uuid.UUID
 	for i, kb := range kbs {
+		var ok bool
+		if kbConds[i], ok = searchConditions(schemas[kb.ID], static, extracted); !ok {
+			continue // nothing in it can match: an empty list, never searched deeper
+		}
 		vec, ok := queryVecs[kb.EmbeddingModelID]
 		if !ok {
 			m, target, err := s.providers.Resolve(ctx, kb.EmbeddingModelID)
@@ -594,7 +609,7 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 			vec, queryVecs[kb.EmbeddingModelID] = vecs[0], vecs[0]
 		}
 		kbVecs[i] = vec
-		if lists[i], err = s.vectors.Search(ctx, kb.ID, vec, topK*2, kb.ScoreThreshold); err != nil {
+		if lists[i], err = s.vectors.Search(ctx, kb.ID, vec, topK*2, kb.ScoreThreshold, kbConds[i]); err != nil {
 			return nil, err
 		}
 		for _, h := range lists[i] {
@@ -645,7 +660,7 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 				continue
 			}
 			limits[i] *= 2
-			if lists[i], err = s.vectors.Search(ctx, kb.ID, kbVecs[i], limits[i], kb.ScoreThreshold); err != nil {
+			if lists[i], err = s.vectors.Search(ctx, kb.ID, kbVecs[i], limits[i], kb.ScoreThreshold, kbConds[i]); err != nil {
 				return nil, err
 			}
 			for _, h := range lists[i] {
@@ -662,14 +677,6 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 		}
 	}
 
-	fields, err := fieldsOf(ctx, s.q, kbIDs...)
-	if err != nil {
-		return nil, err
-	}
-	schemas := map[uuid.UUID][]Field{}
-	for _, f := range fields {
-		schemas[f.KnowledgeBaseID] = append(schemas[f.KnowledgeBaseID], f)
-	}
 	type ranked struct {
 		doc HitDocument
 		rrf float64

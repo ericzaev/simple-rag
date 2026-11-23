@@ -15,6 +15,9 @@ const num = (v: number) => v.toLocaleString(locale.value)
 const list = computed(() => new Intl.ListFormat(locale.value, { type: 'unit', style: 'short' }))
 const seconds = (ms: number) => (ms / 1000).toLocaleString(locale.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
+const fieldsOf = useMetadataFields(() => props.app.knowledge_base_ids)
+const fields = computed(() => fieldsOf())
+
 const logs = ref<LogConversationSummary[]>([])
 const nextCursor = ref<string>()
 const loadFailed = ref(false)
@@ -127,6 +130,7 @@ watch(selectedId, (id) => {
             <div class="flex flex-wrap gap-1.5">
               <UBadge v-if="row.original.no_context" color="error" variant="subtle">{{ t('chat.answer.noContext') }}</UBadge>
               <UBadge v-if="row.original.no_category" color="neutral" variant="subtle">{{ t('chat.answer.noCategory') }}</UBadge>
+              <UBadge v-if="row.original.retried_without_filters" color="warning" variant="subtle">{{ t('apps.logs.retried') }}</UBadge>
             </div>
           </template>
           <template #feedback-cell="{ row }">
@@ -199,7 +203,7 @@ watch(selectedId, (id) => {
                 <span v-else class="text-muted">{{ t('apps.logs.noFeedback') }}</span>
               </div>
             </ChatAnswer>
-            <ChatTrace v-if="turn.messageId" :turn="turn" open :categorized="app.categories.length > 0" />
+            <ChatTrace v-if="turn.messageId" :turn="turn" open :categorized="app.categories.length > 0" :fields />
           </template>
         </div>
       </template>

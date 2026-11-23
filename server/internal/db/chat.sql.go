@@ -158,7 +158,7 @@ SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
                  WHERE m.conversation_id = c.id AND m.classification->>'category' IS NOT NULL
                  ORDER BY m.classification->>'category', m.id) k
              ORDER BY k.id)::text[] AS categories,
-       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.no_category, s.total_tokens, s.timed_answers, s.total_ms
+       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.no_category, s.retried_without_filters, s.total_tokens, s.timed_answers, s.total_ms
 FROM conversations c
 JOIN users u ON u.id = c.user_id
 CROSS JOIN LATERAL (
@@ -167,6 +167,7 @@ CROSS JOIN LATERAL (
            count(*) FILTER (WHERE m.feedback = 'down') AS feedback_down,
            coalesce(bool_or(m.no_context), false)::boolean AS no_context,
            coalesce(bool_or((m.classification->>'fixed_reply')::boolean), false)::boolean AS no_category,
+           coalesce(bool_or((m.classification->>'retried_without_filters')::boolean), false)::boolean AS retried_without_filters,
            coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
            -- Answers with timing, and their total time; Go averages them.
            count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,
@@ -187,21 +188,22 @@ type ListAppLogsParams struct {
 }
 
 type ListAppLogsRow struct {
-	ID            uuid.UUID
-	UserID        uuid.UUID
-	UserEmail     string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	FirstQuestion string
-	Categories    []string
-	MessageCount  int64
-	FeedbackUp    int64
-	FeedbackDown  int64
-	NoContext     bool
-	NoCategory    bool
-	TotalTokens   int64
-	TimedAnswers  int64
-	TotalMs       int64
+	ID                    uuid.UUID
+	UserID                uuid.UUID
+	UserEmail             string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	FirstQuestion         string
+	Categories            []string
+	MessageCount          int64
+	FeedbackUp            int64
+	FeedbackDown          int64
+	NoContext             bool
+	NoCategory            bool
+	RetriedWithoutFilters bool
+	TotalTokens           int64
+	TimedAnswers          int64
+	TotalMs               int64
 }
 
 // An App's logs: every User's Conversations except Previews, most recently active first.
@@ -233,6 +235,7 @@ func (q *Queries) ListAppLogs(ctx context.Context, arg ListAppLogsParams) ([]Lis
 			&i.FeedbackDown,
 			&i.NoContext,
 			&i.NoCategory,
+			&i.RetriedWithoutFilters,
 			&i.TotalTokens,
 			&i.TimedAnswers,
 			&i.TotalMs,

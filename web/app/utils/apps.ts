@@ -21,6 +21,12 @@ export function appSchema(t: (key: string) => string) {
       name: z.string().trim().min(1, t('validation.required')).max(100, t('validation.too_long')).regex(/^\P{Cc}*$/u, t('validation.invalid_format')),
       description: z.string().trim().min(1, t('validation.required')).max(1000, t('validation.too_long')),
       knowledge_base_ids: z.array(z.string()).min(1, t('apps.categories.kbRequired')).max(50, t('validation.too_long')),
+      // Field and operator come from pickers; the server checks them against the Knowledge Bases' schemas.
+      filter: z.array(z.object({
+        field: z.string().min(1, t('validation.required')),
+        op: z.enum(['eq', 'gt', 'gte', 'lt', 'lte', 'contains']),
+        value: z.unknown().refine(v => !isBlank(v), t('validation.required')),
+      })).max(20, t('validation.too_long')),
     })).max(50, t('validation.too_long')).superRefine((cats, ctx) => {
       // Unique within the App, ignoring case.
       const seen = new Set<string>()

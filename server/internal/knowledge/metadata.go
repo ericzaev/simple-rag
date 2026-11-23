@@ -105,8 +105,9 @@ func fieldsOf(ctx context.Context, q *db.Queries, kbIDs ...uuid.UUID) ([]Field, 
 	return out, nil
 }
 
-// CreateField adds a Metadata Field. A required one holds back every ready Document, since
-// none has a value yet; Documents being indexed are held back when their indexing finishes.
+// CreateField adds a Metadata Field and, in a job, its payload index. A required one holds back
+// every ready Document, since none has a value yet; Documents being indexed are held back when
+// their indexing finishes.
 func (s *Service) CreateField(ctx context.Context, kbID uuid.UUID, in FieldInput) (Field, error) {
 	errs := checkField(&in, nil)
 	if len(errs) > 0 {
@@ -128,6 +129,9 @@ func (s *Service) CreateField(ctx context.Context, kbID uuid.UUID, in FieldInput
 		}
 		if out, err = toField(r); err != nil {
 			return err
+		}
+		if _, err := s.queue.InsertTx(ctx, tx, CreatePayloadIndexArgs{kbID, in.Key, in.Type}, nil); err != nil {
+			return fmt.Errorf("enqueueing the payload index: %w", err)
 		}
 		if in.Required {
 			return s.hold(ctx, tx, kbID, in.Key)
@@ -159,6 +163,15 @@ func (s *Service) UpdateField(ctx context.Context, kbID uuid.UUID, key string, i
 		if len(errs) > 0 {
 			return ValidationError{errs}
 		}
+		for _, o := range old.Options {
+			if slices.ContainsFunc(in.Options, func(n Option) bool { return n.Key == o.Key }) {
+				continue
+			}
+			msg := fmt.Sprintf("Category filters use the option %q; change them first", o.Label)
+			if err := usedByCategories(ctx, q, kbID, map[string]any{"field": key, "value": o.Key}, msg); err != nil {
+				return err
+			}
+		}
 		opts, err := json.Marshal(in.Options)
 		if err != nil {
 			return err
@@ -188,6 +201,9 @@ func (s *Service) DeleteField(ctx context.Context, kbID uuid.UUID, key string) e
 		i := slices.IndexFunc(fields, func(f Field) bool { return f.Key == key })
 		if i < 0 {
 			return ErrNotFound
+		}
+		if err := usedByCategories(ctx, q, kbID, map[string]any{"field": key}, "Category filters use this field; remove it from them first"); err != nil {
+			return err
 		}
 		if _, err := q.DeleteMetadataField(ctx, db.DeleteMetadataFieldParams{KbID: kbID, Key: key}); err != nil {
 			return fmt.Errorf("deleting metadata field: %w", err)

@@ -2,10 +2,13 @@
 // The Preview (Main mockup): asks the saved App a question and streams the answer, with its trace.
 // `voice`: the saved App has a speech-to-text Model, so the composer offers the microphone.
 // `categorized`: the saved App has Categories (the trace shows the Category row).
-const props = defineProps<{ appId: string, voice: boolean, categorized: boolean }>()
+// `kbIds`: the saved App's Knowledge Bases, whose Metadata Fields name the trace's filters.
+const props = defineProps<{ appId: string, voice: boolean, categorized: boolean, kbIds: string[] }>()
 
 const { t } = useI18n()
 const api = useApi()
+const fieldsOf = useMetadataFields(() => props.kbIds)
+const fields = computed(() => fieldsOf())
 
 // Follow-ups continue the Preview Conversation from the first `start` event, so Classification sees
 // the history and the trace shows the rewritten Standalone Question. «Очистить» starts a new one.
@@ -45,7 +48,7 @@ function clear() {
 
       <template v-for="(turn, i) in turns" :key="i">
         <ChatAnswer :turn="turn" :anchor="`src-${i}`" admin />
-        <ChatTrace v-if="turn.state === 'done'" :turn="turn" :open="i === turns.length - 1" :categorized />
+        <ChatTrace v-if="turn.state === 'done'" :turn="turn" :open="i === turns.length - 1" :categorized :fields />
       </template>
     </div>
 

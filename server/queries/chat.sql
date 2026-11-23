@@ -63,7 +63,7 @@ SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
                  WHERE m.conversation_id = c.id AND m.classification->>'category' IS NOT NULL
                  ORDER BY m.classification->>'category', m.id) k
              ORDER BY k.id)::text[] AS categories,
-       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.no_category, s.total_tokens, s.timed_answers, s.total_ms
+       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.no_category, s.retried_without_filters, s.total_tokens, s.timed_answers, s.total_ms
 FROM conversations c
 JOIN users u ON u.id = c.user_id
 CROSS JOIN LATERAL (
@@ -72,6 +72,7 @@ CROSS JOIN LATERAL (
            count(*) FILTER (WHERE m.feedback = 'down') AS feedback_down,
            coalesce(bool_or(m.no_context), false)::boolean AS no_context,
            coalesce(bool_or((m.classification->>'fixed_reply')::boolean), false)::boolean AS no_category,
+           coalesce(bool_or((m.classification->>'retried_without_filters')::boolean), false)::boolean AS retried_without_filters,
            coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
            -- Answers with timing, and their total time; Go averages them.
            count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,

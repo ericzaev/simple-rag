@@ -420,6 +420,79 @@ func (q *Queries) HoldIncompleteDocuments(ctx context.Context, arg HoldIncomplet
 	return err
 }
 
+const listAllMetadataFields = `-- name: ListAllMetadataFields :many
+SELECT kb_id, key, type FROM metadata_fields ORDER BY id
+`
+
+type ListAllMetadataFieldsRow struct {
+	KbID uuid.UUID
+	Key  string
+	Type string
+}
+
+// Every Metadata Field, for re-creating their payload indexes at startup.
+func (q *Queries) ListAllMetadataFields(ctx context.Context) ([]ListAllMetadataFieldsRow, error) {
+	rows, err := q.db.Query(ctx, listAllMetadataFields)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllMetadataFieldsRow
+	for rows.Next() {
+		var i ListAllMetadataFieldsRow
+		if err := rows.Scan(&i.KbID, &i.Key, &i.Type); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCategoryFilterUsages = `-- name: ListCategoryFilterUsages :many
+SELECT a.id AS app_id, a.name AS app_name, c.name AS category_name
+FROM categories c
+JOIN apps a ON a.id = c.app_id
+WHERE c.filter @> $1::jsonb
+  AND EXISTS (SELECT 1 FROM category_knowledge_bases ck WHERE ck.category_id = c.id AND ck.kb_id = $2)
+ORDER BY a.name, c.position
+`
+
+type ListCategoryFilterUsagesParams struct {
+	Condition []byte
+	KbID      uuid.UUID
+}
+
+type ListCategoryFilterUsagesRow struct {
+	AppID        uuid.UUID
+	AppName      string
+	CategoryName string
+}
+
+// The Categories, of Apps searching the Knowledge Base, whose static filter contains condition
+// (a jsonb array such as [{"field": "signed_at"}]), each as its App's id and name.
+func (q *Queries) ListCategoryFilterUsages(ctx context.Context, arg ListCategoryFilterUsagesParams) ([]ListCategoryFilterUsagesRow, error) {
+	rows, err := q.db.Query(ctx, listCategoryFilterUsages, arg.Condition, arg.KbID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCategoryFilterUsagesRow
+	for rows.Next() {
+		var i ListCategoryFilterUsagesRow
+		if err := rows.Scan(&i.AppID, &i.AppName, &i.CategoryName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChunks = `-- name: ListChunks :many
 SELECT id, position, text, text_hash, token_count FROM chunks
 WHERE document_id = $1
@@ -720,6 +793,31 @@ func (q *Queries) LockKnowledgeBaseForSchemaChange(ctx context.Context, id uuid.
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const lockKnowledgeBasesForMetadata = `-- name: LockKnowledgeBasesForMetadata :many
+SELECT id FROM knowledge_bases WHERE id = ANY ($1::uuid[]) ORDER BY id FOR SHARE
+`
+
+// LockKnowledgeBaseForMetadata for several Knowledge Bases, in id order.
+func (q *Queries) LockKnowledgeBasesForMetadata(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockKnowledgeBasesForMetadata, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const patchMetadata = `-- name: PatchMetadata :many

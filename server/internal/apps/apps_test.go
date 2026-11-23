@@ -272,8 +272,8 @@ func TestCategories_AdminDefinesThemWithAClassificationModelAndANoCategoryReply(
 	created := testkit.Decode[httpapi.App](t, a.must(http.StatusCreated, "POST", "/api/apps", body))
 	path := "/api/apps/" + created.Id.String()
 	wantCats := []httpapi.Category{
-		{Name: "Договоры", Description: "Договоры поставки и услуг", KnowledgeBaseIds: []uuid.UUID{f.kb1}},
-		{Name: "Регламенты", Description: "Внутренние правила", KnowledgeBaseIds: []uuid.UUID{f.kb1, f.kb2}},
+		{Name: "Договоры", Description: "Договоры поставки и услуг", KnowledgeBaseIds: []uuid.UUID{f.kb1}, Filter: []httpapi.MetadataCondition{}},
+		{Name: "Регламенты", Description: "Внутренние правила", KnowledgeBaseIds: []uuid.UUID{f.kb1, f.kb2}, Filter: []httpapi.MetadataCondition{}},
 	}
 	for _, x := range []httpapi.App{created, testkit.Decode[httpapi.App](t, a.must(http.StatusOK, "GET", path, nil))} {
 		if !reflect.DeepEqual(x.Categories, wantCats) || x.ClassificationModelId == nil || *x.ClassificationModelId != f.chat2 ||

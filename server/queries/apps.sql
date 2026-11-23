@@ -2,7 +2,7 @@
 SELECT sqlc.embed(a),
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
        coalesce((SELECT jsonb_agg(jsonb_build_object(
-                    'name', c.name, 'description', c.description,
+                    'name', c.name, 'description', c.description, 'filter', c.filter,
                     'knowledge_base_ids', ARRAY(SELECT ck.kb_id FROM category_knowledge_bases ck WHERE ck.category_id = c.id ORDER BY ck.kb_id))
                     ORDER BY c.position)
                  FROM categories c WHERE c.app_id = a.id), '[]')::jsonb AS categories
@@ -14,7 +14,7 @@ ORDER BY a.id;
 SELECT sqlc.embed(a),
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
        coalesce((SELECT jsonb_agg(jsonb_build_object(
-                    'name', c.name, 'description', c.description,
+                    'name', c.name, 'description', c.description, 'filter', c.filter,
                     'knowledge_base_ids', ARRAY(SELECT ck.kb_id FROM category_knowledge_bases ck WHERE ck.category_id = c.id ORDER BY ck.kb_id))
                     ORDER BY c.position)
                  FROM categories c WHERE c.app_id = a.id), '[]')::jsonb AS categories
@@ -58,8 +58,8 @@ DELETE FROM categories WHERE app_id = $1;
 
 -- name: CreateCategory :exec
 WITH c AS (
-    INSERT INTO categories (app_id, position, name, description)
-    VALUES (sqlc.arg(app_id), sqlc.arg(position), sqlc.arg(name), sqlc.arg(description))
+    INSERT INTO categories (app_id, position, name, description, filter)
+    VALUES (sqlc.arg(app_id), sqlc.arg(position), sqlc.arg(name), sqlc.arg(description), sqlc.arg(filter))
     RETURNING id, app_id
 )
 INSERT INTO category_knowledge_bases (category_id, app_id, kb_id)

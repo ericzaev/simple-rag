@@ -139,7 +139,8 @@
       "feedback": "Feedback:",
       "noFeedback": "not rated",
       "messages": "Messages: {n}",
-      "detailLabel": "Logged conversation"
+      "detailLabel": "Logged conversation",
+      "retried": "retried without filters"
     },
     "categories": {
       "title": "Categories",
@@ -161,8 +162,12 @@
       "noCategoryDefault": "I only answer questions on this App's topics.",
       "noCategoryHint": "Sent without searching or calling the Model.",
       "numbered": "Category {n}",
-      "quoted": "“{name}”",
-      "emptyTitle": "No Categories"
+      "emptyTitle": "No Categories",
+      "filter": "Static filter",
+      "condition": "Condition {n}",
+      "addCondition": "+ Condition",
+      "removeCondition": "Remove condition {n} of Category “{name}”",
+      "noFields": "The Category’s Knowledge Bases have no Metadata Fields"
     }
   },
   "validation": {
@@ -214,7 +219,8 @@
     "delete": "Delete",
     "yes": "Yes",
     "no": "No",
-    "actions": "Actions"
+    "actions": "Actions",
+    "quoted": "“{name}”"
   },
   "chat": {
     "title": "Chat",
@@ -244,7 +250,15 @@
       "classificationFailed": "Classification failed",
       "standaloneQuestion": "Standalone Question",
       "classificationTokens": "Classification tokens",
-      "classificationMs": "classification {ms} ms"
+      "classificationMs": "classification {ms} ms",
+      "filters": "Filters",
+      "noFilters": "none",
+      "fromCategory": "Category",
+      "fromLlm": "LLM",
+      "retry": "Retry without filters",
+      "retried": "without LLM filters",
+      "retriedHint": "Nothing matched the filters from the question, so the search ran again with the static filter only.",
+      "retryNotNeeded": "Not needed"
     },
     "composer": {
       "question": "Question",
@@ -402,7 +416,8 @@
     "ollamaHint": "Ollama cannot transcribe speech. For voice, connect a separate Whisper-compatible server.",
     "usedKind": {
       "knowledge_base": "knowledge base",
-      "app": "app"
+      "app": "app",
+      "category": "category"
     },
     "inUse": {
       "title": "Cannot delete: used in",
@@ -776,6 +791,8 @@
       "multi_select": "Several options",
       "boolean": "Yes / no"
     },
-    "removesRequired": "Without the required fields ({fields}) the Document gets the status “Needs metadata” and leaves search until they are filled."
+    "removesRequired": "Without the required fields ({fields}) the Document gets the status “Needs metadata” and leaves search until they are filled.",
+    "optionInUse": "Cannot remove the option: a static filter uses it",
+    "inUseUnknown": "The field is in use, but the server did not say where. Reload the page and check the Apps’ Categories."
   }
 }

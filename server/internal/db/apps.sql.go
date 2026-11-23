@@ -56,8 +56,8 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (uuid.UUID
 
 const createCategory = `-- name: CreateCategory :exec
 WITH c AS (
-    INSERT INTO categories (app_id, position, name, description)
-    VALUES ($2, $3, $4, $5)
+    INSERT INTO categories (app_id, position, name, description, filter)
+    VALUES ($2, $3, $4, $5, $6)
     RETURNING id, app_id
 )
 INSERT INTO category_knowledge_bases (category_id, app_id, kb_id)
@@ -70,6 +70,7 @@ type CreateCategoryParams struct {
 	Position    int32
 	Name        string
 	Description string
+	Filter      []byte
 }
 
 func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) error {
@@ -79,6 +80,7 @@ func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) 
 		arg.Position,
 		arg.Name,
 		arg.Description,
+		arg.Filter,
 	)
 	return err
 }
@@ -96,7 +98,7 @@ const getApp = `-- name: GetApp :one
 SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply,
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
        coalesce((SELECT jsonb_agg(jsonb_build_object(
-                    'name', c.name, 'description', c.description,
+                    'name', c.name, 'description', c.description, 'filter', c.filter,
                     'knowledge_base_ids', ARRAY(SELECT ck.kb_id FROM category_knowledge_bases ck WHERE ck.category_id = c.id ORDER BY ck.kb_id))
                     ORDER BY c.position)
                  FROM categories c WHERE c.app_id = a.id), '[]')::jsonb AS categories
@@ -151,7 +153,7 @@ const listApps = `-- name: ListApps :many
 SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply,
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
        coalesce((SELECT jsonb_agg(jsonb_build_object(
-                    'name', c.name, 'description', c.description,
+                    'name', c.name, 'description', c.description, 'filter', c.filter,
                     'knowledge_base_ids', ARRAY(SELECT ck.kb_id FROM category_knowledge_bases ck WHERE ck.category_id = c.id ORDER BY ck.kb_id))
                     ORDER BY c.position)
                  FROM categories c WHERE c.app_id = a.id), '[]')::jsonb AS categories

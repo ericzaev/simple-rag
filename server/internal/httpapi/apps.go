@@ -136,7 +136,7 @@ func (s *server) ListAppLogs(ctx context.Context, req ListAppLogsRequestObject) 
 	for i, l := range ls {
 		out.Items[i] = LogConversationSummary{
 			Id: l.ID, UserId: l.UserID, UserEmail: l.UserEmail, FirstQuestion: l.FirstQuestion, MessageCount: l.MessageCount,
-			FeedbackUp: l.FeedbackUp, FeedbackDown: l.FeedbackDown, NoContext: l.NoContext, NoCategory: l.NoCategory,
+			FeedbackUp: l.FeedbackUp, FeedbackDown: l.FeedbackDown, NoContext: l.NoContext, NoCategory: l.NoCategory, RetriedWithoutFilters: l.RetriedWithoutFilters,
 			Categories: l.Categories, TotalTokens: l.TotalTokens,
 			CreatedAt: l.CreatedAt, UpdatedAt: l.UpdatedAt,
 		}
@@ -261,7 +261,7 @@ func (p answerStream) write(w http.ResponseWriter) error {
 		NoContext: a.NoContext, Usage: toUsage(a.Usage),
 	}
 	if c := t.Classification; c != nil {
-		end.Category, end.StandaloneQuestion = c.Category, &c.StandaloneQuestion
+		end.Category, end.StandaloneQuestion, end.RetriedWithoutFilters = c.Category, &c.StandaloneQuestion, c.RetriedWithoutFilters
 	}
 	if p.trace {
 		end.Trace = &PreviewTrace{
@@ -280,7 +280,17 @@ func toClassification(c *chat.Classification) *Classification {
 	return &Classification{
 		Category: c.Category, Question: c.Question, StandaloneQuestion: c.StandaloneQuestion, Failed: c.Failed, FixedReply: c.FixedReply,
 		Error: nonEmpty(c.Error), ClassificationMs: int(c.Time.Milliseconds()), Usage: toUsage(c.Usage),
+		StaticFilter: toConditions(c.StaticFilter), Filters: toConditions(c.Filters), RetriedWithoutFilters: c.RetriedWithoutFilters,
 	}
+}
+
+// toConditions is empty, not null, for no filter (and in snapshots stored before filters existed).
+func toConditions(cs []knowledge.Condition) []MetadataCondition {
+	out := []MetadataCondition{}
+	for _, c := range cs {
+		out = append(out, MetadataCondition{Field: c.Field, Op: MetadataConditionOp(c.Op), Value: c.Value})
+	}
+	return out
 }
 
 func toRetrieved(cs []chat.Chunk) []RetrievedChunk {
@@ -322,7 +332,11 @@ func appSettings(b *AppInput) apps.Settings {
 		ClassificationModelID: b.ClassificationModelId, NoCategoryReply: b.NoCategoryReply,
 	}
 	for _, c := range deref(b.Categories) {
-		s.Categories = append(s.Categories, apps.Category{Name: c.Name, Description: c.Description, KnowledgeBaseIDs: c.KnowledgeBaseIds})
+		var filter []knowledge.Condition
+		for _, f := range deref(c.Filter) {
+			filter = append(filter, knowledge.Condition{Field: f.Field, Op: string(f.Op), Value: f.Value})
+		}
+		s.Categories = append(s.Categories, apps.Category{Name: c.Name, Description: c.Description, KnowledgeBaseIDs: c.KnowledgeBaseIds, Filter: filter})
 	}
 	return s
 }
@@ -335,7 +349,7 @@ func toApp(a apps.App) App {
 		ClassificationModelId: a.ClassificationModelID, NoCategoryReply: a.NoCategoryReply, Categories: make([]Category, len(a.Categories)),
 	}
 	for i, c := range a.Categories {
-		out.Categories[i] = Category{Name: c.Name, Description: c.Description, KnowledgeBaseIds: c.KnowledgeBaseIDs}
+		out.Categories[i] = Category{Name: c.Name, Description: c.Description, KnowledgeBaseIds: c.KnowledgeBaseIDs, Filter: toConditions(c.Filter)}
 	}
 	return out
 }

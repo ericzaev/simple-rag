@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Metadata, MetadataField, MetadataFieldType } from '~/composables/useApi'
+import type { Metadata, MetadataCondition, MetadataField, MetadataFieldType } from '~/composables/useApi'
 
 export const metadataTypes: MetadataFieldType[] = ['text', 'number', 'date', 'select', 'multi_select', 'boolean']
 export const hasOptions = (type: MetadataFieldType) => type === 'select' || type === 'multi_select'
@@ -14,16 +14,19 @@ export const systemFields: { key: string, type: MetadataFieldType }[] = [
   { key: 'external_id', type: 'text' },
 ]
 
-// listDocuments `filter`: the operators each type accepts.
-const compare = ['eq', 'gt', 'gte', 'lt', 'lte']
-export const filterOps: Record<MetadataFieldType, string[]> = {
-  text: ['contains', 'eq'],
+// A Category's static filter (MetadataCondition): the operators each type accepts; text matches full-text only.
+type Op = MetadataCondition['op']
+const compare: Op[] = ['eq', 'gt', 'gte', 'lt', 'lte']
+export const conditionOps: Record<MetadataFieldType, Op[]> = {
+  text: ['contains'],
   number: compare,
   date: compare,
   select: ['eq'],
   multi_select: ['eq'],
   boolean: ['eq'],
 }
+// The Document list's filter (listDocuments `filter`): the same, and text also matches exactly.
+export const listFilterOps: Record<MetadataFieldType, string[]> = { ...conditionOps, text: ['contains', 'eq'] }
 
 // A form value that holds nothing: the field has no value.
 export const isBlank = (v: unknown) =>
@@ -68,7 +71,7 @@ function isDate(s: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !s.startsWith('0000') && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s)
 }
 
-type I18n = { t: (key: string) => string, locale: string }
+type I18n = { t: (key: string, params?: Record<string, unknown>) => string, locale: string }
 
 // A value for people: option keys become labels (when the options are given), dates and numbers in the UI locale.
 export function formatMetadata({ t, locale }: I18n, type: MetadataFieldType, v: unknown, options: MetadataField['options'] = []): string {
@@ -94,3 +97,16 @@ export const metadataLine = (i18n: I18n, metadata: { label: string, type: Metada
 // One listDocuments `filter` condition (`key:op:value`) and how it reads on its chip.
 export interface FilterCondition { key: string, op: string, value: string, text: string }
 export const filterParam = (c: FilterCondition) => `${c.key}:${c.op}:${c.value}`
+
+// The field a condition is on, or a stand-in typed by its value when no loaded field has that key (so a date
+// reads as text: callers keep the saved operator when the guessed type lacks it).
+export const conditionField = (c: Pick<MetadataCondition, 'field' | 'value'>, fields: MetadataField[]): Pick<MetadataField, 'key' | 'label' | 'type' | 'options'> =>
+  fields.find(f => f.key === c.field)
+  ?? { key: c.field, label: c.field, type: typeof c.value === 'number' ? 'number' : typeof c.value === 'boolean' ? 'boolean' : 'text', options: [] }
+
+// "Дата подписания ≥ 01.01.2024", "Контрагент содержит «Ромашка»".
+export function conditionText(i18n: I18n, c: MetadataCondition, fields: MetadataField[]) {
+  const f = conditionField(c, fields)
+  const v = formatMetadata(i18n, f.type, c.value, f.options)
+  return `${f.label} ${i18n.t(`documents.filter.ops.${c.op}`)} ${f.type === 'text' ? i18n.t('common.quoted', { name: v }) : v}`
+}

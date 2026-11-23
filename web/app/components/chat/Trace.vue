@@ -1,12 +1,15 @@
 <script setup lang="ts">
 // How an answer was produced (uiux skill, Transparency for Admins): the Category and Standalone
-// Question, every retrieved Chunk with its score, tokens and timing. Preview and logs only.
+// Question, the Metadata filters (static from the Category, extracted by the LLM) and a retry without
+// the extracted ones, every retrieved Chunk with its score, tokens and timing. Preview and logs only.
 // `categorized`: the App has Categories. Without them Classification runs only to rewrite a
 // follow-up, so "no Category" would mean nothing and the row is left out.
-const props = defineProps<{ turn: ChatTurn, open?: boolean, categorized: boolean }>()
+// `fields`: the App's Metadata Fields, to name filter fields and options by label.
+const props = defineProps<{ turn: ChatTurn, open?: boolean, categorized: boolean, fields: MetadataField[] }>()
 
 const { t, locale } = useI18n()
 const num = (v: number) => v.toLocaleString(locale.value)
+const condition = (c: MetadataCondition) => conditionText({ t, locale: locale.value }, c, props.fields)
 const cls = computed(() => props.turn.trace?.classification ?? null)
 const showCategory = computed(() => !!cls.value && (props.categorized || !!cls.value.category || cls.value.fixed_reply))
 // The App's no-Category reply was sent: no search and no answer call.
@@ -37,6 +40,22 @@ const total = computed(() => {
             <UBadge color="error" variant="subtle" class="ms-2">{{ t('chat.answer.classificationFailed') }}</UBadge>
             <div v-if="cls.error" class="text-xs text-failure">{{ cls.error }}</div>
           </template>
+        </dd>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.filters') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2">
+          <span v-if="!cls.static_filter.length && !cls.filters.length" class="text-muted">{{ t('chat.answer.noFilters') }}</span>
+          <div v-else class="flex flex-wrap gap-1.5">
+            <UBadge v-for="(c, i) in cls.static_filter" :key="`s${i}`" color="neutral" variant="subtle" class="h-auto min-h-[22px] py-0.5 whitespace-normal">{{ condition(c) }} · {{ t('chat.answer.fromCategory') }}</UBadge>
+            <UBadge v-for="(c, i) in cls.filters" :key="`x${i}`" color="info" variant="subtle" class="h-auto min-h-[22px] py-0.5 whitespace-normal">{{ condition(c) }} · {{ t('chat.answer.fromLlm') }}</UBadge>
+          </div>
+        </dd>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.retry') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2">
+          <template v-if="cls.retried_without_filters">
+            <UBadge color="warning" variant="subtle">{{ t('chat.answer.retried') }}</UBadge>
+            <div class="mt-1 text-xs text-muted">{{ t('chat.answer.retriedHint') }}</div>
+          </template>
+          <span v-else class="text-muted">{{ t('chat.answer.retryNotNeeded') }}</span>
         </dd>
         <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.classificationTokens') }}</dt>
         <dd class="border-t border-default px-3.5 py-2 tabular-nums">

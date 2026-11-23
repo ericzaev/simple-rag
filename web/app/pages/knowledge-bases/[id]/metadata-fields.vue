@@ -58,6 +58,7 @@ function edit(f: MetadataField | null) {
   })
   form.value?.clear()
   optErrors.value = {}
+  usedBy.value = null
   open.value = true
 }
 
@@ -69,6 +70,8 @@ const schema = computed(() => z.object({
 }))
 const typeItems = computed(() => metadataTypes.map(value => ({ value, label: typeLabel(value) })))
 
+// A 409 on save: the Categories whose static filter uses a removed option.
+const usedBy = ref<ModelUsage[] | null>(null)
 async function save() {
   const body = {
     label: draft.label.trim(),
@@ -77,6 +80,7 @@ async function save() {
     options: hasOptions(draft.type) ? draft.options.map(o => ({ key: o.key.trim(), label: o.label.trim() })) : undefined,
   }
   const was = editing.value
+  usedBy.value = null
   const { data, error } = was
     ? await api.PUT('/api/knowledge-bases/{id}/metadata-fields/{key}', { params: { path: { id: kbId, key: was.key } }, body })
     : await api.POST('/api/knowledge-bases/{id}/metadata-fields', { params: { path: { id: kbId } }, body: { ...body, key: draft.key } })
@@ -84,6 +88,12 @@ async function save() {
     toast.add({ color: 'success', title: t(was ? 'metadata.updated' : 'metadata.created', { label: data.label }) })
     fields.value = was ? fields.value.map(f => (f.key === data.key ? data : f)) : [...fields.value, data]
     open.value = false
+    return
+  }
+  // 409: a removed option is in a Category's static filter.
+  const refusal = errorBody(error)
+  if (refusal?.code === 'in_use') {
+    usedBy.value = refusal.used_by ?? []
     return
   }
   const errors = fieldErrors(error)
@@ -112,14 +122,16 @@ function removeOption(i: number) {
   optErrors.value = {}
 }
 
+// A 409 (a Category's static filter uses it) lists those Categories in the dialog.
 const deleteOpen = ref(false)
 async function remove() {
+  const { error, response } = await api.DELETE('/api/knowledge-bases/{id}/metadata-fields/{key}', { params: { path: { id: kbId, key: editing.value!.key } } })
+  return response.status === 404 ? {} : { error } // 404: already gone, which is what was asked
+}
+function deleted() {
   const f = editing.value!
-  const { error, response } = await api.DELETE('/api/knowledge-bases/{id}/metadata-fields/{key}', { params: { path: { id: kbId, key: f.key } } })
-  if (error && response.status !== 404) return showError(error) // 404: already gone, which is what was asked
   toast.add({ color: 'success', title: t('metadata.deleted', { label: f.label }) })
   fields.value = fields.value.filter(x => x.key !== f.key)
-  deleteOpen.value = false
   open.value = false
 }
 </script>
@@ -243,6 +255,7 @@ async function remove() {
             </fieldset>
           </UFormField>
 
+          <ProvidersUsedBy v-if="usedBy" :title="t('metadata.optionInUse')" :used-by="usedBy" :unknown="t('metadata.inUseUnknown')" />
           <div class="flex flex-wrap gap-3">
             <UButton type="submit" loading-auto>{{ editing ? t('metadata.save') : t('metadata.create') }}</UButton>
             <UButton v-if="editing" color="error" variant="outline" @click="deleteOpen = true">{{ t('metadata.delete') }}</UButton>
@@ -251,18 +264,14 @@ async function remove() {
       </UCard>
     </div>
 
-    <UModal
+    <ProvidersDeleteConfirm
       v-if="editing"
       v-model:open="deleteOpen"
       :title="t('metadata.deleteTitle', { label: editing.label })"
       :description="t('metadata.deleteBody')"
-    >
-      <template #footer>
-        <div class="flex w-full justify-end gap-2">
-          <UButton color="neutral" variant="outline" @click="deleteOpen = false">{{ t('common.cancel') }}</UButton>
-          <UButton color="error" loading-auto @click="remove">{{ t('common.delete') }}</UButton>
-        </div>
-      </template>
-    </UModal>
+      :remove="remove"
+      :unknown="t('metadata.inUseUnknown')"
+      @deleted="deleted"
+    />
   </div>
 </template>

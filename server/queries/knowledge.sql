@@ -234,3 +234,21 @@ WHERE d.kb_id = $1 AND d.id = ANY (sqlc.arg(ids)::uuid[]);
 -- What the payload sync needs, or no row when the Document is gone.
 -- name: GetDocumentPayload :one
 SELECT kb_id, status, metadata FROM documents WHERE id = $1;
+
+-- Every Metadata Field, for re-creating their payload indexes at startup.
+-- name: ListAllMetadataFields :many
+SELECT kb_id, key, type FROM metadata_fields ORDER BY id;
+
+-- The Categories, of Apps searching the Knowledge Base, whose static filter contains condition
+-- (a jsonb array such as [{"field": "signed_at"}]), each as its App's id and name.
+-- name: ListCategoryFilterUsages :many
+SELECT a.id AS app_id, a.name AS app_name, c.name AS category_name
+FROM categories c
+JOIN apps a ON a.id = c.app_id
+WHERE c.filter @> sqlc.arg(condition)::jsonb
+  AND EXISTS (SELECT 1 FROM category_knowledge_bases ck WHERE ck.category_id = c.id AND ck.kb_id = sqlc.arg(kb_id))
+ORDER BY a.name, c.position;
+
+-- LockKnowledgeBaseForMetadata for several Knowledge Bases, in id order.
+-- name: LockKnowledgeBasesForMetadata :many
+SELECT id FROM knowledge_bases WHERE id = ANY (sqlc.arg(ids)::uuid[]) ORDER BY id FOR SHARE;

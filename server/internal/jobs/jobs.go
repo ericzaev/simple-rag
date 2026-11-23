@@ -27,6 +27,8 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 	river.AddWorker(workers, &transcribeDocumentWorker{kn: kn, timeout: transcribeTimeout})
 	river.AddWorker(workers, &dropVectorsWorker{kn: kn})
 	river.AddWorker(workers, &syncPayloadWorker{kn: kn})
+	river.AddWorker(workers, &payloadIndexWorker{kn: kn})
+	river.AddWorker(workers, &payloadIndexesWorker{kn: kn})
 	river.AddWorker(workers, &failInterruptedWorker{kn: kn})
 	c, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger:               logger,
@@ -40,6 +42,9 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 			}, &river.PeriodicJobOpts{RunOnStart: true}),
 			river.NewPeriodicJob(river.PeriodicInterval(5*time.Minute), func() (river.JobArgs, *river.InsertOpts) {
 				return FailInterruptedWorkArgs{}, nil
+			}, &river.PeriodicJobOpts{RunOnStart: true}),
+			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
+				return EnsurePayloadIndexesArgs{}, nil
 			}, &river.PeriodicJobOpts{RunOnStart: true}),
 		},
 	})
@@ -134,6 +139,38 @@ func (w *syncPayloadWorker) Timeout(*river.Job[knowledge.SyncPayloadArgs]) time.
 
 func (w *syncPayloadWorker) Work(ctx context.Context, job *river.Job[knowledge.SyncPayloadArgs]) error {
 	return w.kn.SyncPayload(ctx, job.Args.DocumentID)
+}
+
+type payloadIndexWorker struct {
+	river.WorkerDefaults[knowledge.CreatePayloadIndexArgs]
+	kn *knowledge.Service
+}
+
+func (w *payloadIndexWorker) Timeout(*river.Job[knowledge.CreatePayloadIndexArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *payloadIndexWorker) Work(ctx context.Context, job *river.Job[knowledge.CreatePayloadIndexArgs]) error {
+	return w.kn.CreatePayloadIndex(ctx, job.Args)
+}
+
+// EnsurePayloadIndexesArgs enqueues a payload index job for every Metadata Field: fields made
+// before indexes existed, or whose index job failed, get one.
+type EnsurePayloadIndexesArgs struct{}
+
+func (EnsurePayloadIndexesArgs) Kind() string { return "ensure_payload_indexes" }
+
+type payloadIndexesWorker struct {
+	river.WorkerDefaults[EnsurePayloadIndexesArgs]
+	kn *knowledge.Service
+}
+
+func (w *payloadIndexesWorker) Timeout(*river.Job[EnsurePayloadIndexesArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *payloadIndexesWorker) Work(ctx context.Context, _ *river.Job[EnsurePayloadIndexesArgs]) error {
+	return w.kn.EnqueuePayloadIndexes(ctx)
 }
 
 // FailInterruptedWorkArgs fails Documents left queued, transcribing or indexing with no job to finish them.

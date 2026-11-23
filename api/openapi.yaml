@@ -718,6 +718,8 @@ paths:
         `options.<optkey>` `in_use`, one error per such option (relabel it instead, or move those
         Documents to another option first with the bulk update). Option keys start with a letter, so
         these never collide with the `options.<index>.key|label` paths.
+        Removing an option that a Category's static filter uses (a Category searching this Knowledge
+        Base) is refused with 409 `in_use`, `used_by` listing those Categories (kind `category`).
 
         Making the field required moves the `ready` Documents without a value to `needs_metadata`, as
         adding a required field does. Making it optional releases the
@@ -741,6 +743,8 @@ paths:
                 $ref: '#/components/schemas/MetadataField'
         '404':
           $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
         '422':
           $ref: '#/components/responses/ValidationFailed'
         default:
@@ -752,6 +756,9 @@ paths:
         The values go at once; the vector payloads are updated by a background job, without
         re-embedding. If the field was required, the `needs_metadata` Documents it was holding back
         are released as when it is made optional.
+        A field that a Category's static filter uses (a Category searching this Knowledge Base) is
+        refused with 409 `in_use`, `used_by` listing those Categories (kind `category`): remove the
+        condition from them first.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/FieldKey'
@@ -759,6 +766,8 @@ paths:
         '204':
           description: Deleted
         '404':
+          $ref: '#/components/responses/Error'
+        '409':
           $ref: '#/components/responses/Error'
         default:
           $ref: '#/components/responses/Error'
@@ -1164,6 +1173,12 @@ paths:
         `categories.<i>.knowledge_base_ids.<j>` is `not_attached` when that Knowledge Base is not in the
         App's `knowledge_base_ids` (detaching a Knowledge Base a Category uses is refused this way: drop
         it from the Category in the same request).
+        A Category's static `filter` is checked against the Metadata Field schemas of the Category's
+        Knowledge Bases, each condition at `categories.<i>.filter.<j>`: `.field` is `unknown_field` when
+        none of them has a Metadata Field with that key (System Fields cannot filter answers); `.op` is
+        `invalid_option` when the operator does not apply to the field's type; `.value` is
+        `invalid_type`, `invalid_date`, `invalid_option` (not an option key of the field), `too_long` or
+        `required` (blank text).
         `no_category_reply` is `required` when it is set but blank.
         409 `name_taken` with `existing_id`.
       requestBody:
@@ -1258,6 +1273,9 @@ paths:
           - `message_end` (ChatMessageEndEvent): the answer is complete; citations, usage and the Preview trace.
           - `error` (ChatErrorEvent): the chat Model failed mid-answer; the partial answer is saved with `interrupted`.
 
+        Retrieval keeps only Documents matching the Category's static Metadata filter AND the filter
+        Classification extracted from the question. When that finds nothing, it is retried once with the
+        static filter only (`retried_without_filters`).
         When nothing passes the threshold, the App's `not_found_reply` arrives as one `message`,
         no chat call is made, and `message_end` has `no_context: true`. Closing the stream cancels the
         chat Model's request; the partial answer is saved with `interrupted: true` (see
@@ -1928,16 +1946,20 @@ components:
     ModelUsage:
       type: object
       required: [kind, id, name]
-      description: Something that uses a Model and so blocks its deletion.
+      description: |
+        Something that uses a Model (and so blocks its deletion), or a Category whose static filter
+        uses a Metadata Field or option (and so blocks its removal).
       properties:
         kind:
           type: string
-          description: knowledge_base or app.
+          description: knowledge_base, app or category.
         id:
           type: string
           format: uuid
+          description: The Knowledge Base's or App's id; for a category, its App's id (Categories have no ids).
         name:
           type: string
+          description: The name; for a category, "<App name> / <Category name>".
 
     Error:
       type: object
@@ -2557,10 +2579,18 @@ components:
             type: string
             format: uuid
           description: Searched for questions of this Category; each must be one of the App's `knowledge_base_ids`.
+        filter:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+          description: |
+            The Category's static Metadata filter: every question of this Category searches only the
+            Documents matching all of these conditions. Absent or empty: no static filter.
 
     Category:
       type: object
-      required: [name, description, knowledge_base_ids]
+      required: [name, description, knowledge_base_ids, filter]
       description: |
         A named topic of an App. A question classified into it searches only its Knowledge Bases.
         Deleting a Knowledge Base removes it from every Category, which can leave one with none; such a
@@ -2576,6 +2606,35 @@ components:
             type: string
             format: uuid
           description: Oldest Knowledge Base first.
+        filter:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+          description: The static Metadata filter, as saved (text trimmed); empty when there is none.
+
+    MetadataCondition:
+      type: object
+      additionalProperties: false
+      required: [field, op, value]
+      description: |
+        One condition of a Metadata filter; a filter is a list of them, all of which must hold. It
+        applies to each searched Knowledge Base that has a Metadata Field with this key. For a
+        Knowledge Base without that field, a Category's static condition is skipped, while a condition
+        Classification extracted leaves that Knowledge Base out of the search (it comes back in the
+        retry without the extracted filters). Operators by field type:
+        text `contains` (full-text match: every word of the value, ignoring case and Russian word
+        endings); number and date `eq`, `gt`, `gte`, `lt`, `lte` (dates as YYYY-MM-DD); select,
+        multi_select and boolean `eq` (an option key, one of a multi_select's, or true/false).
+      properties:
+        field:
+          type: string
+          minLength: 1
+          description: A Metadata Field key.
+        op:
+          type: string
+          enum: [eq, gt, gte, lt, lte, contains]
+        value:
+          description: A string (text, date, option key), a number or a boolean, by the field's type.
 
     AppList:
       type: object
@@ -2742,7 +2801,7 @@ components:
 
     Classification:
       type: object
-      required: [category, question, standalone_question, failed, fixed_reply, classification_ms, usage]
+      required: [category, question, standalone_question, failed, fixed_reply, classification_ms, usage, static_filter, filters, retried_without_filters]
       description: |
         The Classification step: one call to the App's Classification Model that picks a Category and
         writes the Standalone Question. It runs when the App has Categories or the Conversation has
@@ -2787,6 +2846,24 @@ components:
             - $ref: '#/components/schemas/TokenUsage'
           nullable: true
           description: The Classification Model's usage, both attempts summed; null when it reported none.
+        static_filter:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+          description: The Category's static filter as it was when asked; empty with no Category or none set.
+        filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+          description: |
+            The Metadata filter Classification extracted from the question, after validation: conditions
+            on unknown fields, with operators that don't apply, or with invalid values were dropped.
+            Retrieval searched with `static_filter` AND these (AND enabled Chunks).
+        retried_without_filters:
+          type: boolean
+          description: |
+            Nothing was found with `filters`, so retrieval ran once more with `static_filter` only; the
+            retrieved Chunks are that second search's.
 
     ChatStartEvent:
       type: object
@@ -2815,7 +2892,7 @@ components:
 
     ChatMessageEndEvent:
       type: object
-      required: [conversation_id, message_id, answer, citations, usage, no_context, category, standalone_question]
+      required: [conversation_id, message_id, answer, citations, usage, no_context, category, standalone_question, retried_without_filters]
       description: SSE `message_end`, the last event of a complete answer.
       properties:
         conversation_id:
@@ -2853,6 +2930,9 @@ components:
           type: string
           nullable: true
           description: What retrieval searched for; null when Classification did not run (the question itself was searched).
+        retried_without_filters:
+          type: boolean
+          description: Nothing matched the extracted Metadata filters, so retrieval was retried without them (see `Classification`).
         trace:
           $ref: '#/components/schemas/PreviewTrace'
 
@@ -3025,7 +3105,7 @@ components:
 
     LogConversationSummary:
       type: object
-      required: [id, user_id, user_email, first_question, categories, message_count, feedback_up, feedback_down, no_context, no_category, total_tokens, latency_ms, created_at, updated_at]
+      required: [id, user_id, user_email, first_question, categories, message_count, feedback_up, feedback_down, no_context, no_category, retried_without_filters, total_tokens, latency_ms, created_at, updated_at]
       properties:
         id:
           type: string
@@ -3050,6 +3130,9 @@ components:
         no_category:
           type: boolean
           description: At least one answer is the App's `no_category_reply` (`trace.classification.fixed_reply`).
+        retried_without_filters:
+          type: boolean
+          description: At least one answer's retrieval was retried without its extracted filters (`trace.classification.retried_without_filters`).
         categories:
           type: array
           items:

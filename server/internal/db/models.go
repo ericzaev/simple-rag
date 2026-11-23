@@ -42,6 +42,7 @@ type Category struct {
 	Name        string
 	Description string
 	CreatedAt   time.Time
+	Filter      []byte
 }
 
 type CategoryKnowledgeBasis struct {

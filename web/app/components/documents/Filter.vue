@@ -21,10 +21,10 @@ const field = computed(() => all.value.find(f => f.key === key.value) ?? all.val
 const op = ref('contains')
 const value = ref<unknown>()
 watch(key, () => {
-  op.value = filterOps[field.value.type][0]!
+  op.value = listFilterOps[field.value.type][0]!
   value.value = undefined
 })
-const ops = computed(() => filterOps[field.value.type].map(o => ({ value: o, label: t(`documents.filter.ops.${o}`) })))
+const ops = computed(() => listFilterOps[field.value.type].map(o => ({ value: o, label: t(`documents.filter.ops.${o}`) })))
 // A multi_select matches by one of its options; a boolean is chosen as yes or no.
 const valueField = computed(() => {
   const f = field.value

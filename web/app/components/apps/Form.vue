@@ -40,7 +40,7 @@ const state = reactive({
   no_category_reply: null as string | null,
   ...props.app,
   // A copy, so editing a Category leaves the App as loaded until it is saved.
-  categories: (props.app?.categories ?? []).map(c => ({ ...c, knowledge_base_ids: [...c.knowledge_base_ids] })),
+  categories: (props.app?.categories ?? []).map(c => ({ ...c, knowledge_base_ids: [...c.knowledge_base_ids], filter: c.filter.map(f => ({ ...f })) })),
 })
 const modelItems = computed(() => chat.models.value.map(m => ({ value: m.id, label: chat.label(m) })))
 const kbItems = computed(() => kbs.value.map(k => ({ value: k.id, label: k.name })))
@@ -72,23 +72,58 @@ watch(() => [...state.knowledge_base_ids], (ids) => {
 // A Category as people read it; a new one has no name yet.
 const categoryName = (i: number) => state.categories[i]?.name.trim() || t('apps.categories.numbered', { n: i + 1 })
 const emptied = computed(() => {
-  const names = state.categories.flatMap((c, i) => (!c.knowledge_base_ids.length && emptiedByDetach.has(toRaw(c)) ? [t('apps.categories.quoted', { name: categoryName(i) })] : []))
+  const names = state.categories.flatMap((c, i) => (!c.knowledge_base_ids.length && emptiedByDetach.has(toRaw(c)) ? [t('common.quoted', { name: categoryName(i) })] : []))
   return names.length ? new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names) : ''
 })
 
 const categoryColumns = computed<TableColumn<(typeof state.categories)[number]>[]>(() => [
   { id: 'name', header: t('apps.categories.name') },
   { id: 'knowledge_base_ids', header: t('apps.fields.knowledgeBases') },
+  { id: 'filter', header: t('apps.categories.filter') },
   { id: 'actions', header: () => h('span', { class: 'sr-only' }, t('common.actions')) },
 ])
 // Category field errors follow indexes, so they are cleared whenever rows move.
 function addCategory() {
-  state.categories.push({ name: '', description: '', knowledge_base_ids: state.knowledge_base_ids.length === 1 ? [...state.knowledge_base_ids] : [] })
+  state.categories.push({ name: '', description: '', knowledge_base_ids: state.knowledge_base_ids.length === 1 ? [...state.knowledge_base_ids] : [], filter: [] })
 }
 function moveCategory(i: number, to: number) {
   const [c] = state.categories.splice(i, 1)
   if (to >= 0) state.categories.splice(to, 0, c!)
   form.value?.clear(/^categories\./)
+}
+
+// A Category's static filter picks from the Metadata Fields of its own Knowledge Bases (System Fields
+// can't filter answers). Changing the field resets the operator and value to fit its type.
+type Condition = MetadataCondition
+const fieldsOf = useMetadataFields(() => state.knowledge_base_ids)
+const categoryFields = (i: number) => fieldsOf(state.categories[i]!.knowledge_base_ids)
+const fieldItems = (i: number, c: Condition) => {
+  const items = categoryFields(i).map(f => ({ value: f.key, label: f.label }))
+  // A saved key no chosen Knowledge Base has any more still shows; the server will refuse it.
+  return items.some(f => f.value === c.field) ? items : [{ value: c.field, label: c.field }, ...items]
+}
+// A saved operator the field's (guessed) type lacks still shows as saved; the server judges it.
+const opItems = (i: number, c: Condition) => {
+  const ops = conditionOps[conditionField(c, categoryFields(i)).type]
+  return (ops.includes(c.op) ? ops : [c.op, ...ops]).map(o => ({ value: o, label: t(`documents.filter.ops.${o}`) }))
+}
+// The value control: one option of a multi-select.
+function valueField(i: number, c: Condition) {
+  const f = conditionField(c, categoryFields(i))
+  return f.type === 'multi_select' ? { ...f, type: 'select' as const } : f
+}
+function setField(i: number, c: Condition, key: string) {
+  const f = conditionField({ field: key, value: undefined }, categoryFields(i))
+  Object.assign(c, { field: key, op: conditionOps[f.type][0]!, value: f.type === 'boolean' ? true : undefined })
+}
+function addCondition(i: number) {
+  const c = { field: '', op: 'eq', value: undefined } as Condition
+  setField(i, c, categoryFields(i)[0]!.key)
+  state.categories[i]!.filter.push(c)
+}
+function removeCondition(i: number, j: number) {
+  state.categories[i]!.filter.splice(j, 1)
+  form.value?.clear(new RegExp(`^categories\\.${i}\\.filter\\.`))
 }
 
 // "Если ни одна категория не подходит": search everything (null) or a fixed reply. Switching back to
@@ -327,6 +362,50 @@ async function save(e: FormSubmitEvent<State>) {
                 </span>
               </USelectMenu>
             </UFormField>
+          </template>
+          <template #filter-cell="{ row }">
+            <div class="flex min-w-52 flex-col gap-2">
+              <fieldset
+                v-for="(c, j) in state.categories[row.index]!.filter"
+                :key="j"
+                class="flex flex-col gap-1 border-b border-dashed border-default pb-2"
+              >
+                <legend class="sr-only">{{ t('apps.categories.condition', { n: j + 1 }) }}</legend>
+                <div class="flex gap-2">
+                  <UFormField :name="`categories.${row.index}.filter.${j}.field`" :label="t('documents.filter.field')" :ui="{ root: 'min-w-0 flex-1', label: 'sr-only' }">
+                    <USelect :model-value="c.field" :items="fieldItems(row.index, c)" class="w-full" @update:model-value="setField(row.index, c, $event)" />
+                  </UFormField>
+                  <UFormField :name="`categories.${row.index}.filter.${j}.op`" :label="t('documents.filter.op')" :ui="{ root: opItems(row.index, c).length > 1 ? 'w-16 shrink-0' : 'shrink-0', label: 'sr-only' }">
+                    <USelect v-if="opItems(row.index, c).length > 1" v-model="c.op" :items="opItems(row.index, c)" class="w-full" />
+                    <!-- Text, select and boolean fields have one operator: nothing to choose. -->
+                    <span v-else class="block py-1.5 text-sm text-toned">{{ t(`documents.filter.ops.${c.op}`) }}</span>
+                  </UFormField>
+                </div>
+                <div class="flex items-start gap-2">
+                  <UFormField :name="`categories.${row.index}.filter.${j}.value`" :label="t('documents.filter.value')" :ui="{ root: 'min-w-0 flex-1', label: 'sr-only' }">
+                    <MetadataInput :key="c.field" v-model="c.value" :field="valueField(row.index, c)" />
+                  </UFormField>
+                  <UButton
+                    icon="i-lucide-x"
+                    color="neutral"
+                    variant="ghost"
+                    class="size-11 shrink-0 px-0"
+                    :aria-label="t('apps.categories.removeCondition', { n: j + 1, name: categoryName(row.index) })"
+                    @click="removeCondition(row.index, j)"
+                  />
+                </div>
+              </fieldset>
+              <UButton
+                v-if="categoryFields(row.index).length"
+                variant="link"
+                class="self-start px-0"
+                :disabled="state.categories[row.index]!.filter.length >= 20"
+                @click="addCondition(row.index)"
+              >
+                {{ t('apps.categories.addCondition') }}
+              </UButton>
+              <span v-else-if="!state.categories[row.index]!.filter.length" class="text-xs text-muted">{{ t('apps.categories.noFields') }}</span>
+            </div>
           </template>
           <template #actions-cell="{ row }">
             <!-- Up and down stacked, so three 44px targets fit beside the fields. -->

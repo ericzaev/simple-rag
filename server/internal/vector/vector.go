@@ -110,18 +110,62 @@ type Hit struct {
 	Score   float32
 }
 
-// Search returns up to limit enabled points, not held, scoring at least threshold, best first.
-func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limit int, threshold float32) ([]Hit, error) {
+// Condition is one Metadata filter condition on the payload, already checked against the field.
+type Condition struct {
+	Key, Type, Op string // Op: contains (text), eq, gt, gte, lt, lte
+	Value         any
+}
+
+// payloadCondition is c in Qdrant's filter language: text is a full-text match, number and date
+// a range (eq is gte and lte), the rest an exact match (one element of a multi_select's array).
+func payloadCondition(c Condition) map[string]any {
+	key := "metadata." + c.Key
+	switch c.Type {
+	case "text":
+		return map[string]any{"key": key, "match": map[string]any{"text": c.Value}}
+	case "number", "date": // a date is a YYYY-MM-DD string, which Qdrant's datetime range takes
+		r := map[string]any{c.Op: c.Value}
+		if c.Op == "eq" {
+			r = map[string]any{"gte": c.Value, "lte": c.Value}
+		}
+		return map[string]any{"key": key, "range": r}
+	}
+	return map[string]any{"key": key, "match": map[string]any{"value": c.Value}}
+}
+
+// CreatePayloadIndex indexes a Metadata Field of the Knowledge Base by its type. Text gets a
+// full-text index: words, lower-cased, with Russian endings stemmed, so "Ромашкой" finds
+// "ООО «Ромашка»". Creating an index that exists is a no-op in Qdrant.
+// ponytail: the stemmer is Russian only; make it a Knowledge Base setting if other languages need it.
+func (c *Client) CreatePayloadIndex(ctx context.Context, kbID uuid.UUID, key, typ string) error {
+	var schema any = map[string]string{"number": "float", "date": "datetime", "select": "keyword", "multi_select": "keyword", "boolean": "bool"}[typ]
+	if typ == "text" {
+		schema = map[string]any{"type": "text", "tokenizer": "word", "lowercase": true, "stemmer": map[string]string{"type": "snowball", "language": "russian"}}
+	}
+	err := c.do(ctx, http.MethodPut, "/collections/"+alias(kbID)+"/index?wait=true", map[string]any{"field_name": "metadata." + key, "field_schema": schema}, nil)
+	if err != nil {
+		return fmt.Errorf("creating payload index for %s: %w", key, err)
+	}
+	return nil
+}
+
+// Search returns up to limit enabled points, not held, matching every condition and scoring at
+// least threshold, best first.
+func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limit int, threshold float32, conds []Condition) ([]Hit, error) {
 	var out struct {
 		Result []struct {
 			ID    uuid.UUID `json:"id"`
 			Score float32   `json:"score"`
 		} `json:"result"`
 	}
+	must := []any{map[string]any{"key": "enabled", "match": map[string]any{"value": true}}}
+	for _, cd := range conds {
+		must = append(must, payloadCondition(cd))
+	}
 	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/search", map[string]any{
 		"vector": vec, "limit": limit, "score_threshold": threshold,
 		"filter": map[string]any{
-			"must":     []any{map[string]any{"key": "enabled", "match": map[string]any{"value": true}}},
+			"must":     must,
 			"must_not": []any{map[string]any{"key": "held", "match": map[string]any{"value": true}}},
 		},
 	}, &out)

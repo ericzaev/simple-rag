@@ -29,7 +29,7 @@ func TestDo_AConnectionTheServerClosedIsRetriedForAPost(t *testing.T) {
 
 	c := New(srv.URL)
 	for i := range 2 {
-		if _, err := c.Search(t.Context(), uuid.New(), []float32{1}, 1, 0); err != nil {
+		if _, err := c.Search(t.Context(), uuid.New(), []float32{1}, 1, 0, nil); err != nil {
 			t.Fatalf("search %d: %v", i+1, err)
 		}
 	}

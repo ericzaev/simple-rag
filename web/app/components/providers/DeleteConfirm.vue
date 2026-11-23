@@ -1,12 +1,15 @@
 <script setup lang="ts">
 // uiux skill, Destructive actions: names the object and what goes with it. A 409 in_use lists the users.
-const props = defineProps<{ title: string, description: string, remove: () => Promise<{ error?: unknown }> }>()
+// `unknown`: what to say when the server names none (default: about a Model).
+const props = defineProps<{ title: string, description: string, remove: () => Promise<{ error?: unknown }>, unknown?: string }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ deleted: [] }>()
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const showError = useApiErrors()
 const usedBy = ref<ModelUsage[] | null>(null)
+// Reopened later, the refusal may no longer hold.
+watch(open, o => o && (usedBy.value = null))
 
 async function confirm() {
   usedBy.value = null
@@ -20,21 +23,12 @@ async function confirm() {
   if (body?.code === 'in_use') usedBy.value = body.used_by ?? []
   else showError(error)
 }
-
-const kind = (k: string) => (te(`providers.usedKind.${k}`) ? t(`providers.usedKind.${k}`) : k)
 </script>
 
 <template>
   <UModal v-model:open="open" :title="title" :description="description">
     <template v-if="usedBy" #body>
-      <UAlert color="error" variant="subtle" icon="i-lucide-circle-alert" :title="t('providers.inUse.title')" role="alert">
-        <template #description>
-          <ul v-if="usedBy.length" class="list-disc ps-4">
-            <li v-for="u in usedBy" :key="u.id">{{ kind(u.kind) }} «{{ u.name }}»</li>
-          </ul>
-          <span v-else>{{ t('providers.inUse.unknown') }}</span>
-        </template>
-      </UAlert>
+      <ProvidersUsedBy :title="t('providers.inUse.title')" :used-by="usedBy" :unknown="unknown ?? t('providers.inUse.unknown')" />
     </template>
     <template #footer>
       <div class="flex w-full justify-end gap-2">

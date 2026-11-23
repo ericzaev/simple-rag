@@ -148,6 +148,7 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		bigAudio   provider.FileTooLargeError
 		badAudio   chat.AudioError
 		notInKB    knowledge.ErrNotInKnowledgeBase
+		catUse     knowledge.ErrUsedByCategories
 		tooLarge   *http.MaxBytesError
 	)
 	switch {
@@ -253,6 +254,12 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		he = &httpError{499, "canceled", "the request was cancelled"}
 	case errors.As(err, &embedErr):
 		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
+	case errors.As(err, &catUse):
+		u := []ModelUsage{}
+		for _, c := range catUse.UsedBy {
+			u = append(u, ModelUsage{Kind: "category", Id: c.AppID, Name: c.AppName + " / " + c.Category})
+		}
+		he, usedBy = &httpError{http.StatusConflict, "in_use", catUse.Message}, &u
 	case errors.As(err, &inUse):
 		u, msg := toUsages(inUse.UsedBy), inUse.Message
 		if msg == "" {
