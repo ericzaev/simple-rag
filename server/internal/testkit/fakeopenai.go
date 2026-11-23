@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -37,13 +38,20 @@ type FakeOpenAI struct {
 	held               chan struct{} // embeddings wait until it is closed
 	streamError        string        // sent mid-stream when set
 	streamCut          bool
-	pieceRunes         int      // when set, replies stream in pieces of this many runes instead of word by word
-	embeddingInputs    []string // every text embedded so far
+	pieceRunes         int                // when set, replies stream in pieces of this many runes instead of word by word
+	embeddingRequests  []EmbeddingRequest // every embeddings request so far
+	embeddingDims      map[string]int     // by model name; EmbeddingDim when absent
 	transcriptions     []Transcription
 	transcribeError    *struct {
 		status  int
 		message string
 	}
+}
+
+// EmbeddingRequest is one request the fake's embeddings endpoint received.
+type EmbeddingRequest struct {
+	Model  string
+	Inputs []string
 }
 
 // Transcription is one request the fake's transcription endpoint received.
@@ -138,9 +146,29 @@ func (f *FakeOpenAI) SplitStreams(n int) {
 
 // EmbeddingInputs returns every text sent for embedding so far, in order.
 func (f *FakeOpenAI) EmbeddingInputs() []string {
+	var out []string
+	for _, r := range f.EmbeddingRequests() {
+		out = append(out, r.Inputs...)
+	}
+	return out
+}
+
+// EmbeddingRequests returns every embeddings request so far, in order.
+func (f *FakeOpenAI) EmbeddingRequests() []EmbeddingRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.embeddingInputs)
+	return slices.Clone(f.embeddingRequests)
+}
+
+// SetEmbeddingDim makes the embedding Model named model return vectors of dim, so Knowledge
+// Bases on different Models have different dimensions.
+func (f *FakeOpenAI) SetEmbeddingDim(model string, dim int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.embeddingDims == nil {
+		f.embeddingDims = map[string]int{}
+	}
+	f.embeddingDims[model] = dim
 }
 
 // RequireAPIKey makes every request without `Authorization: Bearer <key>` fail with a 401.
@@ -277,7 +305,8 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	held := f.held
-	f.embeddingInputs = append(f.embeddingInputs, inputs...)
+	f.embeddingRequests = append(f.embeddingRequests, EmbeddingRequest{req.Model, inputs})
+	dim := cmp.Or(f.embeddingDims[req.Model], EmbeddingDim)
 	f.mu.Unlock()
 	if held != nil {
 		select {
@@ -286,7 +315,6 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	dim := EmbeddingDim
 	if req.Dimensions > 0 {
 		dim = req.Dimensions
 	}

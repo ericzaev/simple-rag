@@ -515,20 +515,37 @@ func prompt(systemPrompt string, chunks []Chunk, history []provider.Message, que
 	}
 	b.WriteString(rules + "\n\nContext:\n")
 	for _, c := range chunks {
-		fmt.Fprintf(&b, "\n[%d] %s\n", c.N, knowledge.FormatValue(c.DocumentTitle))
-		for i, m := range c.Metadata {
-			if i > 0 {
-				b.WriteString("; ")
+		if docs, total := c.AllDocuments(); total == 1 {
+			fmt.Fprintf(&b, "\n[%d] %s\n", c.N, knowledge.FormatValue(docs[0].DocumentTitle))
+			if m := metadataLine(docs[0].Metadata); m != "" {
+				b.WriteString(m + "\n")
 			}
-			b.WriteString(knowledge.FormatValue(m.Label) + ": " + knowledge.FormatValue(m.Value))
-		}
-		if len(c.Metadata) > 0 {
-			b.WriteString("\n")
+		} else { // a collapsed Chunk: each Document it is in on its own line, then the text
+			fmt.Fprintf(&b, "\n[%d] Documents:\n", c.N)
+			for _, d := range docs {
+				b.WriteString("- «" + knowledge.FormatValue(d.DocumentTitle) + "»")
+				if m := metadataLine(d.Metadata); m != "" {
+					b.WriteString(" — " + m)
+				}
+				b.WriteString("\n")
+			}
+			if more := total - len(docs); more > 0 {
+				fmt.Fprintf(&b, "- and %d more\n", more)
+			}
 		}
 		b.WriteString(c.Text + "\n")
 	}
 	msgs := append([]provider.Message{{Role: "system", Content: b.String()}}, history...)
 	return append(msgs, provider.Message{Role: "user", Content: question})
+}
+
+// metadataLine is a Document's Metadata on one line, as the chat Model reads it.
+func metadataLine(ms []knowledge.MetadataValue) string {
+	parts := make([]string, len(ms))
+	for i, m := range ms {
+		parts[i] = knowledge.FormatValue(m.Label) + ": " + knowledge.FormatValue(m.Value)
+	}
+	return strings.Join(parts, "; ")
 }
 
 var (

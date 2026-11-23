@@ -92,15 +92,38 @@ type Chunk struct {
 // Hit is a Chunk retrieval found, with its similarity to the query. The json names are
 // how chat stores it in the logs, so keep them.
 type Hit struct {
-	ChunkID         uuid.UUID `json:"chunk_id"`
-	DocumentID      uuid.UUID `json:"document_id"`
-	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
-	DocumentTitle   string    `json:"document_title"`
-	Text            string    `json:"text"` // with its Image markers
-	Score           float32   `json:"score"`
+	ChunkID     uuid.UUID `json:"chunk_id"`
+	HitDocument           // the best-ranked of Documents
+	Text        string    `json:"text"` // with its Image markers
+	Score       float32   `json:"score"`
 	// ImageIDs are the Images whose markers are in Text, in order. Absent from snapshots
 	// stored before Images existed.
 	ImageIDs []uuid.UUID `json:"image_ids,omitempty"`
+	// Documents are every Document a Chunk with this text was found in, the best-ranked first:
+	// such Chunks are collapsed into one Hit. Absent from snapshots stored before collapsing.
+	// Only the best-ranked maxDocuments are kept; DocumentsTotal counts them all.
+	Documents      []HitDocument `json:"documents,omitempty"`
+	DocumentsTotal int           `json:"documents_total,omitempty"`
+}
+
+// maxDocuments caps the Documents listed for one collapsed Chunk: boilerplate in hundreds of
+// Documents would otherwise fill the chat Model's context and the logs.
+const maxDocuments = 5
+
+// AllDocuments are the Documents listed for the Hit, the best-ranked first, and how many it
+// was found in; in a snapshot stored before Chunks were collapsed, just its own.
+func (h Hit) AllDocuments() (docs []HitDocument, total int) {
+	if len(h.Documents) == 0 {
+		return []HitDocument{h.HitDocument}, 1
+	}
+	return h.Documents, max(h.DocumentsTotal, len(h.Documents))
+}
+
+// HitDocument is a Document a Hit was found in.
+type HitDocument struct {
+	DocumentID      uuid.UUID `json:"document_id"`
+	KnowledgeBaseID uuid.UUID `json:"knowledge_base_id"`
+	DocumentTitle   string    `json:"document_title"`
 	// Metadata is the Document's, as shown to people and the chat Model. Absent from snapshots
 	// stored before Metadata existed.
 	Metadata []MetadataValue `json:"metadata,omitempty"`
@@ -540,7 +563,9 @@ const rrfK = 60
 // Knowledge Base is searched with its own embedding Model and score threshold; the
 // lists are merged by rank (RRF), since scores of different Models don't compare (ADR 0004).
 // Hits are checked against Postgres, so a vector whose Chunk is gone, or whose Document
-// is not ready, is dropped before ranking. Each Hit keeps its own similarity score.
+// is not ready, is dropped before ranking. Chunks with the same text hash are collapsed into
+// one Hit, its best-ranked, listing every Document they were found in, before the cut to topK.
+// Each Hit keeps its own similarity score.
 func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int) (_ []Hit, err error) {
 	defer func() {
 		if err != nil && ctx.Err() != nil {
@@ -553,6 +578,7 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 	}
 	queryVecs := map[uuid.UUID][]float32{}  // by embedding Model: embed once per Model
 	lists := make([][]vector.Hit, len(kbs)) // per Knowledge Base, best first
+	kbVecs := make([][]float32, len(kbs))   // the question's, per Knowledge Base
 	var ids []uuid.UUID
 	for i, kb := range kbs {
 		vec, ok := queryVecs[kb.EmbeddingModelID]
@@ -567,6 +593,7 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 			}
 			vec, queryVecs[kb.EmbeddingModelID] = vecs[0], vecs[0]
 		}
+		kbVecs[i] = vec
 		if lists[i], err = s.vectors.Search(ctx, kb.ID, vec, topK*2, kb.ScoreThreshold); err != nil {
 			return nil, err
 		}
@@ -575,10 +602,66 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 		}
 	}
 
-	rows, err := s.q.ListReadyChunks(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("checking hits: %w", err)
+	byID := map[uuid.UUID]db.ListReadyChunksRow{} // the hits that passed the check
+	checked := map[uuid.UUID]bool{}
+	check := func(ids []uuid.UUID) error {
+		rows, err := s.q.ListReadyChunks(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("checking hits: %w", err)
+		}
+		for _, id := range ids {
+			checked[id] = true
+		}
+		for _, r := range rows {
+			byID[r.ID] = r
+		}
+		return nil
 	}
+	if err := check(ids); err != nil {
+		return nil, err
+	}
+	distinct := func(list []vector.Hit) int {
+		texts := map[string]bool{}
+		for _, h := range list {
+			if r, ok := byID[h.ChunkID]; ok {
+				texts[string(r.TextHash)] = true
+			}
+		}
+		return len(texts)
+	}
+	// Stale points, or copies of one text (boilerplate in many Documents), can fill a Knowledge
+	// Base's page and leave it short of topK texts: search it deeper, in rounds that double the
+	// page of every such Knowledge Base, checking each round's new hits in one more query.
+	// ponytail: at most topK*8 points per Knowledge Base, so at most two rounds (three checks in
+	// all, one on the common path); past that a short list stays short.
+	limits := make([]int, len(kbs))
+	for i := range limits {
+		limits[i] = topK * 2
+	}
+	for {
+		var unchecked []uuid.UUID
+		for i, kb := range kbs {
+			if len(lists[i]) < limits[i] || limits[i] >= topK*8 || distinct(lists[i]) >= topK {
+				continue
+			}
+			limits[i] *= 2
+			if lists[i], err = s.vectors.Search(ctx, kb.ID, kbVecs[i], limits[i], kb.ScoreThreshold); err != nil {
+				return nil, err
+			}
+			for _, h := range lists[i] {
+				if !checked[h.ChunkID] {
+					unchecked = append(unchecked, h.ChunkID)
+				}
+			}
+		}
+		if len(unchecked) == 0 {
+			break
+		}
+		if err := check(unchecked); err != nil {
+			return nil, err
+		}
+	}
+
 	fields, err := fieldsOf(ctx, s.q, kbIDs...)
 	if err != nil {
 		return nil, err
@@ -587,32 +670,66 @@ func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 	for _, f := range fields {
 		schemas[f.KnowledgeBaseID] = append(schemas[f.KnowledgeBaseID], f)
 	}
-	byID := make(map[uuid.UUID]db.ListReadyChunksRow, len(rows))
-	for _, r := range rows {
-		byID[r.ID] = r
+	type ranked struct {
+		doc HitDocument
+		rrf float64
+		kb  int // index in kbs
 	}
 	type fused struct {
-		hit Hit
-		rrf float64
+		hit  Hit
+		rrf  float64
+		kb   int
+		docs []ranked // each Document's best occurrence
 	}
 	var all []fused
-	for _, list := range lists {
-		rank := 0
+	byHash := map[string]int{} // index in all
+	for i, list := range lists {
+		rank, seen := 0, map[string]bool{}
 		for _, h := range list {
-			if r, ok := byID[h.ChunkID]; ok {
+			r, ok := byID[h.ChunkID]
+			if !ok {
+				continue
+			}
+			meta, err := display(schemas[r.KbID], r.Metadata)
+			if err != nil {
+				return nil, err
+			}
+			doc := HitDocument{r.DocumentID, r.KbID, r.DocumentTitle, meta}
+			key := string(r.TextHash)
+			if !seen[key] { // a duplicate within the Knowledge Base shares the first one's rank
+				seen[key] = true
 				rank++
-				meta, err := display(schemas[r.KbID], r.Metadata)
-				if err != nil {
-					return nil, err
-				}
-				all = append(all, fused{Hit{r.ID, r.DocumentID, r.KbID, r.DocumentTitle, r.Text, h.Score, imageIDs(r.Text, r.ImageIds), meta}, 1 / float64(rrfK+rank)})
+			}
+			o := ranked{doc, 1 / float64(rrfK+rank), i}
+			j, ok := byHash[key]
+			if !ok {
+				byHash[key] = len(all)
+				all = append(all, fused{Hit{r.ID, doc, r.Text, h.Score, imageIDs(r.Text, r.ImageIds), nil, 0}, o.rrf, i, []ranked{o}})
+				continue
+			}
+			// Collapse: the better-ranked one stands for all (ties keep the earlier one); its rank,
+			// not a sum, so a text isn't boosted for being in several places. Lists are best first,
+			// so a Document's first occurrence is its best.
+			prev := &all[j]
+			if !slices.ContainsFunc(prev.docs, func(d ranked) bool { return d.doc.DocumentID == doc.DocumentID }) {
+				prev.docs = append(prev.docs, o)
+			}
+			if o.rrf > prev.rrf {
+				prev.hit, prev.rrf, prev.kb = Hit{r.ID, doc, r.Text, h.Score, imageIDs(r.Text, r.ImageIds), nil, 0}, o.rrf, i
 			}
 		}
 	}
-	// A Chunk is in one Knowledge Base only, so its RRF is its one term; ties go to the better score.
-	slices.SortStableFunc(all, func(a, b fused) int {
-		return cmp.Or(cmp.Compare(b.rrf, a.rrf), cmp.Compare(b.hit.Score, a.hit.Score))
-	})
+	// Equal RRF means equal ranks in different Knowledge Bases: the older one goes first
+	// (kbs are in creation order), since raw scores of different Models don't compare.
+	bestFirst := func(a, b ranked) int { return cmp.Or(cmp.Compare(b.rrf, a.rrf), cmp.Compare(a.kb, b.kb)) }
+	for i := range all {
+		slices.SortStableFunc(all[i].docs, bestFirst) // the first is the hit's own Document
+		for _, d := range all[i].docs[:min(maxDocuments, len(all[i].docs))] {
+			all[i].hit.Documents = append(all[i].hit.Documents, d.doc)
+		}
+		all[i].hit.DocumentsTotal = len(all[i].docs)
+	}
+	slices.SortStableFunc(all, func(a, b fused) int { return bestFirst(ranked{rrf: a.rrf, kb: a.kb}, ranked{rrf: b.rrf, kb: b.kb}) })
 	out := []Hit{}
 	for _, f := range all[:min(topK, len(all))] {
 		out = append(out, f.hit)

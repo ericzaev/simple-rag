@@ -1408,7 +1408,13 @@ export interface components {
         PreviewQuestion: {
             question: string;
         };
-        /** @description A Chunk retrieval found. `n` is its number in the context, which the answer cites as `[n]`. */
+        /**
+         * @description A Chunk retrieval found. `n` is its number in the context, which the answer cites as `[n]`.
+         *     Chunks with the same text (ignoring case, whitespace and compatibility forms) found in several
+         *     Documents, in one Knowledge Base or several, are collapsed into one: `documents` lists every
+         *     one of them. `chunk_id`, `document_id`, `document_title`, `knowledge_base_id`, `score`,
+         *     `image_ids` and `metadata` are those of the best-ranked one, which is also `documents[0]`.
+         */
         RetrievedChunk: {
             n: number;
             /** Format: uuid */
@@ -1440,6 +1446,27 @@ export interface components {
              *     labels and values), in the Knowledge Base's field order; fields without a value are left
              *     out. Empty when the Document has none, and in answers saved before Metadata existed.
              */
+            metadata: components["schemas"]["RetrievedMetadata"][];
+            /**
+             * @description The Documents the Chunk was found in, the best-ranked first (the same as the top-level
+             *     fields), at most 5; `documents_total` counts them all. One entry unless the Chunk was
+             *     collapsed; one entry in answers saved before this existed.
+             */
+            documents: components["schemas"]["RetrievedDocument"][];
+            /**
+             * @description How many Documents the Chunk was found in; more than `documents` holds when the list was
+             *     cut to 5 (show the rest as "and K more", K = documents_total − len(documents)).
+             */
+            documents_total: number;
+        };
+        /** @description One Document a retrieved Chunk appears in. */
+        RetrievedDocument: {
+            /** Format: uuid */
+            document_id: string;
+            document_title: string;
+            /** Format: uuid */
+            knowledge_base_id: string;
+            /** @description This Document's Metadata, as `RetrievedChunk.metadata`. */
             metadata: components["schemas"]["RetrievedMetadata"][];
         };
         RetrievedMetadata: {

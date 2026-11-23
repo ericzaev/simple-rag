@@ -6,10 +6,7 @@
 const props = defineProps<{ turn: ChatTurn, anchor: string, admin?: boolean }>()
 
 const { t, locale } = useI18n()
-// A source's Metadata in one line, "Контрагент: ООО «Ромашка» · Дата: 12.03.2024". Select values already arrive as labels.
-const metaLine = (c: RetrievedChunk) => c.metadata
-  .map(m => `${m.label}: ${formatMetadata({ t, locale: locale.value }, m.type, m.value)}`)
-  .join(' · ')
+const metaLine = (c: RetrievedChunk) => metadataLine({ t, locale: locale.value }, c.metadata)
 
 // The answer as text, citation markers ([2] or grouped [1, 3]) and Image markers (ADR 0007). Each
 // number in a citation marker links to its source once the citations are known. An Image marker
@@ -87,6 +84,7 @@ function toggle(n: number) {
             <span v-else class="font-medium">{{ c.document_title }}</span>
             <div class="line-clamp-2 text-xs text-muted"><ContentChunkText :text="c.text" /></div>
             <div v-if="c.metadata?.length" class="text-xs text-toned">{{ metaLine(c) }}</div>
+            <ChatAlsoIn :chunk="c" :admin />
             <div v-if="c.image_ids.length" :id="`${anchor}-${c.n}-images`" class="mt-1.5 flex flex-wrap gap-1.5">
               <ContentImage v-for="id in expanded.has(c.n) ? c.image_ids : c.image_ids.slice(0, THUMBS)" :id :key="id" :alt="t('images.inSource', { title: c.document_title })" class="size-12 p-1" />
               <UButton

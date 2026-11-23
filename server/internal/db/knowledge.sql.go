@@ -614,7 +614,7 @@ func (q *Queries) ListMetadataFields(ctx context.Context, kbIds []uuid.UUID) ([]
 }
 
 const listReadyChunks = `-- name: ListReadyChunks :many
-SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
+SELECT c.id, c.text, c.text_hash, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
        ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
 WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready'
@@ -623,6 +623,7 @@ WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready'
 type ListReadyChunksRow struct {
 	ID            uuid.UUID
 	Text          string
+	TextHash      []byte
 	DocumentID    uuid.UUID
 	DocumentTitle string
 	KbID          uuid.UUID
@@ -631,8 +632,10 @@ type ListReadyChunksRow struct {
 }
 
 // The given Chunks that still exist and belong to a ready Document: a search hit whose
-// Chunk was deleted, or whose Document is not ready, is dropped. image_ids are the Document's
-// Images named in the text: a marker-shaped string without one is not an Image of the Chunk.
+// Chunk was deleted, or whose Document is not ready (disabled included), is dropped. This is the
+// one check of search hits against Postgres: ticket 16 adds the Chunk-enabled check here.
+// image_ids are the Document's Images named in the text: a marker-shaped string without one is
+// not an Image of the Chunk.
 func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListReadyChunksRow, error) {
 	rows, err := q.db.Query(ctx, listReadyChunks, ids)
 	if err != nil {
@@ -645,6 +648,7 @@ func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListR
 		if err := rows.Scan(
 			&i.ID,
 			&i.Text,
+			&i.TextHash,
 			&i.DocumentID,
 			&i.DocumentTitle,
 			&i.KbID,
@@ -664,7 +668,7 @@ func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListR
 const listSearchSettings = `-- name: ListSearchSettings :many
 SELECT id, embedding_model_id, score_threshold FROM knowledge_bases
 WHERE id = ANY ($1::uuid[])
-ORDER BY id
+ORDER BY created_at, id
 `
 
 type ListSearchSettingsRow struct {
@@ -673,6 +677,7 @@ type ListSearchSettingsRow struct {
 	ScoreThreshold   float32
 }
 
+// In creation order: Retrieve breaks rank ties between Knowledge Bases by it.
 func (q *Queries) ListSearchSettings(ctx context.Context, ids []uuid.UUID) ([]ListSearchSettingsRow, error) {
 	rows, err := q.db.Query(ctx, listSearchSettings, ids)
 	if err != nil {

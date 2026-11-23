@@ -20,6 +20,7 @@ const num = (v: number) => v.toLocaleString(locale.value)
             <div class="min-w-0 flex-1">
               <div class="font-medium">{{ c.document_title }}</div>
               <div class="line-clamp-2 text-xs text-muted"><ContentChunkText :text="c.text" /></div>
+              <ChatAlsoIn :chunk="c" />
             </div>
             <span class="text-xs tabular-nums text-toned">{{ c.score.toFixed(2) }}</span>
           </li>

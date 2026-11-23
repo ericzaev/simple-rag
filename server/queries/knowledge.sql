@@ -109,16 +109,19 @@ WHERE document_id = sqlc.arg(document_id)
 ORDER BY position
 LIMIT sqlc.arg(lim);
 
+-- In creation order: Retrieve breaks rank ties between Knowledge Bases by it.
 -- name: ListSearchSettings :many
 SELECT id, embedding_model_id, score_threshold FROM knowledge_bases
 WHERE id = ANY (sqlc.arg(ids)::uuid[])
-ORDER BY id;
+ORDER BY created_at, id;
 
 -- The given Chunks that still exist and belong to a ready Document: a search hit whose
--- Chunk was deleted, or whose Document is not ready, is dropped. image_ids are the Document's
--- Images named in the text: a marker-shaped string without one is not an Image of the Chunk.
+-- Chunk was deleted, or whose Document is not ready (disabled included), is dropped. This is the
+-- only query that checks search hits against Postgres: ticket 16 adds the Chunk-enabled check here.
+-- image_ids are the Document's Images named in the text: a marker-shaped string without one is
+-- not an Image of the Chunk.
 -- name: ListReadyChunks :many
-SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
+SELECT c.id, c.text, c.text_hash, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
        ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
 WHERE c.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready';

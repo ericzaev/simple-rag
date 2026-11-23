@@ -10,6 +10,7 @@ import (
 
 	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/chat"
+	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
 
@@ -272,10 +273,23 @@ func toRetrieved(cs []chat.Chunk) []RetrievedChunk {
 		if out[i].ImageIds == nil { // a snapshot stored before Images existed
 			out[i].ImageIds = []uuid.UUID{}
 		}
-		out[i].Metadata = []RetrievedMetadata{} // empty in snapshots stored before Metadata existed
-		for _, m := range c.Metadata {
-			out[i].Metadata = append(out[i].Metadata, RetrievedMetadata{Key: m.Key, Label: m.Label, Type: MetadataFieldType(m.Type), Value: m.Value})
+		out[i].Metadata = toRetrievedMetadata(c.Metadata)
+		docs, total := c.AllDocuments()
+		out[i].DocumentsTotal = total
+		for _, d := range docs {
+			out[i].Documents = append(out[i].Documents, RetrievedDocument{
+				DocumentId: d.DocumentID, DocumentTitle: d.DocumentTitle, KnowledgeBaseId: d.KnowledgeBaseID, Metadata: toRetrievedMetadata(d.Metadata),
+			})
 		}
+	}
+	return out
+}
+
+// toRetrievedMetadata is empty, not null, in snapshots stored before Metadata existed.
+func toRetrievedMetadata(ms []knowledge.MetadataValue) []RetrievedMetadata {
+	out := []RetrievedMetadata{}
+	for _, m := range ms {
+		out = append(out, RetrievedMetadata{Key: m.Key, Label: m.Label, Type: MetadataFieldType(m.Type), Value: m.Value})
 	}
 	return out
 }

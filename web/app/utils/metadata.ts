@@ -86,6 +86,11 @@ export function formatMetadata({ t, locale }: I18n, type: MetadataFieldType, v: 
   }
 }
 
+// A retrieved Document's Metadata in one line, "Контрагент: ООО «Ромашка» · Дата: 12.03.2024". Select values already arrive as labels.
+export const metadataLine = (i18n: I18n, metadata: { label: string, type: MetadataFieldType, value: unknown }[]) => metadata
+  .map(m => `${m.label}: ${formatMetadata(i18n, m.type, m.value)}`)
+  .join(' · ')
+
 // One listDocuments `filter` condition (`key:op:value`) and how it reads on its chip.
 export interface FilterCondition { key: string, op: string, value: string, text: string }
 export const filterParam = (c: FilterCondition) => `${c.key}:${c.op}:${c.value}`
