@@ -1,0 +1,235 @@
+openapi: 3.0.3
+info:
+  title: RAG Assistant API
+  version: 0.1.0
+  description: |
+    Internal API (`/api`, session cookie) used by the built-in SPA, and the public
+    API (`/v1`, API Key) used by external systems. Both live on one origin.
+
+    Errors: 422 is `{"errors":[{"field","code","message"}]}` listing every field error at once.
+    Every other error is `{"error":{"code","message","request_id"}}`.
+
+# Every operation needs a session unless it says `security: []`.
+security:
+  - cookieAuth: []
+
+paths:
+  /api/setup:
+    get:
+      operationId: getSetupStatus
+      summary: Whether the instance still needs its first Admin
+      security: []
+      responses:
+        '200':
+          description: Setup status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupStatus'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: setup
+      summary: Create the first User as Admin and log them in
+      description: Works only while no User exists; afterwards it returns 409 `already_set_up`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: Admin created and logged in
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/auth/login:
+    post:
+      operationId: login
+      summary: Log in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Logged in
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/auth/logout:
+    post:
+      operationId: logout
+      summary: End the current session and clear the cookie
+      description: Always succeeds, with or without a valid session.
+      security: []
+      parameters:
+        - in: cookie
+          name: rag_session
+          required: false
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Logged out
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/auth/me:
+    get:
+      operationId: getMe
+      summary: The User behind the current session
+      responses:
+        '200':
+          description: Current User
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: rag_session
+
+  headers:
+    SetSessionCookie:
+      description: The httpOnly `rag_session` cookie (cleared with Max-Age=0 on logout).
+      schema:
+        type: string
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationFailed:
+      description: One or more fields are invalid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationErrors'
+
+  schemas:
+    SetupStatus:
+      type: object
+      required: [setup_required]
+      properties:
+        setup_required:
+          type: boolean
+          description: True while no User exists; the SPA then shows the first-run screen.
+
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          pattern: '^[^@\s]+@[^@\s]+$'
+          maxLength: 254
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+
+    Role:
+      type: string
+      enum: [admin, member]
+
+    User:
+      type: object
+      required: [id, email, role, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        created_at:
+          type: string
+          format: date-time
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              description: |
+                Stable machine code: unauthenticated, invalid_credentials, already_set_up,
+                bad_request, not_found, method_not_allowed, payload_too_large, internal.
+            message:
+              type: string
+            request_id:
+              type: string
+            existing_id:
+              type: string
+              format: uuid
+              description: Set on 409 duplicates.
+
+    ValidationErrors:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+
+    FieldError:
+      type: object
+      required: [field, code, message]
+      properties:
+        field:
+          type: string
+          description: Dotted path of the field in the request body, e.g. `email` or `metadata.signed_at`.
+        code:
+          type: string
+          description: required, unknown_field, invalid_type, invalid_option, invalid_format, too_short, too_long, out_of_range, invalid.
+        message:
+          type: string

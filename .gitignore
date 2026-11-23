@@ -1,0 +1,13 @@
+/bin/
+.env
+.DS_Store
+
+# The SPA build is copied here by `make build`; only the keep-file is tracked.
+/server/internal/spa/dist/*
+!/server/internal/spa/dist/.gitkeep
+
+web/node_modules/
+web/.nuxt/
+web/.output/
+web/.data/
+web/dist

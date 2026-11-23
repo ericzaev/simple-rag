@@ -1,0 +1,68 @@
+{
+  "app": {
+    "tagline": "Answers from your documents, with sources, categories and any OpenAI-compatible models."
+  },
+  "lang": {
+    "switchTo": "Switch language to {lang}"
+  },
+  "nav": {
+    "main": "Main menu",
+    "admin": "Administration",
+    "adminSections": "Administration sections",
+    "breadcrumb": "Breadcrumb",
+    "apps": "Apps",
+    "knowledgeBases": "Knowledge Bases",
+    "providers": "Model Providers",
+    "users": "Users"
+  },
+  "auth": {
+    "title": "Log in",
+    "email": "Email",
+    "password": "Password",
+    "submit": "Log in",
+    "noAccess": "No access? Ask an Admin.",
+    "profile": "Profile",
+    "logout": "Log out"
+  },
+  "setup": {
+    "title": "First run",
+    "notice": "This is the first run. Create the first user — they become Admin.",
+    "passwordHint": "At least 12 characters",
+    "confirm": "Repeat password",
+    "mismatch": "Passwords do not match",
+    "submit": "Create Admin and log in",
+    "statusFailed": "Could not get the server status."
+  },
+  "apps": {
+    "title": "Apps",
+    "subtitle": "Members see only published Apps. Drafts are available to Admins in Preview.",
+    "empty": {
+      "title": "No Apps yet",
+      "description": "An App answers questions from Knowledge Bases using the Model you choose."
+    }
+  },
+  "validation": {
+    "required": "Required",
+    "unknown_field": "Unknown field",
+    "invalid_type": "Wrong value type",
+    "invalid_option": "Not an allowed value",
+    "invalid_format": "Invalid format",
+    "too_short": "Too short",
+    "too_long": "Too long",
+    "out_of_range": "Out of range",
+    "invalid": "Invalid value"
+  },
+  "errors": {
+    "invalid_credentials": "Wrong email or password.",
+    "already_set_up": "First run is already done. Log in.",
+    "unauthenticated": "Your session has expired. Log in again.",
+    "payload_too_large": "The request is too large.",
+    "internal": "Internal server error.",
+    "network": "The server is unreachable. Check your connection.",
+    "unknown": "Something went wrong.",
+    "requestId": "Request ID: {id}"
+  },
+  "common": {
+    "retry": "Retry"
+  }
+}

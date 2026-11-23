@@ -1,0 +1,144 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+
+	"rag-assistant/server/internal/auth"
+)
+
+// httpError is a protocol-level failure (bad JSON, unknown route) with a fixed status and code.
+type httpError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *httpError) Error() string { return e.message }
+
+// fieldErrors is a 422: every invalid field at once.
+type fieldErrors []FieldError
+
+func (e fieldErrors) Error() string { return fmt.Sprintf("%d invalid fields", len(e)) }
+
+func badRequest(err error) error {
+	return &httpError{http.StatusBadRequest, "bad_request", strings.SplitN(err.Error(), "\n", 2)[0]}
+}
+
+func routeError(err error) error {
+	if errors.Is(err, routers.ErrMethodNotAllowed) {
+		return &httpError{http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed"}
+	}
+	return &httpError{http.StatusNotFound, "not_found", "not found"}
+}
+
+// requestError turns a kin-openapi validation failure into a 422 listing every
+// schema error, or a 400 when the request couldn't be read at all.
+func requestError(err error) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return &httpError{http.StatusRequestEntityTooLarge, "payload_too_large", fmt.Sprintf("request body is over %d bytes", tooLarge.Limit)}
+	}
+	var out fieldErrors
+	ok := true
+	var walk func(error, string)
+	walk = func(err error, field string) {
+		switch e := err.(type) {
+		case openapi3.MultiError:
+			for _, x := range e {
+				walk(x, field)
+			}
+		case *openapi3filter.RequestError:
+			if e.Parameter != nil {
+				field = e.Parameter.Name
+			}
+			if e.Err == nil {
+				ok = false
+				return
+			}
+			walk(e.Err, field)
+		case *openapi3.SchemaError:
+			out = append(out, schemaFieldError(e, field))
+		default:
+			ok = false
+		}
+	}
+	walk(err, "")
+	if !ok || len(out) == 0 {
+		return badRequest(err)
+	}
+	return out
+}
+
+func schemaFieldError(e *openapi3.SchemaError, field string) FieldError {
+	path := e.JSONPointer()
+	code := map[string]string{
+		"required":   "required",
+		"properties": "unknown_field",
+		"type":       "invalid_type",
+		"nullable":   "invalid_type",
+		"enum":       "invalid_option",
+		"pattern":    "invalid_format",
+		"format":     "invalid_format",
+		"minLength":  "too_short",
+		"maxLength":  "too_long",
+		"minItems":   "too_short",
+		"maxItems":   "too_long",
+		"minimum":    "out_of_range",
+		"maximum":    "out_of_range",
+	}[e.SchemaField]
+	if code == "" {
+		code = "invalid"
+	}
+	if code == "unknown_field" {
+		// kin-openapi reports an unknown property on its parent object; name the property itself.
+		var key string
+		if _, err := fmt.Sscanf(e.Reason, "property %q is unsupported", &key); err == nil {
+			path = append(path, key)
+		}
+	}
+	if len(path) > 0 {
+		field = strings.Join(path, ".")
+	}
+	return FieldError{Field: field, Code: code, Message: e.Reason}
+}
+
+// writeError is the one place that maps an error to a status code and body.
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	rid := requestID(r.Context())
+	var (
+		he  *httpError
+		fes fieldErrors
+	)
+	switch {
+	case errors.As(err, &fes):
+		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: fes})
+		return
+	case errors.As(err, &he):
+	case errors.Is(err, auth.ErrUnauthenticated):
+		he = &httpError{http.StatusUnauthorized, "unauthenticated", "log in first"}
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		he = &httpError{http.StatusUnauthorized, "invalid_credentials", err.Error()}
+	case errors.Is(err, auth.ErrAlreadySetUp):
+		he = &httpError{http.StatusConflict, "already_set_up", err.Error()}
+	default:
+		logger(r.Context()).Error("request failed", "err", err)
+		he = &httpError{http.StatusInternalServerError, "internal", "internal error; quote the request id when reporting it"}
+	}
+	var body Error
+	body.Error.Code, body.Error.Message, body.Error.RequestId = he.code, he.message, rid
+	writeJSON(w, he.status, body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

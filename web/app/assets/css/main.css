@@ -1,0 +1,50 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+/* Clarity tokens (uiux skill). The only place colors and fonts are defined. */
+@theme static {
+  --font-sans: 'Montserrat', system-ui, sans-serif;
+
+  --color-clarity-50: #E1F1F6;
+  --color-clarity-100: #C4E3F0;
+  --color-clarity-200: #9ED0E6;
+  --color-clarity-300: #6FBEDF;
+  --color-clarity-400: #49AFD9;
+  --color-clarity-500: #0072A3;
+  --color-clarity-600: #005E8A;
+  --color-clarity-700: #004A70;
+  --color-clarity-800: #003D5C;
+  --color-clarity-900: #00364D;
+  --color-clarity-950: #002538;
+
+  --color-header: #25333D;
+  --color-header-text: #FAFAFA;
+  --color-header-muted: #E0E6EA;
+  --color-header-active: #FFFFFF;
+  --color-header-hover: rgb(255 255 255 / 0.1);
+  --color-header-line: rgb(255 255 255 / 0.4);
+  --shadow-header-active: inset 0 -3px 0 #FFFFFF;
+  --color-card: #FFFFFF;
+  --color-nav: #EEEEEE;
+  --color-nav-active: #D8E3E9;
+  --color-line: #B3B3B3;
+  --color-invalid: #C92100;
+  --shadow-card: 0 3px 0 0 #DDDDDD;
+}
+
+:root {
+  --ui-bg: #FAFAFA;
+  --ui-text: #313131;
+  --ui-text-toned: #454545;
+  --ui-text-muted: #565656;
+  --ui-text-highlighted: #000000;
+  --ui-border: #CCCCCC;
+  --ui-error: var(--color-invalid);
+  --ui-radius: 2px; /* rounded-md = 3px */
+  --ui-header-height: 60px;
+}
+
+body {
+  font-size: 14px;
+  line-height: 1.6;
+}

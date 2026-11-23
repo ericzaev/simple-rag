@@ -1,0 +1,283 @@
+// Package testkit boots the real server binary against Postgres and Qdrant in
+// testcontainers, plus a fake OpenAI-compatible server. Every package that tests
+// through the HTTP seam calls Main from its TestMain and NewApp in each test.
+package testkit
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/modules/qdrant"
+
+	"rag-assistant/server/migrations"
+)
+
+const (
+	postgresImage = "postgres:18"
+	qdrantImage   = "qdrant/qdrant:v1.16.3"
+	templateDB    = "rag_template"
+)
+
+// env is shared by the tests of one package; Main sets it before any test runs.
+var env struct {
+	adminDSN  *url.URL // points at the "postgres" database
+	qdrantURL string
+	tmpDir    string
+
+	createMu sync.Mutex // CREATE DATABASE … TEMPLATE refuses concurrent use of the template
+	dbSeq    atomic.Int64
+
+	buildOnce sync.Once
+	binPath   string
+	buildErr  error
+}
+
+// Main starts the containers, migrates a template database and runs the tests.
+func Main(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	ctx := context.Background()
+	var (
+		pg     *postgres.PostgresContainer
+		qd     *qdrant.QdrantContainer
+		pgErr  error
+		qdErr  error
+		wg     sync.WaitGroup
+		failed = func(what string, err error) int { fmt.Fprintf(os.Stderr, "testkit: %s: %v\n", what, err); return 1 }
+	)
+	wg.Go(func() {
+		pg, pgErr = postgres.Run(ctx, postgresImage,
+			postgres.WithDatabase(templateDB), postgres.WithUsername("rag"), postgres.WithPassword("rag"),
+			postgres.BasicWaitStrategies())
+	})
+	wg.Go(func() { qd, qdErr = qdrant.Run(ctx, qdrantImage) })
+	wg.Wait()
+	defer func() { _ = testcontainers.TerminateContainer(pg) }()
+	defer func() { _ = testcontainers.TerminateContainer(qd) }()
+	if pgErr != nil {
+		return failed("starting postgres", pgErr)
+	}
+	if qdErr != nil {
+		return failed("starting qdrant", qdErr)
+	}
+
+	dsn, err := pg.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		return failed("postgres dsn", err)
+	}
+	if err := migrateTemplate(ctx, dsn); err != nil {
+		return failed("migrating template database", err)
+	}
+	env.adminDSN, _ = url.Parse(dsn)
+	env.adminDSN.Path = "/postgres"
+	if env.qdrantURL, err = qd.RESTEndpoint(ctx); err != nil {
+		return failed("qdrant endpoint", err)
+	}
+	if env.tmpDir, err = os.MkdirTemp("", "testkit"); err != nil {
+		return failed("temp dir", err)
+	}
+	defer os.RemoveAll(env.tmpDir)
+	return m.Run()
+}
+
+func migrateTemplate(ctx context.Context, dsn string) error {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return migrations.Up(ctx, pool)
+}
+
+// NewDatabase returns the URL of a fresh database cloned from the migrated template.
+func NewDatabase(t *testing.T) string {
+	t.Helper()
+	if env.adminDSN == nil {
+		t.Fatal("testkit: call testkit.Main from TestMain")
+	}
+	ctx := context.Background()
+	name := fmt.Sprintf("test_%d", env.dbSeq.Add(1))
+	env.createMu.Lock()
+	defer env.createMu.Unlock()
+	conn, err := pgx.Connect(ctx, env.adminDSN.String())
+	if err != nil {
+		t.Fatalf("testkit: connecting to postgres: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, templateDB)); err != nil {
+		t.Fatalf("testkit: creating database: %v", err)
+	}
+	u := *env.adminDSN
+	u.Path = "/" + name
+	return u.String()
+}
+
+// NewPool returns a pool on a fresh database, for tests below the HTTP seam (jobs).
+func NewPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), NewDatabase(t))
+	if err != nil {
+		t.Fatalf("testkit: opening pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// App is one running server binary with its own database.
+type App struct {
+	URL         string
+	DatabaseURL string // for fault injection; assert on what clients observe, not on rows
+	OpenAI      *FakeOpenAI
+	stop        func() error
+}
+
+// Stop sends SIGTERM and waits for the binary to exit, returning its exit error
+// (nil for a clean exit). Tests that don't call it get it at cleanup.
+func (a *App) Stop() error { return a.stop() }
+
+// NewApp starts the real server binary on its own database and waits until it serves.
+func NewApp(t *testing.T) *App {
+	t.Helper()
+	bin := binary(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("testkit: picking a port: %v", err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	dsn := NewDatabase(t)
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(),
+		"DATABASE_URL="+dsn,
+		"QDRANT_URL="+env.qdrantURL,
+		"LISTEN_ADDR="+addr,
+		"COOKIE_SECURE=false",
+	)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("testkit: starting server: %v", err)
+	}
+	exited := make(chan struct{})
+	var waitErr error
+	go func() { waitErr = cmd.Wait(); close(exited) }()
+	stop := sync.OnceValue(func() error {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(30 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+			return fmt.Errorf("server ignored SIGTERM for 30s:\n%s", out.String())
+		}
+		return waitErr
+	})
+	t.Cleanup(func() {
+		_ = stop()
+		if t.Failed() {
+			t.Logf("server output:\n%s", out.String())
+		}
+	})
+
+	app := &App{URL: "http://" + addr, DatabaseURL: dsn, OpenAI: NewFakeOpenAI(t), stop: stop}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		select {
+		case <-exited:
+			t.Fatalf("testkit: server exited during startup:\n%s", out.String())
+		default:
+		}
+		if res, err := http.Get(app.URL + "/api/setup"); err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return app
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("testkit: server not ready after 20s:\n%s", out.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func binary(t *testing.T) string {
+	env.buildOnce.Do(func() {
+		env.binPath = filepath.Join(env.tmpDir, "server")
+		out, err := exec.Command("go", "build", "-o", env.binPath, "rag-assistant/server/cmd/server").CombinedOutput()
+		if err != nil {
+			env.buildErr = fmt.Errorf("%v\n%s", err, out)
+		}
+	})
+	if env.buildErr != nil {
+		t.Fatalf("testkit: building server: %v", env.buildErr)
+	}
+	return env.binPath
+}
+
+// Client returns an HTTP client with its own cookie jar: one browser.
+func (a *App) Client() *http.Client {
+	jar, _ := cookiejar.New(nil)
+	return &http.Client{Jar: jar, Timeout: 30 * time.Second}
+}
+
+// Call sends body as JSON (nil sends none) and returns the response with its body read.
+func (a *App) Call(t *testing.T, c *http.Client, method, path string, body any) (*http.Response, []byte) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encoding request: %v", err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, a.URL+path, r)
+	if err != nil {
+		t.Fatalf("building request: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("reading %s %s: %v", method, path, err)
+	}
+	return res, b
+}
+
+// Decode unmarshals a JSON response body, failing the test on error.
+func Decode[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatalf("decoding %s: %v", body, err)
+	}
+	return v
+}

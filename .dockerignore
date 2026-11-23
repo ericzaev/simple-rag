@@ -1,0 +1,11 @@
+.git
+.env
+.scratch
+.claude
+docs
+bin
+web/node_modules
+web/.nuxt
+web/.output
+server/internal/spa/dist/*
+!server/internal/spa/dist/.gitkeep
