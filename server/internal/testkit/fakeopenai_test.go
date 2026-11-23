@@ -58,11 +58,15 @@ func TestFakeOpenAI_EmbeddingsAreDeterministicAndShareWordsMeansClose(t *testing
 
 func TestFakeOpenAI_ScriptedChatStreamsWithSwitchableUsage(t *testing.T) {
 	f := NewFakeOpenAI(t)
-	f.ScriptChat(`{"category":"contracts"}`, "hello there world", "again")
+	f.ScriptChat("hello there world", "again")
+	f.ScriptJSON(`{"category":"contracts"}`) // JSON requests have their own script
 
 	status, body := postJSON(t, f.URL+"/chat/completions", map[string]any{"model": "c", "messages": []any{}, "response_format": map[string]string{"type": "json_schema"}})
 	if status != 200 || !strings.Contains(string(body), `{\"category\":\"contracts\"}`) {
 		t.Fatalf("non-stream: %d %s", status, body)
+	}
+	if len(f.JSONRequests()) != 1 || len(f.ChatRequests()) != 0 {
+		t.Errorf("a JSON request is recorded apart from chat requests: %d JSON, %d chat", len(f.JSONRequests()), len(f.ChatRequests()))
 	}
 
 	stream := func() (content string, usage bool) {

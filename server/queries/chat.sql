@@ -7,10 +7,10 @@ UPDATE conversations SET updated_at = now() WHERE id = $1;
 
 -- name: CreateMessage :exec
 INSERT INTO messages (id, conversation_id, role, content, interrupted, no_context,
-                      chunks, prompt_tokens, completion_tokens, total_tokens, retrieval_ms, generation_ms)
+                      chunks, prompt_tokens, completion_tokens, total_tokens, retrieval_ms, generation_ms, classification)
 VALUES (sqlc.arg(id), sqlc.arg(conversation_id), sqlc.arg(role), sqlc.arg(content), sqlc.arg(interrupted), sqlc.arg(no_context),
         sqlc.arg(chunks), sqlc.narg(prompt_tokens), sqlc.narg(completion_tokens), sqlc.narg(total_tokens),
-        sqlc.narg(retrieval_ms), sqlc.narg(generation_ms));
+        sqlc.narg(retrieval_ms), sqlc.narg(generation_ms), sqlc.narg(classification));
 
 -- name: GetConversation :one
 SELECT id, app_id, preview, created_at FROM conversations WHERE id = $1 AND user_id = $2;
@@ -18,7 +18,7 @@ SELECT id, app_id, preview, created_at FROM conversations WHERE id = $1 AND user
 -- Messages sort by id: allocated at turn start, question first, so a late-saved answer keeps its place.
 -- name: ListMessages :many
 SELECT id, role, content, interrupted, no_context, chunks, prompt_tokens, completion_tokens, total_tokens,
-       retrieval_ms, generation_ms, feedback, created_at
+       retrieval_ms, generation_ms, classification, feedback, created_at
 FROM messages
 WHERE conversation_id = $1
 ORDER BY id;
@@ -51,11 +51,19 @@ WHERE m.id = sqlc.arg(id) AND m.role = 'answer' AND c.user_id = sqlc.arg(user_id
 UPDATE messages SET feedback = sqlc.arg(feedback), updated_at = now() WHERE id = sqlc.arg(id);
 
 -- An App's logs: every User's Conversations except Previews, most recently active first.
+-- Tokens and time include Classification's (messages.classification: usage, and time in ns).
 -- name: ListAppLogs :many
 SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
        coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
                  ORDER BY m.id LIMIT 1), '')::text AS first_question,
-       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.total_tokens, s.timed_answers, s.total_ms
+       -- The Categories the answers were classified into, each once, in order of first use.
+       ARRAY(SELECT k.category FROM (
+                 SELECT DISTINCT ON (m.classification->>'category') m.classification->>'category' AS category, m.id
+                 FROM messages m
+                 WHERE m.conversation_id = c.id AND m.classification->>'category' IS NOT NULL
+                 ORDER BY m.classification->>'category', m.id) k
+             ORDER BY k.id)::text[] AS categories,
+       s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.no_category, s.total_tokens, s.timed_answers, s.total_ms
 FROM conversations c
 JOIN users u ON u.id = c.user_id
 CROSS JOIN LATERAL (
@@ -63,10 +71,11 @@ CROSS JOIN LATERAL (
            count(*) FILTER (WHERE m.feedback = 'up')   AS feedback_up,
            count(*) FILTER (WHERE m.feedback = 'down') AS feedback_down,
            coalesce(bool_or(m.no_context), false)::boolean AS no_context,
-           coalesce(sum(m.total_tokens), 0)::bigint    AS total_tokens,
+           coalesce(bool_or((m.classification->>'fixed_reply')::boolean), false)::boolean AS no_category,
+           coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
            -- Answers with timing, and their total time; Go averages them.
            count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,
-           coalesce(sum(m.retrieval_ms + m.generation_ms), 0)::bigint     AS total_ms
+           coalesce(sum(m.retrieval_ms + m.generation_ms + coalesce((m.classification->>'time')::bigint / 1000000, 0)), 0)::bigint AS total_ms
     FROM messages m WHERE m.conversation_id = c.id
 ) s
 WHERE c.app_id = sqlc.arg(app_id) AND NOT c.preview

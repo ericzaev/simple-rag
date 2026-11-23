@@ -17,6 +17,7 @@ services:
       PDFTOTEXT_TIMEOUT: ${PDFTOTEXT_TIMEOUT:-2m}
       PDFTOTEXT_MAX_MEMORY_BYTES: ${PDFTOTEXT_MAX_MEMORY_BYTES:-1073741824}
       TRANSCRIBE_TIMEOUT: ${TRANSCRIBE_TIMEOUT:-30m}
+      TIMEZONE: ${TIMEZONE:-UTC} # IANA zone of "today" in Classification
     volumes:
       - files:/data/files
     depends_on:

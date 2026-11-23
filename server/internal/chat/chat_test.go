@@ -28,9 +28,9 @@ type client struct {
 	c   *http.Client
 }
 
-func newAdmin(t *testing.T) client {
+func newAdmin(t *testing.T, env ...string) client {
 	t.Helper()
-	app := testkit.NewApp(t)
+	app := testkit.NewApp(t, env...)
 	return client{t, app, app.SetupAdmin(t)}
 }
 
@@ -64,7 +64,13 @@ type world struct {
 // streamUsage sets the chat Model's capability flag.
 func newWorld(t *testing.T, streamUsage bool, texts ...string) world {
 	t.Helper()
-	w := world{client: newAdmin(t), docs: map[string]uuid.UUID{}}
+	return newWorldIn(t, nil, streamUsage, texts...)
+}
+
+// newWorldIn is newWorld on a server started with env (KEY=value).
+func newWorldIn(t *testing.T, env []string, streamUsage bool, texts ...string) world {
+	t.Helper()
+	w := world{client: newAdmin(t, env...), docs: map[string]uuid.UUID{}}
 	p := testkit.Decode[httpapi.Provider](t, w.must(http.StatusCreated, "POST", "/api/providers", map[string]any{"name": "Fake", "base_url": w.app.OpenAI.URL}))
 	models := "/api/providers/" + p.Id.String() + "/models"
 	emb := testkit.Decode[httpapi.Model](t, w.must(http.StatusCreated, "POST", models, map[string]any{"name": "fake-embedding", "type": "embedding"}))

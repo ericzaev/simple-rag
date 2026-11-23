@@ -4,11 +4,13 @@ package apps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,6 +44,28 @@ type Settings struct {
 	KnowledgeBaseIDs []uuid.UUID
 	// SpeechToTextModelID turns recorded questions into text; nil when voice input is off.
 	SpeechToTextModelID *uuid.UUID
+	// Categories route each question to some of the App's Knowledge Bases; none searches them all.
+	Categories []Category
+	// ClassificationModelID classifies questions; nil when the chat Model does.
+	ClassificationModelID *uuid.UUID
+	// NoCategoryReply answers a question that fits no Category; nil searches all Knowledge Bases.
+	NoCategoryReply *string
+}
+
+// Category is a named topic of an App: its questions search only its Knowledge Bases, which
+// are some of the App's.
+type Category struct {
+	Name             string      `json:"name"`
+	Description      string      `json:"description"`
+	KnowledgeBaseIDs []uuid.UUID `json:"knowledge_base_ids"`
+}
+
+// ClassifierID is the chat Model that runs Classification.
+func (s Settings) ClassifierID() uuid.UUID {
+	if s.ClassificationModelID != nil {
+		return *s.ClassificationModelID
+	}
+	return s.ChatModelID
 }
 
 var ErrNotFound = errors.New("not found")
@@ -114,7 +138,9 @@ func (s *Service) list(ctx context.Context, publishedOnly bool) ([]App, error) {
 	}
 	out := make([]App, len(rows))
 	for i, r := range rows {
-		out[i] = toApp(r.App, r.KnowledgeBaseIds)
+		if out[i], err = toApp(r.App, r.KnowledgeBaseIds, r.Categories); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -127,7 +153,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (App, error) {
 	if err != nil {
 		return App{}, fmt.Errorf("loading app: %w", err)
 	}
-	return toApp(r.App, r.KnowledgeBaseIds), nil
+	return toApp(r.App, r.KnowledgeBaseIds, r.Categories)
 }
 
 func (s *Service) Create(ctx context.Context, in Settings) (App, error) {
@@ -142,6 +168,7 @@ func (s *Service) Create(ctx context.Context, in Settings) (App, error) {
 			Name: in.Name, Description: in.Description, SystemPrompt: in.SystemPrompt, ChatModelID: in.ChatModelID,
 			Temperature: in.Temperature, MaxTokens: int32(in.MaxTokens), HistoryWindow: int32(in.HistoryWindow),
 			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply, SpeechToTextModelID: in.SpeechToTextModelID,
+			ClassificationModelID: in.ClassificationModelID, NoCategoryReply: in.NoCategoryReply,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return s.nameTaken(ctx, in.Name)
@@ -149,7 +176,7 @@ func (s *Service) Create(ctx context.Context, in Settings) (App, error) {
 		if err != nil {
 			return s.writeError("creating app", err)
 		}
-		return s.setKnowledgeBases(ctx, q, id, in.KnowledgeBaseIDs)
+		return s.setKnowledgeBasesAndCategories(ctx, q, id, in)
 	})
 	if err != nil {
 		return App{}, err
@@ -168,6 +195,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (App, e
 			ID: id, Name: in.Name, Description: in.Description, SystemPrompt: in.SystemPrompt, ChatModelID: in.ChatModelID,
 			Temperature: in.Temperature, MaxTokens: int32(in.MaxTokens), HistoryWindow: int32(in.HistoryWindow),
 			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply, SpeechToTextModelID: in.SpeechToTextModelID,
+			ClassificationModelID: in.ClassificationModelID, NoCategoryReply: in.NoCategoryReply,
 		})
 		if isViolation(err, "23505") {
 			return s.nameTaken(ctx, in.Name)
@@ -178,7 +206,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (App, e
 		if n == 0 {
 			return ErrNotFound
 		}
-		return s.setKnowledgeBases(ctx, q, id, in.KnowledgeBaseIDs)
+		return s.setKnowledgeBasesAndCategories(ctx, q, id, in)
 	})
 	if err != nil {
 		return App{}, err
@@ -197,9 +225,19 @@ func (s *Service) SetPublished(ctx context.Context, id uuid.UUID, published bool
 	return s.Get(ctx, id)
 }
 
-func (s *Service) setKnowledgeBases(ctx context.Context, q *db.Queries, appID uuid.UUID, kbIDs []uuid.UUID) error {
-	if err := q.SetAppKnowledgeBases(ctx, db.SetAppKnowledgeBasesParams{AppID: appID, Ids: kbIDs}); err != nil {
+// setKnowledgeBasesAndCategories replaces the App's Knowledge Bases, then its Categories.
+func (s *Service) setKnowledgeBasesAndCategories(ctx context.Context, q *db.Queries, appID uuid.UUID, in Settings) error {
+	if err := q.SetAppKnowledgeBases(ctx, db.SetAppKnowledgeBasesParams{AppID: appID, Ids: in.KnowledgeBaseIDs}); err != nil {
 		return s.writeError("attaching knowledge bases", err)
+	}
+	if err := q.DeleteAppCategories(ctx, appID); err != nil {
+		return fmt.Errorf("removing categories: %w", err)
+	}
+	for i, c := range in.Categories {
+		err := q.CreateCategory(ctx, db.CreateCategoryParams{AppID: appID, Position: int32(i), Name: c.Name, Description: c.Description, KbIds: c.KnowledgeBaseIDs})
+		if err != nil {
+			return s.writeError("creating categories", err)
+		}
 	}
 	return nil
 }
@@ -215,6 +253,10 @@ func (s *Service) writeError(doing string, err error) error {
 			field = "chat_model_id"
 		case strings.Contains(pg.ConstraintName, "speech_to_text_model"):
 			field = "speech_to_text_model_id"
+		case strings.Contains(pg.ConstraintName, "classification_model"):
+			field = "classification_model_id"
+		case strings.HasPrefix(pg.ConstraintName, "category_"):
+			field = "categories"
 		}
 		return ValidationError{[]FieldError{{field, "invalid_option", "it was deleted meanwhile"}}}
 	}
@@ -232,24 +274,52 @@ func (s *Service) validate(ctx context.Context, in *Settings) error {
 	if strings.TrimSpace(in.NotFoundReply) == "" {
 		fields = append(fields, FieldError{"not_found_reply", "required", "not_found_reply must not be blank"})
 	}
-	m, _, err := s.providers.Resolve(ctx, in.ChatModelID)
-	switch {
-	case errors.Is(err, provider.ErrNotFound):
-		fields = append(fields, FieldError{"chat_model_id", "invalid_option", "no Model has this id"})
-	case err != nil:
-		return err
-	case m.Type != provider.TypeChat:
-		fields = append(fields, FieldError{"chat_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick a chat Model", m.Name, m.Type)})
+	if in.NoCategoryReply != nil && strings.TrimSpace(*in.NoCategoryReply) == "" {
+		fields = append(fields, FieldError{"no_category_reply", "required", "no_category_reply must not be blank; leave it out to search all Knowledge Bases"})
 	}
-	if in.SpeechToTextModelID != nil {
-		m, err := s.providers.Model(ctx, *in.SpeechToTextModelID)
+	for _, m := range []struct {
+		field string
+		id    *uuid.UUID
+		want  provider.ModelType
+	}{
+		{"chat_model_id", &in.ChatModelID, provider.TypeChat},
+		{"speech_to_text_model_id", in.SpeechToTextModelID, provider.TypeSpeechToText},
+		{"classification_model_id", in.ClassificationModelID, provider.TypeChat},
+	} {
+		if m.id == nil {
+			continue
+		}
+		got, err := s.providers.Model(ctx, *m.id)
 		switch {
 		case errors.Is(err, provider.ErrNotFound):
-			fields = append(fields, FieldError{"speech_to_text_model_id", "invalid_option", "no Model has this id"})
+			fields = append(fields, FieldError{m.field, "invalid_option", "no Model has this id"})
 		case err != nil:
 			return err
-		case m.Type != provider.TypeSpeechToText:
-			fields = append(fields, FieldError{"speech_to_text_model_id", "not_applicable", fmt.Sprintf("%s is a %s Model; pick a speech-to-text Model", m.Name, m.Type)})
+		case got.Type != m.want:
+			fields = append(fields, FieldError{m.field, "not_applicable", fmt.Sprintf("%s is a %s Model; pick a %s Model", got.Name, got.Type, m.want)})
+		}
+	}
+	names := map[string]bool{}
+	for i := range in.Categories {
+		c := &in.Categories[i]
+		c.Name, c.Description = strings.TrimSpace(c.Name), strings.TrimSpace(c.Description)
+		switch key := strings.ToLower(c.Name); {
+		case c.Name == "":
+			fields = append(fields, FieldError{fmt.Sprintf("categories.%d.name", i), "required", "name must not be blank"})
+		case strings.ContainsFunc(c.Name, unicode.IsControl): // it goes into the Classification prompt as one line
+			fields = append(fields, FieldError{fmt.Sprintf("categories.%d.name", i), "invalid_format", "name must be one line, without tabs"})
+		case names[key]:
+			fields = append(fields, FieldError{fmt.Sprintf("categories.%d.name", i), "taken", "another Category of this App has this name"})
+		default:
+			names[key] = true
+		}
+		if c.Description == "" {
+			fields = append(fields, FieldError{fmt.Sprintf("categories.%d.description", i), "required", "description must not be blank: Classification reads it"})
+		}
+		for j, id := range c.KnowledgeBaseIDs {
+			if !slices.Contains(in.KnowledgeBaseIDs, id) {
+				fields = append(fields, FieldError{fmt.Sprintf("categories.%d.knowledge_base_ids.%d", i, j), "not_attached", "a Category can only use the App's own Knowledge Bases"})
+			}
 		}
 	}
 	existing, err := s.q.ListExistingKnowledgeBaseIDs(ctx, in.KnowledgeBaseIDs)
@@ -283,14 +353,19 @@ func isViolation(err error, code string) bool {
 	return errors.As(err, &pg) && pg.Code == code
 }
 
-func toApp(r db.App, kbIDs []uuid.UUID) App {
-	return App{
+func toApp(r db.App, kbIDs []uuid.UUID, categories []byte) (App, error) {
+	a := App{
 		ID: r.ID,
 		Settings: Settings{
 			Name: r.Name, Description: r.Description, SystemPrompt: r.SystemPrompt, ChatModelID: r.ChatModelID,
 			Temperature: r.Temperature, MaxTokens: int(r.MaxTokens), HistoryWindow: int(r.HistoryWindow),
 			TopK: int(r.TopK), NotFoundReply: r.NotFoundReply, KnowledgeBaseIDs: kbIDs, SpeechToTextModelID: r.SpeechToTextModelID,
+			ClassificationModelID: r.ClassificationModelID, NoCategoryReply: r.NoCategoryReply,
 		},
 		Published: r.Published, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
+	if err := json.Unmarshal(categories, &a.Categories); err != nil {
+		return App{}, fmt.Errorf("decoding the categories of app %s: %w", r.ID, err)
+	}
+	return a, nil
 }

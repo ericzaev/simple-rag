@@ -658,7 +658,15 @@ export interface paths {
          * @description `chat_model_id` must name a chat Model (422 `invalid_option` for an unknown id,
          *     `not_applicable` for another type). Every id in `knowledge_base_ids` must name a
          *     Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`).
-         *     `speech_to_text_model_id`, when set, must name a speech-to-text Model (same codes).
+         *     `speech_to_text_model_id`, when set, must name a speech-to-text Model (same codes), and
+         *     so must `classification_model_id` name a chat Model.
+         *     Categories: `categories.<i>.description` is `required` when blank; `categories.<i>.name` is
+         *     `required` when blank, `invalid_format` when it holds a newline, tab or other control character,
+         *     and `taken` when another Category of the App has it (ignoring case);
+         *     `categories.<i>.knowledge_base_ids.<j>` is `not_attached` when that Knowledge Base is not in the
+         *     App's `knowledge_base_ids` (detaching a Knowledge Base a Category uses is refused this way: drop
+         *     it from the Category in the same request).
+         *     `no_category_reply` is `required` when it is set but blank.
          *     409 `name_taken` with `existing_id`.
          */
         post: operations["createApp"];
@@ -680,7 +688,8 @@ export interface paths {
         /**
          * Replace an App's settings, including its attached Knowledge Bases
          * @description Same rules and errors as `createApp`. The whole App is replaced: omitting
-         *     `speech_to_text_model_id` turns voice input off.
+         *     `speech_to_text_model_id` turns voice input off, omitting `categories` removes every
+         *     Category, and omitting `classification_model_id` or `no_category_reply` resets them.
          */
         put: operations["updateApp"];
         post?: never;
@@ -701,10 +710,14 @@ export interface paths {
         put?: never;
         /**
          * Ask the App a question in the Preview and stream the answer (SSE)
-         * @description Embeds the question, searches the App's Knowledge Bases (each with its own score
-         *     threshold) and streams the chat Model's answer as Server-Sent Events. Read it with
-         *     `fetch` and a ReadableStream: EventSource cannot POST. Each question starts a new
-         *     Preview Conversation, which never appears in the logs.
+         * @description Classifies the question when the App has Categories (or the Conversation has history), embeds
+         *     the Standalone Question, searches the Category's Knowledge Bases (all the App's when no Category
+         *     applies; each with its own score threshold) and streams the chat Model's answer to the original
+         *     question as Server-Sent Events. When no Category fits and the App has a `no_category_reply`, that
+         *     text arrives as one `message` with no retrieval and no chat call. Read it with
+         *     `fetch` and a ReadableStream: EventSource cannot POST. Without `conversation_id` the question
+         *     starts a new Preview Conversation; with it, it continues that one (follow-ups get the history
+         *     and are rewritten into a Standalone Question). Preview Conversations never appear in the logs.
          *
          *     Failures before the stream starts are ordinary JSON errors: 404 for an unknown App,
          *     502 `upstream_error` when the question cannot be embedded. Once the response is 200,
@@ -1373,6 +1386,25 @@ export interface components {
              * @description Voice input is on when set; this speech-to-text Model turns recorded questions into text. Null or absent turns it off.
              */
             speech_to_text_model_id?: string | null;
+            /**
+             * @description The App's Categories, in display order. PUT replaces the whole list. With none, every
+             *     question searches all the App's Knowledge Bases.
+             * @default []
+             */
+            categories: components["schemas"]["CategoryInput"][];
+            /**
+             * Format: uuid
+             * @description The chat Model that runs Classification (pick a cheaper one). Null or absent means the
+             *     App's `chat_model_id` classifies.
+             */
+            classification_model_id?: string | null;
+            /**
+             * @description What happens when the App has Categories and a question fits none of them (or
+             *     Classification fails). Null or absent: search all the App's Knowledge Bases. Text: reply
+             *     with exactly this text, with no retrieval and no answer call. Unused while the App has
+             *     no Categories.
+             */
+            no_category_reply?: string | null;
         };
         App: {
             /** Format: uuid */
@@ -1397,16 +1429,54 @@ export interface components {
              * @description The speech-to-text Model of voice input; null when voice input is off.
              */
             speech_to_text_model_id: string | null;
+            /** @description In display order; empty when the App has none. */
+            categories: components["schemas"]["Category"][];
+            /**
+             * Format: uuid
+             * @description The chat Model that runs Classification; null when the App's chat Model does.
+             */
+            classification_model_id: string | null;
+            /** @description Null to search all Knowledge Bases when no Category fits; otherwise the fixed reply. */
+            no_category_reply: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        CategoryInput: {
+            /**
+             * @description Trimmed; one line (a newline, tab or other control character is 422 `invalid_format`); unique
+             *     within the App, ignoring case. The Classification Model picks it by name.
+             */
+            name: string;
+            /** @description What questions belong here; the Classification Model reads it. Trimmed; `required` when blank. */
+            description: string;
+            /** @description Searched for questions of this Category; each must be one of the App's `knowledge_base_ids`. */
+            knowledge_base_ids: string[];
+        };
+        /**
+         * @description A named topic of an App. A question classified into it searches only its Knowledge Bases.
+         *     Deleting a Knowledge Base removes it from every Category, which can leave one with none; such a
+         *     Category is left out of Classification until it gets a Knowledge Base again.
+         */
+        Category: {
+            name: string;
+            description: string;
+            /** @description Oldest Knowledge Base first. */
+            knowledge_base_ids: string[];
         };
         AppList: {
             items: components["schemas"]["App"][];
         };
         PreviewQuestion: {
             question: string;
+            /**
+             * Format: uuid
+             * @description Continue this Preview Conversation (the `conversation_id` of an earlier `start` event of your
+             *     own Preview of this App): its last `history_window` Messages go to Classification and the chat
+             *     Model, as in `sendMessage`. Omit to start a new one. Any other id is 404.
+             */
+            conversation_id?: string;
         };
         /**
          * @description A Chunk retrieval found. `n` is its number in the context, which the answer cites as `[n]`.
@@ -1487,12 +1557,56 @@ export interface components {
         };
         /** @description How an answer was produced, in the Preview and in the logs. */
         PreviewTrace: {
+            /**
+             * @description Null when Classification did not run: the App has no Categories and the Conversation no
+             *     history (and in answers saved before Classification existed).
+             */
+            classification: components["schemas"]["Classification"] | null;
             /** @description Every retrieved Chunk, best first, as put into the context. Empty when nothing passed the threshold. */
             chunks: components["schemas"]["RetrievedChunk"][];
             /** @description Embedding the question, searching and checking the hits. */
             retrieval_ms: number;
             /** @description The chat Model's answer, until its last token; 0 with no chat call. */
             generation_ms: number;
+        };
+        /**
+         * @description The Classification step: one call to the App's Classification Model that picks a Category and
+         *     writes the Standalone Question. It runs when the App has Categories or the Conversation has
+         *     history.
+         */
+        Classification: {
+            /**
+             * @description The Category's name. Null when the reply named none, named one the App does not have, or
+             *     Classification failed; the App's `no_category_reply` behaviour then applied (when the App
+             *     has Categories).
+             */
+            category: string | null;
+            /** @description The User's question as asked; the chat Model answered this one. */
+            question: string;
+            /**
+             * @description The question rewritten to be understood without the Conversation; retrieval embedded this.
+             *     Equal to `question` when Classification failed.
+             */
+            standalone_question: string;
+            /**
+             * @description No usable reply after one retry (not JSON, or not the expected shape), or the Classification
+             *     Model failed. For a bad reply the no-Category behaviour applied: the App's `no_category_reply`
+             *     when it has Categories and one is set (`fixed_reply`), otherwise all its Knowledge Bases were
+             *     searched for the raw question. When the Classification Model itself failed (an outage), all the
+             *     App's Knowledge Bases were searched for the raw question and `no_category_reply` is never sent.
+             */
+            failed: boolean;
+            /**
+             * @description The answer is the App's `no_category_reply`, sent with no retrieval and no answer call,
+             *     because no Category fit or Classification failed. False when the client left before it was sent.
+             */
+            fixed_reply: boolean;
+            /** @description Why it failed; present only when `failed`. */
+            error?: string;
+            /** @description The Classification call(s), retry included. */
+            classification_ms: number;
+            /** @description The Classification Model's usage, both attempts summed; null when it reported none. */
+            usage: components["schemas"]["TokenUsage"] | null;
         };
         /** @description SSE `start`, the first event. */
         ChatStartEvent: {
@@ -1531,6 +1645,13 @@ export interface components {
             usage: components["schemas"]["TokenUsage"] | null;
             /** @description Nothing passed the threshold, so the answer is the App's `not_found_reply`. */
             no_context: boolean;
+            /**
+             * @description The Category the question was classified into; null when Classification did not run or no
+             *     Category fit (then the answer may be the App's `no_category_reply`, with no citations).
+             */
+            category: string | null;
+            /** @description What retrieval searched for; null when Classification did not run (the question itself was searched). */
+            standalone_question: string | null;
             trace?: components["schemas"]["PreviewTrace"];
         };
         /**
@@ -1640,9 +1761,19 @@ export interface components {
             feedback_down: number;
             /** @description At least one answer is the not-found reply. */
             no_context: boolean;
-            /** @description Sum over the answers whose chat Model reported usage. */
+            /** @description At least one answer is the App's `no_category_reply` (`trace.classification.fixed_reply`). */
+            no_category: boolean;
+            /**
+             * @description The Categories the Conversation's questions were classified into, each once, in order of first
+             *     use, as named when asked. Empty when none was (no Categories, or none fit).
+             */
+            categories: string[];
+            /** @description Sum of the usage the chat Model and the Classification Model reported, over every answer. */
             total_tokens: number;
-            /** @description Mean response time of the answers (retrieval_ms + generation_ms), rounded down; null when no answer has timing. */
+            /**
+             * @description Mean response time of the answers (classification_ms + retrieval_ms + generation_ms), rounded
+             *     down; null when no answer has timing.
+             */
             latency_ms: number | null;
             /** Format: date-time */
             created_at: string;
@@ -1688,7 +1819,8 @@ export interface components {
              * @description required, unknown_field, invalid_type, invalid_option, invalid_format, invalid_date, too_short,
              *     too_long, out_of_range, not_applicable, taken (a key already in use), reserved (a System Field
              *     key), immutable (a property that cannot change), in_use (a select option Documents still use),
-             *     not_found (an id in the body that names nothing there), invalid.
+             *     not_found (an id in the body that names nothing there), not_attached (a Category's Knowledge
+             *     Base that is not attached to the App), invalid.
              */
             code: string;
             message: string;

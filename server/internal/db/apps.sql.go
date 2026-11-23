@@ -12,23 +12,26 @@ import (
 )
 
 const createApp = `-- name: CreateApp :one
-INSERT INTO apps (name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, speech_to_text_model_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO apps (name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply,
+                  speech_to_text_model_id, classification_model_id, no_category_reply)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (name) DO NOTHING
 RETURNING id
 `
 
 type CreateAppParams struct {
-	Name                string
-	Description         string
-	SystemPrompt        string
-	ChatModelID         uuid.UUID
-	Temperature         float32
-	MaxTokens           int32
-	HistoryWindow       int32
-	TopK                int32
-	NotFoundReply       string
-	SpeechToTextModelID *uuid.UUID
+	Name                  string
+	Description           string
+	SystemPrompt          string
+	ChatModelID           uuid.UUID
+	Temperature           float32
+	MaxTokens             int32
+	HistoryWindow         int32
+	TopK                  int32
+	NotFoundReply         string
+	SpeechToTextModelID   *uuid.UUID
+	ClassificationModelID *uuid.UUID
+	NoCategoryReply       *string
 }
 
 func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (uuid.UUID, error) {
@@ -43,15 +46,60 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (uuid.UUID
 		arg.TopK,
 		arg.NotFoundReply,
 		arg.SpeechToTextModelID,
+		arg.ClassificationModelID,
+		arg.NoCategoryReply,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
 }
 
+const createCategory = `-- name: CreateCategory :exec
+WITH c AS (
+    INSERT INTO categories (app_id, position, name, description)
+    VALUES ($2, $3, $4, $5)
+    RETURNING id, app_id
+)
+INSERT INTO category_knowledge_bases (category_id, app_id, kb_id)
+SELECT c.id, c.app_id, unnest($1::uuid[]) FROM c
+`
+
+type CreateCategoryParams struct {
+	KbIds       []uuid.UUID
+	AppID       uuid.UUID
+	Position    int32
+	Name        string
+	Description string
+}
+
+func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) error {
+	_, err := q.db.Exec(ctx, createCategory,
+		arg.KbIds,
+		arg.AppID,
+		arg.Position,
+		arg.Name,
+		arg.Description,
+	)
+	return err
+}
+
+const deleteAppCategories = `-- name: DeleteAppCategories :exec
+DELETE FROM categories WHERE app_id = $1
+`
+
+func (q *Queries) DeleteAppCategories(ctx context.Context, appID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAppCategories, appID)
+	return err
+}
+
 const getApp = `-- name: GetApp :one
-SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id,
-       ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids
+SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply,
+       ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
+       coalesce((SELECT jsonb_agg(jsonb_build_object(
+                    'name', c.name, 'description', c.description,
+                    'knowledge_base_ids', ARRAY(SELECT ck.kb_id FROM category_knowledge_bases ck WHERE ck.category_id = c.id ORDER BY ck.kb_id))
+                    ORDER BY c.position)
+                 FROM categories c WHERE c.app_id = a.id), '[]')::jsonb AS categories
 FROM apps a
 WHERE a.id = $1
 `
@@ -59,6 +107,7 @@ WHERE a.id = $1
 type GetAppRow struct {
 	App              App
 	KnowledgeBaseIds []uuid.UUID
+	Categories       []byte
 }
 
 func (q *Queries) GetApp(ctx context.Context, id uuid.UUID) (GetAppRow, error) {
@@ -79,7 +128,10 @@ func (q *Queries) GetApp(ctx context.Context, id uuid.UUID) (GetAppRow, error) {
 		&i.App.UpdatedAt,
 		&i.App.Published,
 		&i.App.SpeechToTextModelID,
+		&i.App.ClassificationModelID,
+		&i.App.NoCategoryReply,
 		&i.KnowledgeBaseIds,
+		&i.Categories,
 	)
 	return i, err
 }
@@ -96,8 +148,13 @@ func (q *Queries) GetAppByName(ctx context.Context, name string) (uuid.UUID, err
 }
 
 const listApps = `-- name: ListApps :many
-SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id,
-       ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids
+SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply,
+       ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
+       coalesce((SELECT jsonb_agg(jsonb_build_object(
+                    'name', c.name, 'description', c.description,
+                    'knowledge_base_ids', ARRAY(SELECT ck.kb_id FROM category_knowledge_bases ck WHERE ck.category_id = c.id ORDER BY ck.kb_id))
+                    ORDER BY c.position)
+                 FROM categories c WHERE c.app_id = a.id), '[]')::jsonb AS categories
 FROM apps a
 WHERE NOT $1::boolean OR a.published
 ORDER BY a.id
@@ -106,6 +163,7 @@ ORDER BY a.id
 type ListAppsRow struct {
 	App              App
 	KnowledgeBaseIds []uuid.UUID
+	Categories       []byte
 }
 
 func (q *Queries) ListApps(ctx context.Context, publishedOnly bool) ([]ListAppsRow, error) {
@@ -132,7 +190,10 @@ func (q *Queries) ListApps(ctx context.Context, publishedOnly bool) ([]ListAppsR
 			&i.App.UpdatedAt,
 			&i.App.Published,
 			&i.App.SpeechToTextModelID,
+			&i.App.ClassificationModelID,
+			&i.App.NoCategoryReply,
 			&i.KnowledgeBaseIds,
+			&i.Categories,
 		); err != nil {
 			return nil, err
 		}
@@ -209,22 +270,24 @@ const updateApp = `-- name: UpdateApp :execrows
 UPDATE apps SET
     name = $2, description = $3, system_prompt = $4, chat_model_id = $5, temperature = $6,
     max_tokens = $7, history_window = $8, top_k = $9, not_found_reply = $10, speech_to_text_model_id = $11,
-    updated_at = now()
+    classification_model_id = $12, no_category_reply = $13, updated_at = now()
 WHERE id = $1
 `
 
 type UpdateAppParams struct {
-	ID                  uuid.UUID
-	Name                string
-	Description         string
-	SystemPrompt        string
-	ChatModelID         uuid.UUID
-	Temperature         float32
-	MaxTokens           int32
-	HistoryWindow       int32
-	TopK                int32
-	NotFoundReply       string
-	SpeechToTextModelID *uuid.UUID
+	ID                    uuid.UUID
+	Name                  string
+	Description           string
+	SystemPrompt          string
+	ChatModelID           uuid.UUID
+	Temperature           float32
+	MaxTokens             int32
+	HistoryWindow         int32
+	TopK                  int32
+	NotFoundReply         string
+	SpeechToTextModelID   *uuid.UUID
+	ClassificationModelID *uuid.UUID
+	NoCategoryReply       *string
 }
 
 func (q *Queries) UpdateApp(ctx context.Context, arg UpdateAppParams) (int64, error) {
@@ -240,6 +303,8 @@ func (q *Queries) UpdateApp(ctx context.Context, arg UpdateAppParams) (int64, er
 		arg.TopK,
 		arg.NotFoundReply,
 		arg.SpeechToTextModelID,
+		arg.ClassificationModelID,
+		arg.NoCategoryReply,
 	)
 	if err != nil {
 		return 0, err

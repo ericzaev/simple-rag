@@ -69,7 +69,9 @@
       "knowledgeBases": "Базы знаний",
       "notFoundReply": "Текст, если ничего не найдено",
       "voice": "Голосовой ввод",
-      "speechModel": "Модель speech-to-text"
+      "speechModel": "Модель speech-to-text",
+      "classificationModel": "Модель классификации",
+      "noCategoryReply": "Текст ответа"
     },
     "form": {
       "general": "Приложение",
@@ -90,7 +92,10 @@
       "previewAfterCreate": "Preview станет доступен после создания.",
       "voiceOn": "Включён",
       "voiceHint": "В чате появится микрофон: вопрос записывается, распознаётся этой моделью и задаётся как текстовый.",
-      "noSpeechModels": "Нет моделей speech-to-text. Добавьте её в разделе"
+      "noSpeechModels": "Нет моделей speech-to-text. Добавьте её в разделе",
+      "classificationDefault": "Как у модели чата",
+      "classificationHint": "Выбирает категорию и переписывает вопрос с учётом истории. Можно взять модель подешевле.",
+      "classificationReset": "Как у модели чата"
     },
     "preview": {
       "title": "Preview",
@@ -119,7 +124,8 @@
         "flags": "Флаги",
         "feedback": "Оценка",
         "tokens": "Токены",
-        "latency": "Время ответа"
+        "latency": "Время ответа",
+        "category": "Категория"
       },
       "shown": "Показано: {n}",
       "feedbackUp": "Полезно: {n}",
@@ -134,6 +140,29 @@
       "noFeedback": "без оценки",
       "messages": "Сообщений: {n}",
       "detailLabel": "Разговор из логов"
+    },
+    "categories": {
+      "title": "Категории",
+      "subtitle": "вопрос относится к одной из них до поиска",
+      "add": "+ Категория",
+      "empty": "Вопросы ищутся во всех базах знаний приложения. Добавьте категории, чтобы направлять вопросы в нужные базы.",
+      "name": "Категория",
+      "description": "Описание",
+      "descriptionPlaceholder": "Какие вопросы сюда относятся",
+      "attachFirst": "Сначала подключите базу знаний к приложению",
+      "kbRequired": "Выберите хотя бы одну базу знаний",
+      "emptied": "Без баз знаний категории {names}: они не участвуют в классификации, пока нет базы знаний. Выберите базу знаний или удалите категорию.",
+      "moveUp": "Поднять категорию «{name}»",
+      "moveDown": "Опустить категорию «{name}»",
+      "remove": "Удалить категорию «{name}»",
+      "fallback": "Если ни одна категория не подходит",
+      "fallbackSearch": "Искать во всех базах знаний приложения",
+      "fallbackReply": "Ответить фиксированным текстом",
+      "noCategoryDefault": "Я отвечаю только на вопросы по темам этого приложения.",
+      "noCategoryHint": "Отправляется без поиска и без вызова модели.",
+      "numbered": "Категория {n}",
+      "quoted": "«{name}»",
+      "emptyTitle": "Категорий нет"
     }
   },
   "validation": {
@@ -148,10 +177,11 @@
     "invalid": "Недопустимое значение",
     "not_applicable": "Не подходит к этому типу модели",
     "reserved": "Ключ занят системным полем",
-    "taken": "Такой ключ уже есть",
+    "taken": "Такое значение уже есть",
     "immutable": "Не меняется",
     "in_use": "Используется в документах — удалить нельзя",
-    "invalid_date": "Неверная дата"
+    "invalid_date": "Неверная дата",
+    "not_attached": "База знаний не подключена к приложению"
   },
   "errors": {
     "invalid_credentials": "Неверный email или пароль.",
@@ -183,7 +213,8 @@
     "yesterday": "вчера, {time}",
     "delete": "Удалить",
     "yes": "Да",
-    "no": "Нет"
+    "no": "Нет",
+    "actions": "Действия"
   },
   "chat": {
     "title": "Чат",
@@ -206,7 +237,14 @@
       "noUsage": "модель не сообщила",
       "noChatCall": "модель не вызывалась",
       "timing": "Время",
-      "timingValue": "поиск {retrieval} мс · ответ {generation} мс · всего {total} мс"
+      "timingValue": "поиск {retrieval} мс · ответ {generation} мс · всего {total} мс",
+      "category": "Категория",
+      "noCategory": "без категории",
+      "noCategoryReply": "Отправлен текст для вопросов без категории — поиск и модель не вызывались.",
+      "classificationFailed": "классификация не удалась",
+      "standaloneQuestion": "Standalone Question",
+      "classificationTokens": "Токены классификации",
+      "classificationMs": "классификация {ms} мс"
     },
     "composer": {
       "question": "Вопрос",

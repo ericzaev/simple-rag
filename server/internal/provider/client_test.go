@@ -98,22 +98,22 @@ func TestChatJSON_UsesJSONSchemaWithStructuredOutputAndJSONModeWithout(t *testin
 	schema := json.RawMessage(`{"type":"object","properties":{"category":{"type":"string"}},"required":["category"]}`)
 
 	f := testkit.NewFakeOpenAI(t)
-	f.ScriptChat(`{"category":"contracts"}`)
+	f.ScriptJSON(`{"category":"contracts"}`)
 	tg := target(f, "fake-chat")
 	tg.StructuredOutput = true
-	out, err := provider.ChatJSON(context.Background(), tg, question, "classification", schema)
-	if err != nil || string(out) != `{"category":"contracts"}` {
-		t.Errorf("structured output: got %s %v", out, err)
+	out, usage, err := provider.ChatJSON(context.Background(), tg, question, "classification", schema)
+	if err != nil || string(out) != `{"category":"contracts"}` || usage == nil || usage.TotalTokens == 0 {
+		t.Errorf("structured output: got %s %+v %v", out, usage, err)
 	}
 
 	gap := testkit.NewFakeOpenAI(t)
 	gap.DisableStructuredOutput() // json_schema now fails with a 400
-	gap.ScriptChat(`{"category":"traffic"}`, "not json at all")
-	out, err = provider.ChatJSON(context.Background(), target(gap, "fake-chat"), question, "classification", schema)
+	gap.ScriptJSON(`{"category":"traffic"}`, "not json at all")
+	out, _, err = provider.ChatJSON(context.Background(), target(gap, "fake-chat"), question, "classification", schema)
 	if err != nil || string(out) != `{"category":"traffic"}` {
 		t.Errorf("JSON mode fallback: got %s %v", out, err)
 	}
-	if _, err := provider.ChatJSON(context.Background(), target(gap, "fake-chat"), question, "classification", schema); !errors.Is(err, provider.ErrNotJSON) {
+	if _, _, err := provider.ChatJSON(context.Background(), target(gap, "fake-chat"), question, "classification", schema); !errors.Is(err, provider.ErrNotJSON) {
 		t.Errorf("a reply that is not JSON: want ErrNotJSON, got %v", err)
 	}
 }
@@ -225,7 +225,7 @@ func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
 			return err
 		},
 		"json chat": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {
-			_, err := provider.ChatJSON(ctx, tg, question, "x", json.RawMessage(`{"type":"object"}`))
+			_, _, err := provider.ChatJSON(ctx, tg, question, "x", json.RawMessage(`{"type":"object"}`))
 			return err
 		},
 		"embeddings": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {
@@ -241,6 +241,7 @@ func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
 			t.Parallel()
 			f := testkit.NewFakeOpenAI(t)
 			f.ScriptChat("a reply that never finishes")
+			f.ScriptJSON(`{}`)
 			abandoned := f.Stall()
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()

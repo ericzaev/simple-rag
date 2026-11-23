@@ -57,7 +57,9 @@ export function useApiErrors() {
   return (error: unknown, form?: { setErrors: (errors: { name: string, message: string }[]) => void }) => {
     const fields = fieldErrors(error)
     if (form && fields) {
-      form.setErrors(fields.map(e => ({ name: e.field, message: fieldMessage(i18n, e) })))
+      // An error on one element of a list (`knowledge_base_ids.2`, `categories.0.knowledge_base_ids.1`)
+      // goes under the list's field: UForm drops errors whose name no field has.
+      form.setErrors(fields.map(e => ({ name: e.field.replace(/\.\d+$/, ''), message: fieldMessage(i18n, e) })))
       return
     }
     const body = errorBody(error)

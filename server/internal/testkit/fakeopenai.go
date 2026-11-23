@@ -28,6 +28,7 @@ type FakeOpenAI struct {
 
 	mu                 sync.Mutex
 	replies            []string
+	jsonReplies        []string // for requests with a response_format: Classification
 	transcript         string
 	noStructuredOutput bool
 	noStreamUsage      bool
@@ -35,6 +36,7 @@ type FakeOpenAI struct {
 	stalled            chan string
 	stallPaths         []string // empty stalls every path
 	chatRequests       []json.RawMessage
+	jsonRequests       []json.RawMessage
 	held               chan struct{} // embeddings wait until it is closed
 	streamError        string        // sent mid-stream when set
 	streamCut          bool
@@ -79,6 +81,24 @@ func (f *FakeOpenAI) ScriptChat(replies ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.replies = append(f.replies, replies...)
+}
+
+// ScriptJSON queues replies to chat requests that ask for JSON (a response_format, as
+// Classification does), one per request, in order. They are kept apart from ScriptChat's
+// answers, so a test scripts the two independently. A JSON request with nothing queued gets
+// a 500.
+func (f *FakeOpenAI) ScriptJSON(replies ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jsonReplies = append(f.jsonReplies, replies...)
+}
+
+// JSONRequests returns the body of every chat request that asked for JSON so far, in order.
+// ChatRequests does not include them.
+func (f *FakeOpenAI) JSONRequests() []json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.jsonRequests)
 }
 
 // SetTranscript sets the text every transcription returns.
@@ -355,7 +375,11 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	f.chatRequests = append(f.chatRequests, raw)
+	queue, requests := &f.replies, &f.chatRequests
+	if req.ResponseFormat != nil {
+		queue, requests = &f.jsonReplies, &f.jsonRequests
+	}
+	*requests = append(*requests, raw)
 	if req.ResponseFormat != nil && req.ResponseFormat.Type == "json_schema" && f.noStructuredOutput {
 		f.mu.Unlock()
 		openAIError(w, http.StatusBadRequest, "response_format type json_schema is not supported")
@@ -366,13 +390,13 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 		openAIError(w, http.StatusBadRequest, "stream_options is not supported")
 		return
 	}
-	if len(f.replies) == 0 {
+	if len(*queue) == 0 {
 		f.mu.Unlock()
 		openAIError(w, http.StatusInternalServerError, "fake: no scripted chat reply left")
 		return
 	}
-	reply := f.replies[0]
-	f.replies = f.replies[1:]
+	reply := (*queue)[0]
+	*queue = (*queue)[1:]
 	wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 	streamError, streamCut, pieceRunes := f.streamError, f.streamCut, f.pieceRunes
 	f.mu.Unlock()

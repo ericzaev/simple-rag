@@ -20,6 +20,9 @@ export type ChatTurn = {
   feedback?: Feedback | null
   trace?: Schemas['PreviewTrace']
   usage?: Schemas['TokenUsage'] | null
+  // From `message_end`: null when Classification did not run (or no Category fit, for `category`).
+  category?: string | null
+  standaloneQuestion?: string | null
   failure?: { text: string, requestId?: string }
 }
 
@@ -103,7 +106,16 @@ export function useChat(send: Send, onStart?: (e: Schemas['ChatStartEvent']) => 
         else if (value.event === 'message') turn.answer += (payload as ChatMessageEvent).text
         else if (value.event === 'message_end') {
           const end = payload as ChatMessageEndEvent
-          Object.assign(turn, { answer: end.answer, citations: end.citations, noContext: end.no_context, usage: end.usage, trace: end.trace, state: 'done' })
+          Object.assign(turn, {
+            answer: end.answer,
+            citations: end.citations,
+            noContext: end.no_context,
+            usage: end.usage,
+            trace: end.trace,
+            category: end.category,
+            standaloneQuestion: end.standalone_question,
+            state: 'done',
+          })
         }
         else if (value.event === 'error') {
           turn.state = 'interrupted'

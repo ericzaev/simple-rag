@@ -47,6 +47,7 @@ type config struct {
 	PDFTimeout        time.Duration // how long pdftotext may run on one PDF
 	PDFMemoryBytes    int64         // the address space pdftotext may use (Linux)
 	TranscribeTimeout time.Duration // how long one audio Document's transcription may run
+	Timezone          *time.Location // where "today" is for Classification
 }
 
 // rotateConfig is what `rotate-master-key` reads from env.
@@ -114,6 +115,7 @@ func loadConfig() (config, error) {
 		PDFTimeout:        2 * time.Minute,
 		PDFMemoryBytes:    1 << 30,
 		TranscribeTimeout: 30 * time.Minute,
+		Timezone:          time.UTC,
 	}
 	mk := e.need("MASTER_KEY")
 	if v, ok := os.LookupEnv("LISTEN_ADDR"); ok {
@@ -150,6 +152,13 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("TRANSCRIBE_TIMEOUT must be a positive duration up to %v, well before River reruns a job it thinks is stuck, such as 30m, got %q", jobs.MaxTranscribeTimeout, v)
 		}
 		c.TranscribeTimeout = d
+	}
+	if v, ok := os.LookupEnv("TIMEZONE"); ok && v != "" {
+		loc, err := time.LoadLocation(v) // knowledge embeds time/tzdata, so any IANA name loads
+		if err != nil {
+			return c, fmt.Errorf("TIMEZONE must be an IANA time zone such as Europe/Moscow, got %q", v)
+		}
+		c.Timezone = loc
 	}
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)
@@ -233,7 +242,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	appSvc := apps.New(pool, providers)
-	chatSvc, err := chat.New(pool, appSvc, kn, providers, cfg.FilesPath)
+	chatSvc, err := chat.New(pool, appSvc, kn, providers, cfg.FilesPath, logger, cfg.Timezone)
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -38,12 +39,14 @@ type Turn struct {
 	MessageID      uuid.UUID // of the answer, saved by Answer
 	Chunks         []Chunk   // as put into the context, best first
 	RetrievalTime  time.Duration
+	Classification *Classification // nil when Classification did not run
 
 	s        *Service
 	app      apps.App
 	target   provider.Target
 	question string
 	history  []provider.Message // the Conversation's last Messages, oldest first
+	reply    string             // the App's no-Category reply, given instead of an answer
 }
 
 // Answer is how a Turn ended.
@@ -66,6 +69,7 @@ type Message struct {
 	CreatedAt   time.Time
 
 	// How an answer was produced, for the logs.
+	Classification *Classification
 	Chunks         []Chunk // every retrieved Chunk, as put into the context
 	Citations      []Chunk // the Chunks Content cites
 	Usage          *provider.TokenUsage
@@ -99,9 +103,11 @@ type LogSummary struct {
 	UserEmail                string
 	MessageCount             int
 	FeedbackUp, FeedbackDown int
-	NoContext                bool // some answer is the not-found reply
-	TotalTokens              int
-	Latency                  *time.Duration // mean retrieval + generation time of the answers; nil when none has timing
+	NoContext                bool           // some answer is the not-found reply
+	NoCategory               bool           // some answer is the App's no-Category reply
+	Categories               []string       // the answers' Categories, each once, in order of first use
+	TotalTokens              int            // the chat and Classification Models' reported usage
+	Latency                  *time.Duration // mean Classification + retrieval + generation time of the answers; nil when none has timing
 }
 
 var ErrNotFound = errors.New("not found")
@@ -116,21 +122,27 @@ type Service struct {
 	knowledge *knowledge.Service
 	providers *provider.Service
 	spoolDir  string // recorded questions wait here while they are transcribed
+	logger    *slog.Logger
+	tz        *time.Location // where "today" is, for Classification
 }
 
 // New takes the root of the files volume, where recorded questions are spooled, and clears
-// out recordings a crash left there.
-func New(pool *pgxpool.Pool, a *apps.Service, kn *knowledge.Service, providers *provider.Service, files string) (*Service, error) {
-	s := &Service{pool: pool, q: db.New(pool), apps: a, knowledge: kn, providers: providers, spoolDir: filepath.Join(files, "tmp")}
+// out recordings a crash left there. tz is the zone of the current date Classification gets.
+func New(pool *pgxpool.Pool, a *apps.Service, kn *knowledge.Service, providers *provider.Service, files string, logger *slog.Logger, tz *time.Location) (*Service, error) {
+	s := &Service{
+		pool: pool, q: db.New(pool), apps: a, knowledge: kn, providers: providers, spoolDir: filepath.Join(files, "tmp"),
+		logger: logger, tz: tz,
+	}
 	if err := removeSpooled(s.spoolDir); err != nil {
 		return nil, fmt.Errorf("removing leftover recordings: %w", err)
 	}
 	return s, nil
 }
 
-// StartPreview retrieves the context for an Admin's Preview question and stores the
-// question in a new Preview Conversation. Nothing is stored when it fails.
-func (s *Service) StartPreview(ctx context.Context, appID, userID uuid.UUID, question string) (*Turn, error) {
+// StartPreview retrieves the context for an Admin's Preview question and stores the question
+// in the Admin's Preview Conversation conv, or a new one when conv is uuid.Nil; continuing one
+// sends its history as Start does. Nothing is stored when it fails.
+func (s *Service) StartPreview(ctx context.Context, appID, userID, conv uuid.UUID, question string) (*Turn, error) {
 	app, err := s.apps.Get(ctx, appID)
 	if errors.Is(err, apps.ErrNotFound) {
 		return nil, ErrNotFound
@@ -138,7 +150,7 @@ func (s *Service) StartPreview(ctx context.Context, appID, userID uuid.UUID, que
 	if err != nil {
 		return nil, err
 	}
-	return s.start(ctx, app, userID, uuid.Nil, true, question)
+	return s.start(ctx, app, userID, conv, true, question)
 }
 
 // Start is StartPreview for a User's chat: it continues the User's Conversation conv, sending
@@ -161,7 +173,7 @@ func (s *Service) start(ctx context.Context, app apps.App, userID, conv uuid.UUI
 	t := &Turn{ConversationID: conv, s: s, app: app, target: target, question: question}
 	if conv != uuid.Nil {
 		c, err := s.q.GetConversation(ctx, db.GetConversationParams{ID: conv, UserID: userID})
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && (c.AppID != app.ID || c.Preview) {
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (c.AppID != app.ID || c.Preview != preview) {
 			return nil, ErrNotFound
 		}
 		if err != nil {
@@ -172,14 +184,34 @@ func (s *Service) start(ctx context.Context, app apps.App, userID, conv uuid.UUI
 		}
 	}
 
-	started := time.Now()
-	hits, err := s.knowledge.Retrieve(ctx, app.KnowledgeBaseIDs, question, app.TopK)
+	// Classification picks the Knowledge Bases to search and the text to embed; the chat Model
+	// still gets the question as asked.
+	cats := routable(app.Categories)
+	cl, cat, err := s.classify(ctx, app, cats, t.history, question)
 	if err != nil {
 		return nil, err
 	}
-	t.RetrievalTime = time.Since(started)
-	for i, h := range hits {
-		t.Chunks = append(t.Chunks, Chunk{i + 1, h})
+	t.Classification = cl
+	kbIDs, query := app.KnowledgeBaseIDs, question
+	switch {
+	case cl == nil:
+	case cat != nil:
+		kbIDs, query = cat.KnowledgeBaseIDs, cl.StandaloneQuestion
+	case len(cats) > 0 && app.NoCategoryReply != nil && !cl.outage:
+		t.reply = *app.NoCategoryReply
+	default: // no Category fit, the App has none, or the Classification Model is down: search them all
+		query = cl.StandaloneQuestion
+	}
+	if t.reply == "" {
+		started := time.Now()
+		hits, err := s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK)
+		if err != nil {
+			return nil, err
+		}
+		t.RetrievalTime = time.Since(started)
+		for i, h := range hits {
+			t.Chunks = append(t.Chunks, Chunk{i + 1, h})
+		}
 	}
 
 	// Messages sort by id, so the question's comes first and the answer's is fixed now, before
@@ -249,12 +281,17 @@ func (s *Service) visibleApp(ctx context.Context, u auth.User, appID uuid.UUID) 
 // Answer streams the answer through onDelta. It may stop early: the context is cancelled
 // (the client left, which also cancels the chat request), onDelta fails, or the chat Model
 // fails. The error says why it stopped; the Answer, flagged Interrupted, is still valid.
-// With no Chunks the App's not-found reply is the answer and no chat call is made.
+// With no Chunks the App's not-found reply is the answer, and for a question that fits no
+// Category the App's no-Category reply when it has one; neither makes a chat call.
 // Save it with Save, however it ended.
 func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, error) {
 	var a Answer
 	var err error
-	if len(t.Chunks) == 0 {
+	if t.reply != "" {
+		a = Answer{Text: t.reply}
+		t.Classification.FixedReply = true // set here, not in start: an abandoned Turn never sent it
+		err = onDelta(a.Text)
+	} else if len(t.Chunks) == 0 {
 		a = Answer{Text: t.app.NotFoundReply, NoContext: true}
 		err = onDelta(a.Text)
 	} else {
@@ -289,7 +326,7 @@ func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, 
 		a.Text = b.String()
 		a.Citations = cited(a.Text, t.Chunks)
 	}
-	a.Interrupted = err != nil && !a.NoContext
+	a.Interrupted = err != nil && !a.NoContext && t.reply == ""
 	return a, err
 }
 
@@ -315,6 +352,11 @@ func (t *Turn) save(ctx context.Context, a Answer, timed bool) error {
 	p := db.CreateMessageParams{
 		ID: t.MessageID, ConversationID: t.ConversationID, Role: "answer", Content: a.Text,
 		Interrupted: a.Interrupted, NoContext: a.NoContext, Chunks: chunks,
+	}
+	if t.Classification != nil {
+		if p.Classification, err = json.Marshal(t.Classification); err != nil {
+			return fmt.Errorf("encoding the classification: %w", err)
+		}
 	}
 	if timed {
 		p.RetrievalMs, p.GenerationMs = ptr(int32(t.RetrievalTime.Milliseconds())), ptr(int32(a.GenerationTime.Milliseconds()))
@@ -417,7 +459,7 @@ func (s *Service) Logs(ctx context.Context, appID uuid.UUID, cursor string, limi
 		out[i] = LogSummary{
 			Summary: Summary{r.ID, appID, r.FirstQuestion, r.CreatedAt, r.UpdatedAt}, UserID: r.UserID, UserEmail: r.UserEmail,
 			MessageCount: int(r.MessageCount), FeedbackUp: int(r.FeedbackUp), FeedbackDown: int(r.FeedbackDown),
-			NoContext: r.NoContext, TotalTokens: int(r.TotalTokens),
+			NoContext: r.NoContext, NoCategory: r.NoCategory, Categories: r.Categories, TotalTokens: int(r.TotalTokens),
 		}
 		if r.TimedAnswers > 0 {
 			out[i].Latency = ptr(time.Duration(r.TotalMs/r.TimedAnswers) * time.Millisecond)
@@ -477,6 +519,11 @@ func (s *Service) messages(ctx context.Context, conv uuid.UUID) ([]Message, erro
 		}
 		if err := json.Unmarshal(r.Chunks, &m.Chunks); err != nil {
 			return nil, fmt.Errorf("decoding the chunks of message %s: %w", r.ID, err)
+		}
+		if r.Classification != nil {
+			if err := json.Unmarshal(r.Classification, &m.Classification); err != nil {
+				return nil, fmt.Errorf("decoding the classification of message %s: %w", r.ID, err)
+			}
 		}
 		if r.Role == "answer" {
 			m.Citations = cited(r.Content, m.Chunks)

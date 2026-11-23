@@ -11,26 +11,44 @@ import (
 )
 
 type App struct {
-	ID                  uuid.UUID
-	Name                string
-	Description         string
-	SystemPrompt        string
-	ChatModelID         uuid.UUID
-	Temperature         float32
-	MaxTokens           int32
-	HistoryWindow       int32
-	TopK                int32
-	NotFoundReply       string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	Published           bool
-	SpeechToTextModelID *uuid.UUID
+	ID                    uuid.UUID
+	Name                  string
+	Description           string
+	SystemPrompt          string
+	ChatModelID           uuid.UUID
+	Temperature           float32
+	MaxTokens             int32
+	HistoryWindow         int32
+	TopK                  int32
+	NotFoundReply         string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	Published             bool
+	SpeechToTextModelID   *uuid.UUID
+	ClassificationModelID *uuid.UUID
+	NoCategoryReply       *string
 }
 
 type AppKnowledgeBasis struct {
 	AppID     uuid.UUID
 	KbID      uuid.UUID
 	CreatedAt time.Time
+}
+
+type Category struct {
+	ID          uuid.UUID
+	AppID       uuid.UUID
+	Position    int32
+	Name        string
+	Description string
+	CreatedAt   time.Time
+}
+
+type CategoryKnowledgeBasis struct {
+	CategoryID uuid.UUID
+	AppID      uuid.UUID
+	KbID       uuid.UUID
+	CreatedAt  time.Time
 }
 
 type Chunk struct {
@@ -111,6 +129,7 @@ type Message struct {
 	GenerationMs     *int32
 	Feedback         *string
 	UpdatedAt        time.Time
+	Classification   []byte
 }
 
 type MetadataField struct {

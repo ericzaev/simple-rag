@@ -633,7 +633,7 @@ type ListReadyChunksRow struct {
 
 // The given Chunks that still exist and belong to a ready Document: a search hit whose
 // Chunk was deleted, or whose Document is not ready (disabled included), is dropped. This is the
-// one check of search hits against Postgres: ticket 16 adds the Chunk-enabled check here.
+// only query that checks search hits against Postgres: ticket 16 adds the Chunk-enabled check here.
 // image_ids are the Document's Images named in the text: a marker-shaped string without one is
 // not an Image of the Chunk.
 func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListReadyChunksRow, error) {

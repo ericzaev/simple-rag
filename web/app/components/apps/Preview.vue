@@ -1,21 +1,34 @@
 <script setup lang="ts">
 // The Preview (Main mockup): asks the saved App a question and streams the answer, with its trace.
 // `voice`: the saved App has a speech-to-text Model, so the composer offers the microphone.
-const props = defineProps<{ appId: string, voice: boolean }>()
+// `categorized`: the saved App has Categories (the trace shows the Category row).
+const props = defineProps<{ appId: string, voice: boolean, categorized: boolean }>()
 
 const { t } = useI18n()
 const api = useApi()
 
-const { turns, streaming, ask, stop } = useChat((question, signal) => api.POST('/api/apps/{id}/preview', {
-  params: { path: { id: props.appId } },
-  body: { question },
-  parseAs: 'stream',
-  signal,
-}))
+// Follow-ups continue the Preview Conversation from the first `start` event, so Classification sees
+// the history and the trace shows the rewritten Standalone Question. «Очистить» starts a new one.
+let conversationId: string | undefined
+async function send(question: string, signal: AbortSignal) {
+  const post = () => api.POST('/api/apps/{id}/preview', {
+    params: { path: { id: props.appId } },
+    body: { question, conversation_id: conversationId },
+    parseAs: 'stream',
+    signal,
+  })
+  const res = await post()
+  if (!conversationId || res.response.status !== 404) return res
+  // The Conversation is gone: ask again in a new one.
+  conversationId = undefined
+  return post()
+}
+const { turns, streaming, ask, stop } = useChat(send, e => (conversationId = e.conversation_id))
 const question = ref('')
 function clear() {
   stop()
   turns.value = []
+  conversationId = undefined
 }
 </script>
 
@@ -32,7 +45,7 @@ function clear() {
 
       <template v-for="(turn, i) in turns" :key="i">
         <ChatAnswer :turn="turn" :anchor="`src-${i}`" admin />
-        <ChatTrace v-if="turn.state === 'done'" :turn="turn" :open="i === turns.length - 1" />
+        <ChatTrace v-if="turn.state === 'done'" :turn="turn" :open="i === turns.length - 1" :categorized />
       </template>
     </div>
 

@@ -12,6 +12,7 @@ const route = useRoute()
 const showError = useApiErrors()
 const when = useWhen()
 const num = (v: number) => v.toLocaleString(locale.value)
+const list = computed(() => new Intl.ListFormat(locale.value, { type: 'unit', style: 'short' }))
 const seconds = (ms: number) => (ms / 1000).toLocaleString(locale.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
 const logs = ref<LogConversationSummary[]>([])
@@ -42,6 +43,7 @@ const columns = computed<TableColumn<LogConversationSummary>[]>(() => {
     { accessorKey: 'created_at', header: t('apps.logs.fields.time') },
     { accessorKey: 'user_email', header: t('apps.logs.fields.who') },
     { accessorKey: 'first_question', header: t('apps.logs.fields.question') },
+    { accessorKey: 'categories', header: t('apps.logs.fields.category') },
     { id: 'flags', header: t('apps.logs.fields.flags') },
     { id: 'feedback', header: t('apps.logs.fields.feedback') },
     { accessorKey: 'total_tokens', header: right('apps.logs.fields.tokens'), meta: numeric },
@@ -117,8 +119,15 @@ watch(selectedId, (id) => {
             <ULink :to="{ query: { c: row.original.id } }" replace raw class="link line-clamp-2 block min-w-40 max-w-[320px] whitespace-normal">{{ row.original.first_question }}</ULink>
             <div class="text-[11px] text-muted">{{ t('apps.logs.messages', { n: row.original.message_count }) }}</div>
           </template>
+          <template #categories-cell="{ row }">
+            <span v-if="row.original.categories.length" class="block min-w-28 whitespace-normal">{{ list.format(row.original.categories) }}</span>
+            <span v-else class="text-muted">—</span>
+          </template>
           <template #flags-cell="{ row }">
-            <UBadge v-if="row.original.no_context" color="error" variant="subtle">{{ t('chat.answer.noContext') }}</UBadge>
+            <div class="flex flex-wrap gap-1.5">
+              <UBadge v-if="row.original.no_context" color="error" variant="subtle">{{ t('chat.answer.noContext') }}</UBadge>
+              <UBadge v-if="row.original.no_category" color="neutral" variant="subtle">{{ t('chat.answer.noCategory') }}</UBadge>
+            </div>
           </template>
           <template #feedback-cell="{ row }">
             <div v-if="row.original.feedback_up || row.original.feedback_down" class="flex gap-3 tabular-nums">
@@ -190,7 +199,7 @@ watch(selectedId, (id) => {
                 <span v-else class="text-muted">{{ t('apps.logs.noFeedback') }}</span>
               </div>
             </ChatAnswer>
-            <ChatTrace v-if="turn.messageId" :turn="turn" open />
+            <ChatTrace v-if="turn.messageId" :turn="turn" open :categorized="app.categories.length > 0" />
           </template>
         </div>
       </template>

@@ -1,16 +1,49 @@
 <script setup lang="ts">
-// How an answer was produced (uiux skill, Transparency for Admins): every retrieved Chunk with its
-// score, tokens and timing. Preview and logs only.
-defineProps<{ turn: ChatTurn, open?: boolean }>()
+// How an answer was produced (uiux skill, Transparency for Admins): the Category and Standalone
+// Question, every retrieved Chunk with its score, tokens and timing. Preview and logs only.
+// `categorized`: the App has Categories. Without them Classification runs only to rewrite a
+// follow-up, so "no Category" would mean nothing and the row is left out.
+const props = defineProps<{ turn: ChatTurn, open?: boolean, categorized: boolean }>()
 
 const { t, locale } = useI18n()
 const num = (v: number) => v.toLocaleString(locale.value)
+const cls = computed(() => props.turn.trace?.classification ?? null)
+const showCategory = computed(() => !!cls.value && (props.categorized || !!cls.value.category || cls.value.fixed_reply))
+// The App's no-Category reply was sent: no search and no answer call.
+const fixedReply = computed(() => !!cls.value?.fixed_reply)
+const total = computed(() => {
+  const tr = props.turn.trace
+  return tr ? (cls.value?.classification_ms ?? 0) + tr.retrieval_ms + tr.generation_ms : 0
+})
 </script>
 
 <template>
   <details :open="open" class="@container rounded-md border border-default">
     <summary class="cursor-pointer bg-default px-3.5 py-2.5 text-[13px] font-semibold">{{ t('chat.answer.trace') }}</summary>
     <dl class="grid grid-cols-[minmax(0,120px)_minmax(0,1fr)] text-[13px] @lg:grid-cols-[170px_minmax(0,1fr)]">
+      <template v-if="cls">
+        <template v-if="showCategory">
+          <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.category') }}</dt>
+          <dd class="min-w-0 border-t border-default px-3.5 py-2">
+            <template v-if="cls.category">{{ cls.category }}</template>
+            <span v-else class="text-muted">{{ t('chat.answer.noCategory') }}</span>
+            <div v-if="fixedReply" class="text-xs text-muted">{{ t('chat.answer.noCategoryReply') }}</div>
+          </dd>
+        </template>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.standaloneQuestion') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2 break-words">
+          {{ cls.standalone_question }}
+          <template v-if="cls.failed">
+            <UBadge color="error" variant="subtle" class="ms-2">{{ t('chat.answer.classificationFailed') }}</UBadge>
+            <div v-if="cls.error" class="text-xs text-failure">{{ cls.error }}</div>
+          </template>
+        </dd>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.classificationTokens') }}</dt>
+        <dd class="border-t border-default px-3.5 py-2 tabular-nums">
+          <template v-if="cls.usage">{{ t('chat.answer.usage', { prompt: num(cls.usage.prompt_tokens), completion: num(cls.usage.completion_tokens), total: num(cls.usage.total_tokens) }) }}</template>
+          <span v-else class="text-muted">{{ t('chat.answer.noUsage') }}</span>
+        </dd>
+      </template>
       <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.chunks') }}</dt>
       <dd class="min-w-0 border-t border-default px-3.5 py-2">
         <span v-if="!turn.trace?.chunks.length" class="text-muted">{{ t('chat.answer.noChunks') }}</span>
@@ -29,12 +62,13 @@ const num = (v: number) => v.toLocaleString(locale.value)
       <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.tokens') }}</dt>
       <dd class="border-t border-default px-3.5 py-2 tabular-nums">
         <template v-if="turn.usage">{{ t('chat.answer.usage', { prompt: num(turn.usage.prompt_tokens), completion: num(turn.usage.completion_tokens), total: num(turn.usage.total_tokens) }) }}</template>
-        <span v-else class="text-muted">{{ t(turn.noContext ? 'chat.answer.noChatCall' : 'chat.answer.noUsage') }}</span>
+        <span v-else class="text-muted">{{ t(turn.noContext || fixedReply ? 'chat.answer.noChatCall' : 'chat.answer.noUsage') }}</span>
       </dd>
       <template v-if="turn.trace">
         <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.timing') }}</dt>
         <dd class="border-t border-default px-3.5 py-2 tabular-nums">
-          {{ t('chat.answer.timingValue', { retrieval: num(turn.trace.retrieval_ms), generation: num(turn.trace.generation_ms), total: num(turn.trace.retrieval_ms + turn.trace.generation_ms) }) }}
+          <template v-if="cls">{{ t('chat.answer.classificationMs', { ms: num(cls.classification_ms) }) }} · </template>
+          {{ t('chat.answer.timingValue', { retrieval: num(turn.trace.retrieval_ms), generation: num(turn.trace.generation_ms), total: num(total) }) }}
         </dd>
       </template>
     </dl>

@@ -183,8 +183,9 @@ func StreamChat(ctx context.Context, t Target, msgs []Message, p ChatParams, onD
 // ChatJSON asks for a reply in JSON matching schema: with response_format json_schema
 // when the Target supports structured output, and otherwise with JSON mode and the
 // schema spelled out in a system message. The caller validates the reply against the
-// schema; a reply that is not JSON at all is ErrNotJSON.
-func ChatJSON(ctx context.Context, t Target, msgs []Message, name string, schema json.RawMessage) (json.RawMessage, error) {
+// schema; a reply that is not JSON at all is ErrNotJSON. The usage is nil when the provider
+// reported none, and is returned alongside ErrNotJSON too: the tokens were spent.
+func ChatJSON(ctx context.Context, t Target, msgs []Message, name string, schema json.RawMessage) (json.RawMessage, *TokenUsage, error) {
 	body := map[string]any{"model": t.Model}
 	if t.StructuredOutput {
 		body["messages"] = msgs
@@ -198,18 +199,19 @@ func ChatJSON(ctx context.Context, t Target, msgs []Message, name string, schema
 		Choices []struct {
 			Message struct{ Content string } `json:"message"`
 		} `json:"choices"`
+		Usage *TokenUsage `json:"usage"`
 	}
 	if err := callJSON(ctx, t, "/chat/completions", body, &out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(out.Choices) == 0 {
-		return nil, errors.New("provider returned no choices")
+		return nil, out.Usage, errors.New("provider returned no choices")
 	}
 	content := strings.TrimSpace(out.Choices[0].Message.Content)
 	if !json.Valid([]byte(content)) {
-		return nil, ErrNotJSON
+		return nil, out.Usage, ErrNotJSON
 	}
-	return json.RawMessage(content), nil
+	return json.RawMessage(content), out.Usage, nil
 }
 
 // Embed returns one vector per input, in input order.

@@ -151,3 +151,19 @@ func TestConfig_TranscribeTimeoutStaysWellUnderRiversStuckJobRescue(t *testing.T
 		}
 	}
 }
+
+func TestConfig_TimezoneIsAnIANANameAndDefaultsToUTC(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("QDRANT_URL", "http://x")
+	t.Setenv("MASTER_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if c, err := loadConfig(); err != nil || c.Timezone != time.UTC {
+		t.Errorf("no TIMEZONE: want UTC, got %v %v", c.Timezone, err)
+	}
+	for v, ok := range map[string]bool{"Europe/Moscow": true, "UTC": true, "Mars/Olympus": false, "+03:00": false} {
+		t.Setenv("TIMEZONE", v)
+		c, err := loadConfig()
+		if (err == nil) != ok || ok && c.Timezone.String() != v {
+			t.Errorf("TIMEZONE=%s: want accepted %v, got %v %v", v, ok, c.Timezone, err)
+		}
+	}
+}

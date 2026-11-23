@@ -71,7 +71,7 @@ func (s *server) ListChatApps(ctx context.Context, _ ListChatAppsRequestObject) 
 }
 
 func (s *server) PreviewApp(ctx context.Context, req PreviewAppRequestObject) (PreviewAppResponseObject, error) {
-	turn, err := s.chat.StartPreview(ctx, req.Id, currentUser(ctx).ID, req.Body.Question)
+	turn, err := s.chat.StartPreview(ctx, req.Id, currentUser(ctx).ID, deref(req.Body.ConversationId), req.Body.Question)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +136,8 @@ func (s *server) ListAppLogs(ctx context.Context, req ListAppLogsRequestObject) 
 	for i, l := range ls {
 		out.Items[i] = LogConversationSummary{
 			Id: l.ID, UserId: l.UserID, UserEmail: l.UserEmail, FirstQuestion: l.FirstQuestion, MessageCount: l.MessageCount,
-			FeedbackUp: l.FeedbackUp, FeedbackDown: l.FeedbackDown, NoContext: l.NoContext, TotalTokens: l.TotalTokens,
+			FeedbackUp: l.FeedbackUp, FeedbackDown: l.FeedbackDown, NoContext: l.NoContext, NoCategory: l.NoCategory,
+			Categories: l.Categories, TotalTokens: l.TotalTokens,
 			CreatedAt: l.CreatedAt, UpdatedAt: l.UpdatedAt,
 		}
 		if l.Latency != nil {
@@ -166,7 +167,10 @@ func toMessages(ms []chat.Message, withTrace bool) []Message {
 			Feedback: (*Feedback)(m.Feedback), Citations: toRetrieved(m.Citations), CreatedAt: m.CreatedAt,
 		}
 		if withTrace && m.Role == "answer" {
-			out[i].Trace = &PreviewTrace{Chunks: toRetrieved(m.Chunks), RetrievalMs: int(m.RetrievalTime.Milliseconds()), GenerationMs: int(m.GenerationTime.Milliseconds())}
+			out[i].Trace = &PreviewTrace{
+				Classification: toClassification(m.Classification), Chunks: toRetrieved(m.Chunks),
+				RetrievalMs: int(m.RetrievalTime.Milliseconds()), GenerationMs: int(m.GenerationTime.Milliseconds()),
+			}
 			out[i].Usage = toUsage(m.Usage)
 		}
 	}
@@ -256,11 +260,27 @@ func (p answerStream) write(w http.ResponseWriter) error {
 		ConversationId: t.ConversationID, MessageId: t.MessageID, Answer: a.Text, Citations: toRetrieved(a.Citations),
 		NoContext: a.NoContext, Usage: toUsage(a.Usage),
 	}
+	if c := t.Classification; c != nil {
+		end.Category, end.StandaloneQuestion = c.Category, &c.StandaloneQuestion
+	}
 	if p.trace {
-		end.Trace = &PreviewTrace{Chunks: toRetrieved(t.Chunks), RetrievalMs: int(t.RetrievalTime.Milliseconds()), GenerationMs: int(a.GenerationTime.Milliseconds())}
+		end.Trace = &PreviewTrace{
+			Classification: toClassification(t.Classification), Chunks: toRetrieved(t.Chunks),
+			RetrievalMs: int(t.RetrievalTime.Milliseconds()), GenerationMs: int(a.GenerationTime.Milliseconds()),
+		}
 	}
 	_ = send("message_end", end)
 	return nil
+}
+
+func toClassification(c *chat.Classification) *Classification {
+	if c == nil {
+		return nil
+	}
+	return &Classification{
+		Category: c.Category, Question: c.Question, StandaloneQuestion: c.StandaloneQuestion, Failed: c.Failed, FixedReply: c.FixedReply,
+		Error: nonEmpty(c.Error), ClassificationMs: int(c.Time.Milliseconds()), Usage: toUsage(c.Usage),
+	}
 }
 
 func toRetrieved(cs []chat.Chunk) []RetrievedChunk {
@@ -295,17 +315,27 @@ func toRetrievedMetadata(ms []knowledge.MetadataValue) []RetrievedMetadata {
 }
 
 func appSettings(b *AppInput) apps.Settings {
-	return apps.Settings{
+	s := apps.Settings{
 		Name: b.Name, Description: deref(b.Description), SystemPrompt: deref(b.SystemPrompt), ChatModelID: b.ChatModelId,
 		Temperature: b.Temperature, MaxTokens: b.MaxTokens, HistoryWindow: b.HistoryWindow, TopK: b.TopK,
 		NotFoundReply: b.NotFoundReply, KnowledgeBaseIDs: b.KnowledgeBaseIds, SpeechToTextModelID: b.SpeechToTextModelId,
+		ClassificationModelID: b.ClassificationModelId, NoCategoryReply: b.NoCategoryReply,
 	}
+	for _, c := range deref(b.Categories) {
+		s.Categories = append(s.Categories, apps.Category{Name: c.Name, Description: c.Description, KnowledgeBaseIDs: c.KnowledgeBaseIds})
+	}
+	return s
 }
 
 func toApp(a apps.App) App {
-	return App{
+	out := App{
 		Id: a.ID, Name: a.Name, Description: a.Description, SystemPrompt: a.SystemPrompt, ChatModelId: a.ChatModelID,
 		Temperature: a.Temperature, MaxTokens: a.MaxTokens, HistoryWindow: a.HistoryWindow, TopK: a.TopK,
 		NotFoundReply: a.NotFoundReply, KnowledgeBaseIds: a.KnowledgeBaseIDs, SpeechToTextModelId: a.SpeechToTextModelID, Published: a.Published, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+		ClassificationModelId: a.ClassificationModelID, NoCategoryReply: a.NoCategoryReply, Categories: make([]Category, len(a.Categories)),
 	}
+	for i, c := range a.Categories {
+		out.Categories[i] = Category{Name: c.Name, Description: c.Description, KnowledgeBaseIds: c.KnowledgeBaseIDs}
+	}
+	return out
 }

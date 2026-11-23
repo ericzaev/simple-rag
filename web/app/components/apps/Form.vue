@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import type { FormSubmitEvent } from '@nuxt/ui'
+import type { FormSubmitEvent, RadioGroupItem, TableColumn } from '@nuxt/ui'
 import type { z } from 'zod'
 
-// The App's settings (Main mockup, "Модель и промпт"). Creates when `app` is absent, else replaces it.
+// The App's settings (Main mockup, "Модель и промпт" and "Категории"). Creates when `app` is absent, else replaces it.
 // The page's save button submits it through the form id `app-form`.
 const props = defineProps<{ app?: App }>()
 const emit = defineEmits<{ saved: [app: App] }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const api = useApi()
 const toast = useToast()
 const showError = useApiErrors()
@@ -35,7 +35,12 @@ const state = reactive({
   // Always present (null when off) and kept by the schema, so every save sends it: PUT replaces the
   // whole App, and leaving it out would turn voice input off.
   speech_to_text_model_id: null as string | null,
+  // Null: the chat Model classifies / no Category searches every Knowledge Base. Sent on every save too.
+  classification_model_id: null as string | null,
+  no_category_reply: null as string | null,
   ...props.app,
+  // A copy, so editing a Category leaves the App as loaded until it is saved.
+  categories: (props.app?.categories ?? []).map(c => ({ ...c, knowledge_base_ids: [...c.knowledge_base_ids] })),
 })
 const modelItems = computed(() => chat.models.value.map(m => ({ value: m.id, label: chat.label(m) })))
 const kbItems = computed(() => kbs.value.map(k => ({ value: k.id, label: k.name })))
@@ -49,6 +54,57 @@ const voice = computed({
   set: on => (state.speech_to_text_model_id = on ? (lastSpeechModel ?? speech.models.value[0]?.id ?? null) : null),
 })
 const kbName = (id: string) => kbs.value.find(k => k.id === id)?.name ?? '—'
+
+// Categories pick from the App's own Knowledge Bases. Detaching one from the App drops it from every
+// Category in the same save (the server refuses a Category Knowledge Base the App lacks), and a Category
+// left with none is called out.
+const attachedItems = computed(() => state.knowledge_base_ids.map(id => ({ value: id, label: kbName(id) })))
+// Loaded ones with none count too: the server keeps them out of Classification until they get one.
+const emptiedByDetach = new WeakSet<object>(state.categories.filter(c => !c.knowledge_base_ids.length).map(c => toRaw(c)))
+watch(() => [...state.knowledge_base_ids], (ids) => {
+  for (const c of state.categories) {
+    const kept = c.knowledge_base_ids.filter(id => ids.includes(id))
+    if (kept.length === c.knowledge_base_ids.length) continue
+    c.knowledge_base_ids = kept
+    if (!kept.length) emptiedByDetach.add(toRaw(c))
+  }
+})
+// A Category as people read it; a new one has no name yet.
+const categoryName = (i: number) => state.categories[i]?.name.trim() || t('apps.categories.numbered', { n: i + 1 })
+const emptied = computed(() => {
+  const names = state.categories.flatMap((c, i) => (!c.knowledge_base_ids.length && emptiedByDetach.has(toRaw(c)) ? [t('apps.categories.quoted', { name: categoryName(i) })] : []))
+  return names.length ? new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names) : ''
+})
+
+const categoryColumns = computed<TableColumn<(typeof state.categories)[number]>[]>(() => [
+  { id: 'name', header: t('apps.categories.name') },
+  { id: 'knowledge_base_ids', header: t('apps.fields.knowledgeBases') },
+  { id: 'actions', header: () => h('span', { class: 'sr-only' }, t('common.actions')) },
+])
+// Category field errors follow indexes, so they are cleared whenever rows move.
+function addCategory() {
+  state.categories.push({ name: '', description: '', knowledge_base_ids: state.knowledge_base_ids.length === 1 ? [...state.knowledge_base_ids] : [] })
+}
+function moveCategory(i: number, to: number) {
+  const [c] = state.categories.splice(i, 1)
+  if (to >= 0) state.categories.splice(to, 0, c!)
+  form.value?.clear(/^categories\./)
+}
+
+// "Если ни одна категория не подходит": search everything (null) or a fixed reply. Switching back to
+// the reply restores the last text.
+let lastNoCategoryReply = state.no_category_reply ?? t('apps.categories.noCategoryDefault')
+watch(() => state.no_category_reply, v => v !== null && (lastNoCategoryReply = v))
+const fallback = computed({
+  get: () => (state.no_category_reply === null ? 'search' : 'reply'),
+  set: v => (state.no_category_reply = v === 'reply' ? lastNoCategoryReply : null),
+})
+const fallbackItems = computed<RadioGroupItem[]>(() => [
+  { value: 'search', label: t('apps.categories.fallbackSearch') },
+  { value: 'reply', label: t('apps.categories.fallbackReply') },
+])
+// It only applies with Categories, so with none it is hidden: a blank reply then must not block the save.
+watch(() => state.categories.length, n => !n && !state.no_category_reply?.trim() && (state.no_category_reply = null))
 
 // Mockup: label column 180px on the left, stacked on a phone.
 const row = { root: 'flex-col justify-start gap-1 sm:flex-row sm:items-center sm:gap-5', wrapper: 'sm:w-[180px] sm:shrink-0', container: 'w-full min-w-0 max-w-[480px]' }
@@ -116,6 +172,23 @@ async function save(e: FormSubmitEvent<State>) {
           <USelect v-model="state.chat_model_id" :items="modelItems" class="w-full" />
         </UFormField>
 
+        <UFormField :label="t('apps.fields.classificationModel')" name="classification_model_id" :help="t('apps.form.classificationHint')" orientation="horizontal" :ui="row">
+          <!-- A real button to reset it: the select's own clear icon is not reachable by keyboard. -->
+          <div class="flex items-center gap-2">
+            <USelectMenu
+              v-model.nullable="state.classification_model_id"
+              :items="modelItems"
+              value-key="value"
+              :search-input="false"
+              :placeholder="t('apps.form.classificationDefault')"
+              class="min-w-0 flex-1"
+            />
+            <UButton v-if="state.classification_model_id" color="neutral" variant="link" class="px-1" @click="state.classification_model_id = null">
+              {{ t('apps.form.classificationReset') }}
+            </UButton>
+          </div>
+        </UFormField>
+
         <fieldset class="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-5">
           <legend class="float-left text-xs font-semibold text-toned sm:w-[180px] sm:shrink-0">{{ t('apps.form.generation') }}</legend>
           <div class="grid w-full max-w-[480px] grid-cols-2 items-end gap-x-5 gap-y-3 sm:grid-cols-4">
@@ -138,7 +211,7 @@ async function save(e: FormSubmitEvent<State>) {
           <UTextarea v-model="state.system_prompt" :rows="4" autoresize :maxrows="16" :ui="{ base: boxed }" class="w-full" />
         </UFormField>
 
-        <UFormField :label="t('apps.fields.knowledgeBases')" name="knowledge_base_ids" :error-pattern="/^knowledge_base_ids/" orientation="horizontal" :ui="row">
+        <UFormField :label="t('apps.fields.knowledgeBases')" name="knowledge_base_ids" orientation="horizontal" :ui="row">
           <USelectMenu
             v-model="state.knowledge_base_ids"
             :items="kbItems"
@@ -152,10 +225,6 @@ async function save(e: FormSubmitEvent<State>) {
               <UBadge v-for="id in state.knowledge_base_ids" :key="id" color="info" variant="subtle">{{ kbName(id) }}</UBadge>
             </span>
           </USelectMenu>
-        </UFormField>
-
-        <UFormField :label="t('apps.fields.notFoundReply')" name="not_found_reply" :help="t('apps.form.notFoundHint')" orientation="horizontal" :ui="row">
-          <UInput v-model="state.not_found_reply" autocomplete="off" class="w-full" />
         </UFormField>
 
         <fieldset class="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-5">
@@ -181,6 +250,130 @@ async function save(e: FormSubmitEvent<State>) {
             </p>
           </div>
         </fieldset>
+      </div>
+    </UCard>
+
+    <UCard variant="outline" :ui="{ body: 'p-0 sm:p-0' }">
+      <template #header>
+        <div class="flex w-full flex-wrap items-center gap-x-3">
+          <h2 class="text-base font-medium text-highlighted">{{ t('apps.categories.title') }}</h2>
+          <span class="text-xs text-muted">{{ t('apps.categories.subtitle') }}</span>
+          <UButton variant="outline" class="ms-auto" :disabled="state.categories.length >= 50" @click="addCategory">{{ t('apps.categories.add') }}</UButton>
+        </div>
+      </template>
+
+      <UAlert
+        v-if="emptied"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        :description="t('apps.categories.emptied', { names: emptied })"
+        class="m-5 mb-0"
+        role="status"
+      />
+      <UEmpty
+        v-if="!state.categories.length"
+        variant="naked"
+        icon="i-lucide-tags"
+        :title="t('apps.categories.emptyTitle')"
+        :description="t('apps.categories.empty')"
+        :actions="[{ label: t('apps.categories.add'), variant: 'outline', onClick: addCategory }]"
+        class="pb-0"
+      />
+      <div v-else class="overflow-x-auto">
+        <UTable
+          :data="state.categories"
+          :columns="categoryColumns"
+          :ui="{ th: 'bg-default px-3 py-2.5 text-xs font-semibold text-toned first:ps-5', td: 'px-3 py-2.5 align-top whitespace-normal text-[13px] text-default first:ps-5 last:pe-2' }"
+        >
+          <template #name-cell="{ row }">
+            <div class="flex min-w-36 flex-col gap-1">
+              <UFormField :name="`categories.${row.index}.name`" :label="t('apps.categories.name')" required :ui="{ label: 'sr-only' }">
+                <UInput v-model="state.categories[row.index]!.name" :placeholder="t('apps.categories.name')" autocomplete="off" class="w-full" :ui="{ base: 'font-medium' }" />
+              </UFormField>
+              <UFormField :name="`categories.${row.index}.description`" :label="t('apps.categories.description')" required :ui="{ label: 'sr-only' }">
+                <UTextarea
+                  v-model="state.categories[row.index]!.description"
+                  :placeholder="t('apps.categories.descriptionPlaceholder')"
+                  :rows="1"
+                  autoresize
+                  :maxrows="6"
+                  class="w-full"
+                  :ui="{ base: 'break-normal text-xs text-muted' }"
+                />
+              </UFormField>
+            </div>
+          </template>
+          <template #knowledge_base_ids-cell="{ row }">
+            <UFormField
+              :name="`categories.${row.index}.knowledge_base_ids`"
+              :label="t('apps.fields.knowledgeBases')"
+              :ui="{ label: 'sr-only' }"
+              class="min-w-32"
+            >
+              <USelectMenu
+                v-model="state.categories[row.index]!.knowledge_base_ids"
+                :items="attachedItems"
+                value-key="value"
+                multiple
+                :search-input="false"
+                class="w-full"
+              >
+                <span v-if="!state.categories[row.index]!.knowledge_base_ids.length" class="text-muted">
+                  {{ t(state.knowledge_base_ids.length ? 'apps.form.addKb' : 'apps.categories.attachFirst') }}
+                </span>
+                <span v-else class="flex flex-wrap gap-1.5 py-0.5">
+                  <UBadge v-for="id in state.categories[row.index]!.knowledge_base_ids" :key="id" color="info" variant="subtle">{{ kbName(id) }}</UBadge>
+                </span>
+              </USelectMenu>
+            </UFormField>
+          </template>
+          <template #actions-cell="{ row }">
+            <!-- Up and down stacked, so three 44px targets fit beside the fields. -->
+            <div class="flex justify-end">
+              <div class="flex flex-col">
+                <UButton
+                  icon="i-lucide-arrow-up"
+                  color="neutral"
+                  variant="ghost"
+                  class="size-11 px-0"
+                  :disabled="row.index === 0"
+                  :aria-label="t('apps.categories.moveUp', { name: categoryName(row.index) })"
+                  @click="moveCategory(row.index, row.index - 1)"
+                />
+                <UButton
+                  icon="i-lucide-arrow-down"
+                  color="neutral"
+                  variant="ghost"
+                  class="size-11 px-0"
+                  :disabled="row.index === state.categories.length - 1"
+                  :aria-label="t('apps.categories.moveDown', { name: categoryName(row.index) })"
+                  @click="moveCategory(row.index, row.index + 1)"
+                />
+              </div>
+              <UButton
+                icon="i-lucide-trash-2"
+                color="neutral"
+                variant="ghost"
+                class="size-11 px-0"
+                :aria-label="t('apps.categories.remove', { name: categoryName(row.index) })"
+                @click="moveCategory(row.index, -1)"
+              />
+            </div>
+          </template>
+        </UTable>
+      </div>
+
+      <div class="flex flex-col gap-4 p-5">
+        <div v-if="state.categories.length" class="flex flex-col gap-2">
+          <URadioGroup v-model="fallback" :legend="t('apps.categories.fallback')" :items="fallbackItems" :ui="{ legend: 'mb-2 text-xs font-semibold text-toned' }" />
+          <UFormField v-if="state.no_category_reply !== null" :label="t('apps.fields.noCategoryReply')" name="no_category_reply" :help="t('apps.categories.noCategoryHint')" :ui="{ ...small, container: 'max-w-[460px]' }">
+            <UTextarea v-model="state.no_category_reply" :rows="2" autoresize :maxrows="8" class="w-full" :ui="{ base: 'break-normal' }" />
+          </UFormField>
+        </div>
+        <UFormField :label="t('apps.fields.notFoundReply')" name="not_found_reply" :help="t('apps.form.notFoundHint')" :ui="{ ...small, container: 'max-w-[460px]' }">
+          <UInput v-model="state.not_found_reply" autocomplete="off" class="w-full" />
+        </UFormField>
       </div>
     </UCard>
   </UForm>

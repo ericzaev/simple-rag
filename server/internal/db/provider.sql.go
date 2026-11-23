@@ -317,6 +317,8 @@ FROM (
     SELECT chat_model_id, 'app', id, name FROM apps
     UNION ALL
     SELECT speech_to_text_model_id, 'app', id, name FROM apps WHERE speech_to_text_model_id IS NOT NULL
+    UNION ALL
+    SELECT classification_model_id, 'app', id, name FROM apps WHERE classification_model_id IS NOT NULL
 ) AS u
 WHERE u.model_id = ANY ($1::uuid[])
 ORDER BY u.kind, u.name

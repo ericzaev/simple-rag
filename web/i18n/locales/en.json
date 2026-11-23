@@ -69,7 +69,9 @@
       "knowledgeBases": "Knowledge Bases",
       "notFoundReply": "Reply when nothing is found",
       "voice": "Voice input",
-      "speechModel": "Speech-to-text Model"
+      "speechModel": "Speech-to-text Model",
+      "classificationModel": "Classification Model",
+      "noCategoryReply": "Reply text"
     },
     "form": {
       "general": "App",
@@ -90,7 +92,10 @@
       "previewAfterCreate": "Preview becomes available once the App is created.",
       "voiceOn": "On",
       "voiceHint": "The chat gets a microphone: the question is recorded, transcribed by this Model and asked like a typed one.",
-      "noSpeechModels": "There are no speech-to-text Models. Add one in"
+      "noSpeechModels": "There are no speech-to-text Models. Add one in",
+      "classificationDefault": "Same as the chat Model",
+      "classificationHint": "Picks the Category and rewrites the question using the history. A cheaper Model will do.",
+      "classificationReset": "Use the chat Model"
     },
     "preview": {
       "title": "Preview",
@@ -119,7 +124,8 @@
         "flags": "Flags",
         "feedback": "Feedback",
         "tokens": "Tokens",
-        "latency": "Response time"
+        "latency": "Response time",
+        "category": "Category"
       },
       "shown": "Shown: {n}",
       "feedbackUp": "Helpful: {n}",
@@ -134,6 +140,29 @@
       "noFeedback": "not rated",
       "messages": "Messages: {n}",
       "detailLabel": "Logged conversation"
+    },
+    "categories": {
+      "title": "Categories",
+      "subtitle": "a question is assigned to one of them before the search",
+      "add": "+ Category",
+      "empty": "Questions search all the App's Knowledge Bases. Add Categories to send questions to the right ones.",
+      "name": "Category",
+      "description": "Description",
+      "descriptionPlaceholder": "Which questions belong here",
+      "attachFirst": "Attach a Knowledge Base to the App first",
+      "kbRequired": "Choose at least one Knowledge Base",
+      "emptied": "Categories {names} have no Knowledge Base: they take no part in Classification until they get one. Choose a Knowledge Base or remove the Category.",
+      "moveUp": "Move Category “{name}” up",
+      "moveDown": "Move Category “{name}” down",
+      "remove": "Remove Category “{name}”",
+      "fallback": "When no Category fits",
+      "fallbackSearch": "Search all the App's Knowledge Bases",
+      "fallbackReply": "Reply with a fixed text",
+      "noCategoryDefault": "I only answer questions on this App's topics.",
+      "noCategoryHint": "Sent without searching or calling the Model.",
+      "numbered": "Category {n}",
+      "quoted": "“{name}”",
+      "emptyTitle": "No Categories"
     }
   },
   "validation": {
@@ -148,10 +177,11 @@
     "invalid": "Invalid value",
     "not_applicable": "Does not apply to this model type",
     "reserved": "This key belongs to a System Field",
-    "taken": "This key is already taken",
+    "taken": "This value is already taken",
     "immutable": "Cannot be changed",
     "in_use": "Used by Documents — cannot be removed",
-    "invalid_date": "Invalid date"
+    "invalid_date": "Invalid date",
+    "not_attached": "This Knowledge Base is not attached to the App"
   },
   "errors": {
     "invalid_credentials": "Wrong email or password.",
@@ -183,7 +213,8 @@
     "yesterday": "yesterday, {time}",
     "delete": "Delete",
     "yes": "Yes",
-    "no": "No"
+    "no": "No",
+    "actions": "Actions"
   },
   "chat": {
     "title": "Chat",
@@ -206,7 +237,14 @@
       "noUsage": "not reported by the Model",
       "noChatCall": "the Model was not called",
       "timing": "Time",
-      "timingValue": "retrieval {retrieval} ms · generation {generation} ms · total {total} ms"
+      "timingValue": "retrieval {retrieval} ms · generation {generation} ms · total {total} ms",
+      "category": "Category",
+      "noCategory": "no Category",
+      "noCategoryReply": "The reply for questions with no Category was sent: no search, the Model was not called.",
+      "classificationFailed": "Classification failed",
+      "standaloneQuestion": "Standalone Question",
+      "classificationTokens": "Classification tokens",
+      "classificationMs": "classification {ms} ms"
     },
     "composer": {
       "question": "Question",
