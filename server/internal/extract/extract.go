@@ -1,18 +1,23 @@
 // Package extract turns an uploaded file's bytes into normalized text. It is a pure seam:
-// no database, no files volume, no network.
+// no database, no files volume, no network. PDFs go through poppler's pdftotext (ADR 0006).
 package extract
 
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -27,19 +32,28 @@ type Result struct {
 	Text string
 }
 
+// Limits bound what extracting one file may cost.
+type Limits struct {
+	MaxUnzipped int64         // what a docx may unpack to
+	MaxText     int64         // the most text one file may yield
+	PDFTimeout  time.Duration // how long pdftotext may run
+	PDFMemory   int64         // the address space pdftotext may use, in bytes (enforced on Linux)
+}
+
 // Supported reports whether files named like name can be extracted, by extension.
 func Supported(name string) bool {
 	switch ext(name) {
-	case ".txt", ".md", ".html", ".htm", ".csv", ".docx":
+	case ".txt", ".md", ".html", ".htm", ".csv", ".docx", ".pdf":
 		return true
 	}
 	return false
 }
 
-// Extract returns the normalized text of the file name holding data. maxUnzipped caps
-// what a zip-based format may unpack to, so a zip bomb fails instead of eating memory.
-// The error says, in words an Admin can act on, why a file could not be extracted.
-func Extract(name string, data []byte, maxUnzipped int64) (Result, error) {
+// Extract returns the normalized text of the file name holding data, within limits, so a
+// zip bomb or a hostile PDF fails instead of eating memory or time. The error says, in words
+// an Admin can act on, why a file could not be extracted; when ctx ends first, it wraps
+// ctx's error instead.
+func Extract(ctx context.Context, name string, data []byte, limits Limits) (Result, error) {
 	var text string
 	var err error
 	switch ext(name) {
@@ -50,15 +64,24 @@ func Extract(name string, data []byte, maxUnzipped int64) (Result, error) {
 	case ".csv":
 		text, err = csvText(decode(data))
 	case ".docx":
-		text, err = docxText(data, maxUnzipped)
+		text, err = docxText(data, limits.MaxUnzipped)
+	case ".pdf":
+		text, err = pdfText(ctx, data, limits)
 	default:
 		return Result{}, fmt.Errorf("%q files cannot be extracted", ext(name))
 	}
 	if err != nil {
 		return Result{}, err
 	}
+	if int64(len(text)) > limits.MaxText {
+		return Result{}, errTooMuchText(limits.MaxText)
+	}
 	if strings.ContainsRune(text, 0) {
 		return Result{}, errors.New("the file holds NUL characters, so it is binary or UTF-16 without a byte-order mark; save it as UTF-8 text")
+	}
+	text = invisible.Replace(norm.NFKC.String(text))
+	if strings.TrimSpace(text) == "" && ext(name) == ".pdf" {
+		return Result{}, errors.New("the PDF has no text layer (it is probably a scan); OCR is not supported")
 	}
 	return Result{Text: normalize(text)}, nil
 }
@@ -185,6 +208,75 @@ func docxText(data []byte, maxUnzipped int64) (string, error) {
 	}
 }
 
+// pdfText runs pdftotext on data fed through stdin. It is killed when it outlives
+// limits.PDFTimeout or ctx, or writes more than limits.MaxText bytes; on Linux it also runs
+// under an address-space limit of limits.PDFMemory. Pages come back separated by form
+// feeds, which normalize uses to drop repeated headers and footers.
+func pdfText(ctx context.Context, data []byte, limits Limits) (string, error) {
+	bin, err := exec.LookPath("pdftotext")
+	if err != nil {
+		return "", errors.New("PDF text cannot be extracted: pdftotext (poppler-utils) is not installed on the server")
+	}
+	tctx, cancel := context.WithTimeout(ctx, limits.PDFTimeout)
+	defer cancel()
+	name, args := bin, []string{"-q", "-enc", "UTF-8", "-", "-"}
+	if runtime.GOOS == "linux" {
+		// exec keeps pdftotext the process that a timeout kills. macOS does not enforce
+		// RLIMIT_AS, so a dev run there goes without the memory limit; the image is Linux.
+		name, args = "/bin/sh", append([]string{"-c", `ulimit -S -v "$1" || exit 125; shift; exec "$@"`, "sh",
+			strconv.FormatInt(limits.PDFMemory>>10, 10), bin}, args...)
+	}
+	out := &cappedBuffer{max: limits.MaxText, full: cancel}
+	cmd := exec.CommandContext(tctx, name, args...)
+	cmd.Stdin, cmd.Stdout = bytes.NewReader(data), out
+	cmd.WaitDelay = time.Second // a child left holding stdout cannot stall Wait
+	err = cmd.Run()
+	if err == nil {
+		return out.buf.String(), nil
+	}
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("extracting the PDF: %w", ctx.Err())
+	case out.over:
+		return "", errTooMuchText(limits.MaxText)
+	case tctx.Err() != nil:
+		return "", fmt.Errorf("pdftotext did not finish within %v (PDFTOTEXT_TIMEOUT); the PDF may be malformed", limits.PDFTimeout)
+	case !errors.As(err, &exit):
+		return "", fmt.Errorf("pdftotext failed: %w", err)
+	case exit.ExitCode() == 1:
+		return "", errors.New("the file is not a valid PDF, or it is damaged or password-protected")
+	case exit.ExitCode() == 3:
+		return "", errors.New("the PDF does not permit copying its text")
+	case exit.ExitCode() == 125 && runtime.GOOS == "linux":
+		return "", fmt.Errorf("pdftotext cannot be given its memory limit of %d bytes (PDFTOTEXT_MAX_MEMORY_BYTES): it is above the server's hard limit", limits.PDFMemory)
+	case exit.ExitCode() == -1: // a signal; ours are handled above, and poppler aborts when an allocation fails
+		return "", fmt.Errorf("pdftotext crashed (%v); the PDF is probably too complex for the memory limit (PDFTOTEXT_MAX_MEMORY_BYTES)", exit)
+	}
+	return "", fmt.Errorf("pdftotext failed: %w", err)
+}
+
+func errTooMuchText(limit int64) error {
+	return fmt.Errorf("the file holds more than %d bytes of text, the limit (MAX_EXTRACTED_TEXT_BYTES)", limit)
+}
+
+// cappedBuffer keeps up to max bytes; past that it calls full and fails every write.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int64
+	over bool
+	full func()
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.over || int64(c.buf.Len()+len(p)) > c.max {
+		c.over = true
+		c.full()
+		return 0, errors.New("output over the limit")
+	}
+	return c.buf.Write(p)
+}
+
 // htmlText keeps the text of the body: block elements become line breaks (paragraph-like
 // ones blank lines), and non-content elements are dropped.
 func htmlText(s string) (string, error) {
@@ -305,11 +397,10 @@ var (
 	headerLines = 2 // lines at the top and at the bottom of a page that may be a header or footer
 )
 
-// normalize applies NFKC, fixes Latin look-alikes in Cyrillic words, collapses spaces,
-// drops repeated page headers and footers (pages are split by form feeds), and leaves at
-// most one blank line in a row.
+// normalize takes text already NFKC-normalized with invisible characters removed. It fixes
+// Latin look-alikes in Cyrillic words, collapses spaces, drops repeated page headers and
+// footers (pages are split by form feeds), and leaves at most one blank line in a row.
 func normalize(s string) string {
-	s = invisible.Replace(norm.NFKC.String(s))
 	s = fixHomoglyphs(s)
 	lines := strings.Split(spaceRun.ReplaceAllString(s, " "), "\n")
 	for i, l := range lines {
@@ -320,21 +411,26 @@ func normalize(s string) string {
 }
 
 // dropHeadersFooters removes lines that sit within the top or bottom headerLines non-blank
-// lines of at least half the pages (and of 3 or more). Digits are ignored when comparing,
-// so "Page 3 of 10" matches on every page.
-// ponytail: exact-line heuristic; fuzzy matching if real headers vary more than their digits.
+// lines of at least half the pages (and of 3 or more), either word for word or as a page
+// counter: the same line but for one number that moves with the page ("Страница 3 из 10",
+// "- 7 -"). A numbered heading that does not keep pace with the pages ("Статья 4.") stays.
+// ponytail: a heading numbered exactly one per page looks like a counter and is dropped;
+// tell them apart by position or font if real documents do that.
 func dropHeadersFooters(s string) string {
 	pages := strings.Split(s, "\f")
+	for len(pages) > 1 && strings.TrimSpace(pages[len(pages)-1]) == "" {
+		pages = pages[:len(pages)-1] // pdftotext ends every page, the last one too, with \f
+	}
 	if len(pages) < 3 {
 		return strings.Join(pages, "\n")
 	}
-	key := func(l string) string { return digitRun.ReplaceAllString(l, "#") }
+	lines := make([][]string, len(pages))
 	edges := make([]map[int]bool, len(pages)) // per page: indexes of its edge lines
-	seen := map[string]int{}
+	onPages := map[string]map[int]bool{}      // signature → the pages it is at an edge of
 	for p, page := range pages {
-		lines := strings.Split(page, "\n")
+		lines[p] = strings.Split(page, "\n")
 		var nonBlank []int
-		for i, l := range lines {
+		for i, l := range lines[p] {
 			if l != "" {
 				nonBlank = append(nonBlank, i)
 			}
@@ -343,21 +439,28 @@ func dropHeadersFooters(s string) string {
 		for j, i := range nonBlank {
 			if j < headerLines || j >= len(nonBlank)-headerLines {
 				edges[p][i] = true
+				for _, sig := range signatures(lines[p][i], p) {
+					if onPages[sig] == nil {
+						onPages[sig] = map[int]bool{}
+					}
+					onPages[sig][p] = true
+				}
 			}
 		}
-		keys := map[string]bool{}
-		for i := range edges[p] {
-			keys[key(lines[i])] = true
+	}
+	repeated := func(l string, p int) bool {
+		for _, sig := range signatures(l, p) {
+			if n := len(onPages[sig]); n >= 3 && 2*n >= len(pages) {
+				return true
+			}
 		}
-		for k := range keys {
-			seen[k]++
-		}
+		return false
 	}
 	out := make([]string, len(pages))
-	for p, page := range pages {
+	for p := range pages {
 		var kept []string
-		for i, l := range strings.Split(page, "\n") {
-			if n := seen[key(l)]; edges[p][i] && n >= 3 && 2*n >= len(pages) {
+		for i, l := range lines[p] {
+			if edges[p][i] && repeated(l, p) {
 				continue
 			}
 			kept = append(kept, l)
@@ -365,6 +468,18 @@ func dropHeadersFooters(s string) string {
 		out[p] = strings.Join(kept, "\n")
 	}
 	return strings.Join(out, "\n")
+}
+
+// signatures are what a line on page p is compared by: the line itself, and for each number
+// in it the line with that number swapped for its offset from p, which a page counter keeps.
+func signatures(l string, p int) []string {
+	sigs := []string{l}
+	for _, loc := range digitRun.FindAllStringIndex(l, -1) {
+		if n, err := strconv.Atoi(l[loc[0]:loc[1]]); err == nil {
+			sigs = append(sigs, fmt.Sprintf("%s\x00%d\x00%s", l[:loc[0]], n-p, l[loc[1]:]))
+		}
+	}
+	return sigs
 }
 
 // cyrillicTwin maps Latin letters to the Cyrillic letters they look like.

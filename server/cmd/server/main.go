@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/chat"
+	"rag-assistant/server/internal/extract"
 	"rag-assistant/server/internal/httpapi"
 	"rag-assistant/server/internal/jobs"
 	"rag-assistant/server/internal/knowledge"
@@ -40,7 +42,10 @@ type config struct {
 	MasterKey        []byte
 	FilesPath        string // the files volume: uploaded originals
 	MaxUploadBytes   int64
-	MaxUnzippedBytes int64 // what a zip-based upload (docx) may unpack to during extraction
+	MaxUnzippedBytes int64         // what a docx may unpack to during extraction
+	MaxTextBytes     int64         // the most text one uploaded file may yield
+	PDFTimeout       time.Duration // how long pdftotext may run on one PDF
+	PDFMemoryBytes   int64         // the address space pdftotext may use (Linux)
 }
 
 // rotateConfig is what `rotate-master-key` reads from env.
@@ -104,6 +109,9 @@ func loadConfig() (config, error) {
 
 		MaxUploadBytes:   50 << 20,
 		MaxUnzippedBytes: 256 << 20,
+		MaxTextBytes:     64 << 20,
+		PDFTimeout:       2 * time.Minute,
+		PDFMemoryBytes:   1 << 30,
 	}
 	mk := e.need("MASTER_KEY")
 	if v, ok := os.LookupEnv("LISTEN_ADDR"); ok {
@@ -112,7 +120,10 @@ func loadConfig() (config, error) {
 	if v, ok := os.LookupEnv("FILES_PATH"); ok {
 		c.FilesPath = v
 	}
-	for k, dst := range map[string]*int64{"MAX_UPLOAD_BYTES": &c.MaxUploadBytes, "MAX_UNZIPPED_BYTES": &c.MaxUnzippedBytes} {
+	for k, dst := range map[string]*int64{
+		"MAX_UPLOAD_BYTES": &c.MaxUploadBytes, "MAX_UNZIPPED_BYTES": &c.MaxUnzippedBytes,
+		"MAX_EXTRACTED_TEXT_BYTES": &c.MaxTextBytes, "PDFTOTEXT_MAX_MEMORY_BYTES": &c.PDFMemoryBytes,
+	} {
 		if v, ok := os.LookupEnv(k); ok {
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil || n <= 0 {
@@ -120,6 +131,16 @@ func loadConfig() (config, error) {
 			}
 			*dst = n
 		}
+	}
+	if c.PDFMemoryBytes < 64<<20 {
+		return c, fmt.Errorf("PDFTOTEXT_MAX_MEMORY_BYTES must be at least 64 MiB (67108864), or pdftotext cannot start, got %d", c.PDFMemoryBytes)
+	}
+	if v, ok := os.LookupEnv("PDFTOTEXT_TIMEOUT"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 || d >= jobs.IndexDocumentTimeout {
+			return c, fmt.Errorf("PDFTOTEXT_TIMEOUT must be a positive duration below the index job's %v, such as 2m, got %q", jobs.IndexDocumentTimeout, v)
+		}
+		c.PDFTimeout = d
 	}
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)
@@ -176,6 +197,9 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		logger.Warn("pdftotext (poppler-utils) is not on PATH, so uploaded PDFs will fail to index")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -193,7 +217,9 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	kn, err := knowledge.New(pool, providers, vector.New(cfg.QdrantURL), cfg.FilesPath, cfg.MaxUnzippedBytes)
+	kn, err := knowledge.New(pool, providers, vector.New(cfg.QdrantURL), cfg.FilesPath, extract.Limits{
+		MaxUnzipped: cfg.MaxUnzippedBytes, MaxText: cfg.MaxTextBytes, PDFTimeout: cfg.PDFTimeout, PDFMemory: cfg.PDFMemoryBytes,
+	})
 	if err != nil {
 		return err
 	}

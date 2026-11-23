@@ -214,8 +214,8 @@ func TestUpload_RefusesFilesOverTheLimitUnsupportedOrEmpty(t *testing.T) {
 		}
 	}
 
-	for name, want := range map[string]string{"scan.pdf": "unsupported_file_type", "empty.txt": "required"} {
-		data := []byte("%PDF-1.7")
+	for name, want := range map[string]string{"old.doc": "unsupported_file_type", "empty.txt": "required"} {
+		data := []byte("\xD0\xCF\x11\xE0")
 		if name == "empty.txt" {
 			data = nil
 		}
@@ -261,4 +261,37 @@ func TestUpload_DocxUnpackingPastTheLimitFailsWithTheReason(t *testing.T) {
 	if got := a.text(ok.Id); got != "Знак 2.1" {
 		t.Errorf("a docx within the limit is indexed, got %q", got)
 	}
+}
+
+func TestUpload_PDFIsIndexedAndAScanFailsSayingOCRIsNotSupported(t *testing.T) {
+	t.Parallel()
+	testkit.NeedPdftotext(t)
+	a := newAdmin(t)
+	kb := a.createKB(kbBody("PDFs", a.embeddingModel(map[string]any{})))
+
+	text := extractFixture(t, "regulation.pdf")
+	d := a.waitStatus(a.mustUpload(kb.Id, "regulation.pdf", text).Id, "ready")
+	if got := a.text(d.Id); !strings.Contains(got, "Работник имеет право на отпуск.") || strings.Contains(got, "Ромашка") || strings.Contains(got, "Страница") {
+		t.Errorf("want the PDF's text without its repeated header and footer, got %q", got)
+	}
+	if res, b := a.download(d.Id, nil); res.StatusCode != http.StatusOK || !bytes.Equal(b, text) {
+		t.Errorf("the original PDF is downloadable, got %d", res.StatusCode)
+	}
+
+	scan := a.waitStatus(a.mustUpload(kb.Id, "scan.pdf", extractFixture(t, "scan.pdf")).Id, "failed")
+	if scan.Error == nil || !strings.Contains(*scan.Error, "OCR is not supported") || scan.ChunkCount != 0 {
+		t.Errorf("want failed saying OCR is not supported, got %+v (error %v)", scan, scan.Error)
+	}
+}
+
+func TestUpload_HungPdftotextFailsTheDocumentAndTheWorkerGoesOn(t *testing.T) {
+	t.Parallel()
+	a := newAdmin(t, "PDFTOTEXT_TIMEOUT=300ms", "PATH="+testkit.FakePdftotext(t, "exec sleep 60"))
+	kb := a.createKB(kbBody("Hung", a.embeddingModel(map[string]any{})))
+
+	d := a.waitStatus(a.mustUpload(kb.Id, "hung.pdf", extractFixture(t, "rules.pdf")).Id, "failed")
+	if d.Error == nil || !strings.Contains(*d.Error, "did not finish within 300ms") {
+		t.Errorf("want failed with the timeout reason, got %+v (error %v)", d, d.Error)
+	}
+	a.waitStatus(a.mustUpload(kb.Id, "after.txt", []byte("Знак 2.1")).Id, "ready")
 }

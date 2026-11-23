@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -22,6 +23,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
+	"rag-assistant/server/internal/extract"
 	"rag-assistant/server/internal/httpapi"
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
@@ -560,7 +562,7 @@ func TestIndexJob_CancelledByShutdownOnItsLastAttemptIsRetriedNotFailed(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	kn, err := knowledge.New(pool, providers, vector.New(a.app.QdrantURL), t.TempDir(), 1<<20)
+	kn, err := knowledge.New(pool, providers, vector.New(a.app.QdrantURL), t.TempDir(), extract.Limits{MaxUnzipped: 1 << 20, MaxText: 1 << 20, PDFTimeout: time.Minute, PDFMemory: 1 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,9 +72,12 @@ type indexDocumentWorker struct {
 	kn *knowledge.Service
 }
 
-// Timeout leaves room for a large Document's embedding batches.
+// IndexDocumentTimeout bounds one index_document attempt, leaving room for a large
+// Document's extraction and embedding batches.
+const IndexDocumentTimeout = 10 * time.Minute
+
 func (w *indexDocumentWorker) Timeout(*river.Job[knowledge.IndexDocumentArgs]) time.Duration {
-	return 10 * time.Minute
+	return IndexDocumentTimeout
 }
 
 func (w *indexDocumentWorker) Work(ctx context.Context, job *river.Job[knowledge.IndexDocumentArgs]) error {

@@ -69,7 +69,7 @@ async function upload(file: File, row: Row) {
       ref="input"
       type="file"
       multiple
-      accept=".txt,.md,.html,.htm,.csv,.docx"
+      accept=".txt,.md,.html,.htm,.csv,.docx,.pdf"
       class="sr-only"
       tabindex="-1"
       aria-hidden="true"

@@ -115,3 +115,27 @@ func TestShutdown_SIGTERMLetsARunningJobFinish(t *testing.T) {
 		t.Errorf("the job running at SIGTERM must finish, got state %s", s)
 	}
 }
+
+func TestConfig_PDFTimeoutMustStayBelowTheIndexJobTimeout(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("QDRANT_URL", "http://x")
+	t.Setenv("MASTER_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	for v, ok := range map[string]bool{"2m": true, "9m59s": true, "10m": false, "1h": false, "0s": false, "soon": false} {
+		t.Setenv("PDFTOTEXT_TIMEOUT", v)
+		if _, err := loadConfig(); (err == nil) != ok {
+			t.Errorf("PDFTOTEXT_TIMEOUT=%s: want accepted %v, got %v", v, ok, err)
+		}
+	}
+}
+
+func TestConfig_PDFMemoryLimitIsAtLeast64MiB(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("QDRANT_URL", "http://x")
+	t.Setenv("MASTER_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	for v, ok := range map[string]bool{"67108864": true, "1073741824": true, "67108863": false, "1000": false, "0": false} {
+		t.Setenv("PDFTOTEXT_MAX_MEMORY_BYTES", v)
+		if _, err := loadConfig(); (err == nil) != ok {
+			t.Errorf("PDFTOTEXT_MAX_MEMORY_BYTES=%s: want accepted %v, got %v", v, ok, err)
+		}
+	}
+}

@@ -530,7 +530,7 @@
     "upload": {
       "pick": "Загрузить файлы",
       "title": "Загрузка файлов",
-      "formats": "txt, md, html, csv, docx",
+      "formats": "txt, md, html, csv, docx, pdf",
       "hide": "Скрыть",
       "empty": "Файл пустой",
       "outcome": {

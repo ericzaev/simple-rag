@@ -26,7 +26,7 @@ func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name strin
 	case name == "":
 		return Document{}, ValidationError{[]FieldError{{"file", "required", "send the file as a multipart part named file, with a filename"}}}
 	case !extract.Supported(name):
-		return Document{}, ValidationError{[]FieldError{{"file", "unsupported_file_type", "only .txt, .md, .html, .csv and .docx files can be uploaded"}}}
+		return Document{}, ValidationError{[]FieldError{{"file", "unsupported_file_type", "only .txt, .md, .html, .csv, .docx and .pdf files can be uploaded"}}}
 	}
 	if _, err := s.Get(ctx, kbID); err != nil {
 		return Document{}, err
@@ -76,8 +76,8 @@ func (s *Service) Original(ctx context.Context, id uuid.UUID) (string, *os.File,
 }
 
 // extract reads a Document's original and returns its normalized text. A file that cannot
-// be extracted is a permanent failure with the reason.
-func (s *Service) extract(kbID, id uuid.UUID, name string) (string, error) {
+// be extracted is a permanent failure with the reason; ctx ending is not.
+func (s *Service) extract(ctx context.Context, kbID, id uuid.UUID, name string) (string, error) {
 	data, err := os.ReadFile(s.originalPath(kbID, id))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", errPermanent{"the uploaded file is missing from the files volume; upload it again"}
@@ -85,7 +85,10 @@ func (s *Service) extract(kbID, id uuid.UUID, name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading the uploaded file: %w", err)
 	}
-	res, err := extract.Extract(name, data, s.maxUnzipped)
+	res, err := extract.Extract(ctx, name, data, s.limits)
+	if err != nil && ctx.Err() != nil {
+		return "", err // the job ran out of time or the worker is stopping
+	}
 	if err != nil {
 		return "", errPermanent{"extracting the text failed: " + err.Error()}
 	}

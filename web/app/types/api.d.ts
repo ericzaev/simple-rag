@@ -417,7 +417,7 @@ export interface paths {
          * Upload one file as a Document
          * @description One file per request, in a multipart part named `file`; upload several files with
          *     several requests. The part's filename becomes the Document's title and `file_name`.
-         *     Accepted: .txt, .md, .html (.htm), .csv, .docx, else 422 `file` `unsupported_file_type`.
+         *     Accepted: .txt, .md, .html (.htm), .csv, .docx, .pdf, else 422 `file` `unsupported_file_type`.
          *     A missing or empty `file` part is 422 `file` `required`; any other part is 422 `unknown_field`.
          *
          *     A file over the server's upload limit (`MAX_UPLOAD_BYTES`, 50 MiB by default) is 413
@@ -426,8 +426,10 @@ export interface paths {
          *
          *     The Document is created `queued`; its text is extracted and indexed in the background,
          *     so poll `getDocument` until `ready` or `failed`. A file that cannot be extracted (a
-         *     broken docx, or one unpacking past `MAX_UNZIPPED_BYTES`) ends `failed` with the reason
-         *     in `error`. The original is kept and served by `downloadDocumentFile`.
+         *     broken docx or PDF, one unpacking past `MAX_UNZIPPED_BYTES` or yielding more text than
+         *     `MAX_EXTRACTED_TEXT_BYTES`, a scanned PDF with no text layer since there is no OCR, or a
+         *     PDF that pdftotext cannot read within `PDFTOTEXT_TIMEOUT` and
+         *     `PDFTOTEXT_MAX_MEMORY_BYTES`) ends `failed` with the reason in `error`. The original is kept and served by `downloadDocumentFile`.
          */
         post: operations["uploadDocument"];
         delete?: never;

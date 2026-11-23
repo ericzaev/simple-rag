@@ -530,7 +530,7 @@
     "upload": {
       "pick": "Upload files",
       "title": "File upload",
-      "formats": "txt, md, html, csv, docx",
+      "formats": "txt, md, html, csv, docx, pdf",
       "hide": "Hide",
       "empty": "The file is empty",
       "outcome": {

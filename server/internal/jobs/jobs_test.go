@@ -10,6 +10,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/extract"
 	"rag-assistant/server/internal/jobs"
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/testkit"
@@ -33,7 +34,7 @@ func TestJobEnqueuedInTransactionIsWorkedInProcess(t *testing.T) {
 		SELECT 'old'::bytea, id, now() - interval '1 hour' FROM users UNION ALL
 		SELECT 'new'::bytea, id, now() + interval '1 hour' FROM users`)
 
-	kn, err := knowledge.New(pool, nil, nil, t.TempDir(), 1<<20) // the interrupted-indexing sweep runs on start
+	kn, err := knowledge.New(pool, nil, nil, t.TempDir(), extract.Limits{}) // the interrupted-indexing sweep runs on start
 	if err != nil {
 		t.Fatal(err)
 	}

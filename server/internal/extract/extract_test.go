@@ -3,11 +3,16 @@ package extract_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/encoding/charmap"
@@ -17,7 +22,7 @@ import (
 	"rag-assistant/server/internal/testkit"
 )
 
-const unzipLimit = 64 << 20
+var limits = extract.Limits{MaxUnzipped: 64 << 20, MaxText: 64 << 20, PDFTimeout: time.Minute, PDFMemory: 1 << 30}
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -29,6 +34,7 @@ func fixture(t *testing.T, name string) []byte {
 }
 
 func TestExtract_EachFormatGivesItsNormalizedText(t *testing.T) {
+	ctx := t.Context()
 	cp1251, _ := charmap.Windows1251.NewEncoder().String("Знак 2.1 «Главная дорога»")
 	utf16le, _ := unicode16.UTF16(unicode16.LittleEndian, unicode16.UseBOM).NewEncoder().Bytes([]byte("Знак 2.1 «Главная дорога»"))
 	utf16be, _ := unicode16.UTF16(unicode16.BigEndian, unicode16.UseBOM).NewEncoder().Bytes([]byte("Знак\n2.1"))
@@ -72,7 +78,7 @@ func TestExtract_EachFormatGivesItsNormalizedText(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := extract.Extract(c.file, c.data, unzipLimit)
+			got, err := extract.Extract(ctx, c.file, c.data, limits)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,8 +90,9 @@ func TestExtract_EachFormatGivesItsNormalizedText(t *testing.T) {
 }
 
 func TestExtract_PDDSignsDocxGivesCleanCyrillicText(t *testing.T) {
+	ctx := t.Context()
 	data := fixture(t, "pdd-signs.docx")
-	got, err := extract.Extract("pdd-signs.docx", data, unzipLimit)
+	got, err := extract.Extract(ctx, "pdd-signs.docx", data, limits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,36 +149,207 @@ func documentXML(t *testing.T, docx []byte) string {
 }
 
 func TestExtract_DocxUnpackingPastTheLimitFailsWithAReason(t *testing.T) {
+	ctx := t.Context()
 	bomb := testkit.Docx(t, `<w:p><w:r><w:t>`+strings.Repeat("a", 2<<20)+`</w:t></w:r></w:p>`)
 	if len(bomb) > 64<<10 {
 		t.Fatalf("the bomb should be small, is %d bytes", len(bomb))
 	}
-	_, err := extract.Extract("bomb.docx", bomb, 1<<20)
+	small := limits
+	small.MaxUnzipped = 1 << 20
+	_, err := extract.Extract(ctx, "bomb.docx", bomb, small)
 	if err == nil || !strings.Contains(err.Error(), "unpacks to more than 1048576 bytes") {
 		t.Errorf("want a zip bomb error naming the limit, got %v", err)
 	}
-	if _, err := extract.Extract("bomb.docx", bomb, 4<<20); err != nil {
+	small.MaxUnzipped = 4 << 20
+	if _, err := extract.Extract(ctx, "bomb.docx", bomb, small); err != nil {
 		t.Errorf("under a higher limit the same file extracts: %v", err)
 	}
 }
 
 func TestExtract_BrokenAndUnsupportedFilesFail(t *testing.T) {
-	if _, err := extract.Extract("broken.docx", []byte("not a zip"), unzipLimit); err == nil || !strings.Contains(err.Error(), "not a valid docx") {
+	ctx := t.Context()
+	if _, err := extract.Extract(ctx, "broken.docx", []byte("not a zip"), limits); err == nil || !strings.Contains(err.Error(), "not a valid docx") {
 		t.Errorf("broken docx: %v", err)
 	}
 	// UTF-16 without a BOM passes as UTF-8 full of NULs, which Postgres cannot store.
 	noBOM, _ := unicode16.UTF16(unicode16.LittleEndian, unicode16.IgnoreBOM).NewEncoder().Bytes([]byte("Sign 2.1"))
 	for name, data := range map[string][]byte{"nobom.txt": noBOM, "nul.csv": []byte("a,b\n1,\x002\n")} {
-		if _, err := extract.Extract(name, data, unzipLimit); err == nil || !strings.Contains(err.Error(), "NUL characters") {
+		if _, err := extract.Extract(ctx, name, data, limits); err == nil || !strings.Contains(err.Error(), "NUL characters") {
 			t.Errorf("%s: want a NUL error, got %v", name, err)
 		}
 	}
-	if _, err := extract.Extract("scan.pdf", []byte("%PDF-1.7"), unzipLimit); err == nil {
-		t.Error("pdf is not supported yet")
-	}
-	for name, want := range map[string]bool{"a.txt": true, "B.MD": true, "c.html": true, "c.htm": true, "d.csv": true, "e.docx": true, "f.pdf": false, "g.doc": false, "noext": false} {
+	for name, want := range map[string]bool{"a.txt": true, "B.MD": true, "c.html": true, "c.htm": true, "d.csv": true, "e.docx": true, "f.PDF": true, "g.doc": false, "noext": false} {
 		if extract.Supported(name) != want {
 			t.Errorf("Supported(%q) should be %v", name, want)
 		}
+	}
+}
+
+func TestExtract_PDFTextIsExtractedByPdftotextAndNormalized(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	ctx := t.Context()
+	cases := []struct{ name, file, want string }{
+		{"a text PDF keeps its lines; Latin ĸ in a Cyrillic word becomes к", "rules.pdf",
+			"Правила стоянки\nСтоянка запрещена ближе 5 м от перекрёстка. Знак 3.28 «Стоянка запрещена» действует до\n" +
+				"ближайшего перекрёстка.\nСкорость в жилой зоне — не более 20 км/ч.\nШтраф: 10 МРП."},
+		{"the header and the page-numbered footer repeated on every page are dropped", "regulation.pdf",
+			"Глава 1. Общие положения\nНастоящий регламент устанавливает порядок работы.\n\n" +
+				"Глава 2. Права\nРаботник имеет право на отпуск.\n\n" +
+				"Глава 3. Обязанности\nРаботник обязан соблюдать регламент."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := extract.Extract(ctx, c.file, fixture(t, c.file), limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Text != c.want {
+				t.Errorf("got:\n%s\n\nwant:\n%s", got.Text, c.want)
+			}
+		})
+	}
+}
+
+func TestExtract_PDFWithoutTextOrBrokenFailsWithAReason(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	ctx := t.Context()
+	_, err := extract.Extract(ctx, "scan.pdf", fixture(t, "scan.pdf"), limits)
+	if err == nil || !strings.Contains(err.Error(), "OCR is not supported") {
+		t.Errorf("a scanned PDF: want a no-OCR reason, got %v", err)
+	}
+	// A scan stamped with page numbers has a text layer; dropping them as footers leaves
+	// nothing, which indexing reports as such, not as a missing text layer.
+	if got, err := extract.Extract(ctx, "stamped.pdf", testkit.PDF(t, "1", "2", "3", "4"), limits); err != nil || got.Text != "" {
+		t.Errorf("a PDF of page numbers only: want empty text, got %q, %v", got.Text, err)
+	}
+	_, err = extract.Extract(ctx, "broken.pdf", []byte("%PDF-1.7 not really"), limits)
+	if err == nil || !strings.Contains(err.Error(), "not a valid PDF") {
+		t.Errorf("a broken PDF: want a reason, got %v", err)
+	}
+}
+
+func TestExtract_PageCountersAreDroppedAndNumberedHeadingsKept(t *testing.T) {
+	cases := []struct {
+		name  string
+		pages [][2]string // the first and the last line of each page
+		want  string
+	}{
+		{"headings numbered apart from the pages stay",
+			[][2]string{{"Статья 1.", "Знак 1.13"}, {"Статья 3.", "Знак 1.15"}, {"Статья 4.", "Знак 1.16"}, {"Статья 6.", "Знак 1.20"}},
+			"Статья 1.|Знак 1.13|Статья 3.|Знак 1.15|Статья 4.|Знак 1.16|Статья 6.|Знак 1.20"},
+		{"Страница N из 4 is dropped",
+			[][2]string{{"Введение", "Страница 1 из 4"}, {"Права", "Страница 2 из 4"}, {"Обязанности", "Страница 3 из 4"}, {"Ответственность", "Страница 4 из 4"}},
+			"Введение|Права|Обязанности|Ответственность"},
+		{"a bare page number counting from 5 is dropped",
+			[][2]string{{"Один", "5"}, {"Два", "6"}, {"Три", "7"}, {"Четыре", "8"}},
+			"Один|Два|Три|Четыре"},
+		{"- N - is dropped on the pages that have it",
+			[][2]string{{"Один", "- 1 -"}, {"Два", "- 2 -"}, {"Три", "- 3 -"}, {"Четыре", "Конец"}},
+			"Один|Два|Три|Четыре|Конец"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var b strings.Builder
+			for _, p := range c.pages {
+				fmt.Fprintf(&b, "%s\nТекст страницы.\n%s\n\f", p[0], p[1])
+			}
+			got, err := extract.Extract(t.Context(), "pages.txt", []byte(b.String()), limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var edges []string
+			for _, l := range strings.Split(got.Text, "\n") {
+				if l != "Текст страницы." && l != "" {
+					edges = append(edges, l)
+				}
+			}
+			if strings.Join(edges, "|") != c.want {
+				t.Errorf("got the edge lines %q, want %q", strings.Join(edges, "|"), c.want)
+			}
+		})
+	}
+}
+
+func TestExtract_AHeaderOnExactlyHalfThePagesIsDropped(t *testing.T) {
+	var b strings.Builder
+	for p := range 6 {
+		if p%2 == 0 {
+			b.WriteString("Регламент\n")
+		}
+		fmt.Fprintf(&b, "Пункт %c.\nТекст страницы.\n\f", 'А'+p) // pdftotext ends the last page with \f too
+	}
+	got, err := extract.Extract(t.Context(), "half.txt", []byte(b.String()), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.Text, "Регламент") || !strings.Contains(got.Text, "Пункт Е.") {
+		t.Errorf("a header on 3 of 6 pages is dropped, the body kept:\n%s", got.Text)
+	}
+}
+
+func TestExtract_HungPdftotextIsKilledOnTimeoutAndOnCancel(t *testing.T) {
+	t.Setenv("PATH", testkit.FakePdftotext(t, "exec sleep 30"))
+	pdf := fixture(t, "rules.pdf")
+
+	short := limits
+	short.PDFTimeout = 200 * time.Millisecond
+	start := time.Now()
+	_, err := extract.Extract(t.Context(), "hung.pdf", pdf, short)
+	if err == nil || !strings.Contains(err.Error(), "did not finish within 200ms") || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("want a permanent timeout reason naming the limit, got %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("the timeout should stop it quickly, took %v", d)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start = time.Now()
+	_, err = extract.Extract(ctx, "hung.pdf", pdf, limits)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled context is returned as such, so the job can be retried: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("cancelling should stop it quickly, took %v", d)
+	}
+}
+
+func TestExtract_PdftotextOutputPastTheTextLimitFails(t *testing.T) {
+	t.Setenv("PATH", testkit.FakePdftotext(t, "exec yes 'Знак 2.1'"))
+	small := limits
+	small.MaxText = 1 << 20
+	start := time.Now()
+	_, err := extract.Extract(t.Context(), "huge.pdf", fixture(t, "rules.pdf"), small)
+	if err == nil || !strings.Contains(err.Error(), "more than 1048576 bytes of text, the limit (MAX_EXTRACTED_TEXT_BYTES)") {
+		t.Errorf("want an output limit reason, got %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("the limit should stop it at once, took %v", d)
+	}
+	if _, err := extract.Extract(t.Context(), "big.txt", bytes.Repeat([]byte("a"), 1<<20+1), small); err == nil || !strings.Contains(err.Error(), "MAX_EXTRACTED_TEXT_BYTES") {
+		t.Errorf("the text limit holds for every format, got %v", err)
+	}
+}
+
+func TestExtract_PdftotextRunsUnderTheMemoryLimitAndACrashSaysSo(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Setenv("PATH", testkit.FakePdftotext(t, "ulimit -v")) // prints the limit it runs under, in KiB
+		got, err := extract.Extract(t.Context(), "limited.pdf", fixture(t, "rules.pdf"), limits)
+		if err != nil || got.Text != "1048576" {
+			t.Errorf("want pdftotext limited to 1 GiB of address space, got %q, %v", got.Text, err)
+		}
+	}
+	t.Setenv("PATH", testkit.FakePdftotext(t, "kill -ABRT $$")) // what poppler does when an allocation fails
+	_, err := extract.Extract(t.Context(), "complex.pdf", fixture(t, "rules.pdf"), limits)
+	if err == nil || !strings.Contains(err.Error(), "too complex for the memory limit (PDFTOTEXT_MAX_MEMORY_BYTES)") {
+		t.Errorf("want a memory reason, got %v", err)
+	}
+}
+
+func TestExtract_MissingPdftotextFailsWithAReason(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := extract.Extract(t.Context(), "rules.pdf", fixture(t, "rules.pdf"), limits)
+	if err == nil || !strings.Contains(err.Error(), "pdftotext (poppler-utils) is not installed on the server") {
+		t.Errorf("want an Admin-readable reason, got %v", err)
 	}
 }

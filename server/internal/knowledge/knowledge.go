@@ -24,6 +24,7 @@ import (
 
 	"rag-assistant/server/internal/chunk"
 	"rag-assistant/server/internal/db"
+	"rag-assistant/server/internal/extract"
 	"rag-assistant/server/internal/provider"
 	"rag-assistant/server/internal/vector"
 )
@@ -120,23 +121,23 @@ type ValidationError struct{ Fields []FieldError }
 func (e ValidationError) Error() string { return fmt.Sprintf("%d invalid fields", len(e.Fields)) }
 
 type Service struct {
-	pool        *pgxpool.Pool
-	q           *db.Queries
-	providers   *provider.Service
-	vectors     *vector.Client
-	queue       *river.Client[pgx.Tx] // insert-only; the jobs package runs the workers
-	files       string                // root of the files volume
-	maxUnzipped int64                 // what a zip-based upload may unpack to
+	pool      *pgxpool.Pool
+	q         *db.Queries
+	providers *provider.Service
+	vectors   *vector.Client
+	queue     *river.Client[pgx.Tx] // insert-only; the jobs package runs the workers
+	files     string                // root of the files volume
+	limits    extract.Limits        // what extracting one upload may cost
 }
 
-// New takes the root of the files volume, where uploaded originals are kept, and the most
-// a zip-based upload may unpack to during extraction.
-func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client, files string, maxUnzipped int64) (*Service, error) {
+// New takes the root of the files volume, where uploaded originals are kept, and the limits
+// of extracting their text.
+func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client, files string, limits extract.Limits) (*Service, error) {
 	queue, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
 	if err != nil {
 		return nil, fmt.Errorf("creating river insert client: %w", err)
 	}
-	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue, files: files, maxUnzipped: maxUnzipped}, nil
+	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue, files: files, limits: limits}, nil
 }
 
 // IndexDocumentArgs (re)indexes one Document. Re-running it is safe.
@@ -549,7 +550,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID) error {
 	}
 	text := doc.Text
 	if doc.FileName != nil {
-		if text, err = s.extract(doc.KbID, id, *doc.FileName); err != nil {
+		if text, err = s.extract(ctx, doc.KbID, id, *doc.FileName); err != nil {
 			return err
 		}
 	}
