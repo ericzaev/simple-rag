@@ -15,7 +15,9 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
+	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/chat"
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
@@ -30,6 +32,8 @@ type Deps struct {
 	Auth         *auth.Service
 	Providers    *provider.Service
 	Knowledge    *knowledge.Service
+	Apps         *apps.Service
+	Chat         *chat.Service
 	SPA          fs.FS // must hold index.html
 	CookieSecure bool
 }
@@ -45,7 +49,7 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 
-	s := &server{auth: d.Auth, providers: d.Providers, knowledge: d.Knowledge, cookieSecure: d.CookieSecure}
+	s := &server{auth: d.Auth, providers: d.Providers, knowledge: d.Knowledge, apps: d.Apps, chat: d.Chat, cookieSecure: d.CookieSecure}
 	strict := NewStrictHandlerWithOptions(s, nil, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 		ResponseErrorHandlerFunc: writeError,
@@ -90,6 +94,8 @@ type server struct {
 	auth         *auth.Service
 	providers    *provider.Service
 	knowledge    *knowledge.Service
+	apps         *apps.Service
+	chat         *chat.Service
 	cookieSecure bool
 }
 

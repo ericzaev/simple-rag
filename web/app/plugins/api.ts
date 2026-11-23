@@ -23,7 +23,8 @@ export default defineNuxtPlugin((nuxtApp) => {
       useUser().value = null
       await nuxtApp.runWithContext(() => navigateTo('/login'))
     },
-    onError() {
+    onError({ error }) {
+      if (error instanceof DOMException && error.name === 'AbortError') return // the caller aborted on purpose (Preview Stop)
       nuxtApp.runWithContext(() => nuxtApp.vueApp.runWithContext(() => useToast().add({ color: 'error', title: nuxtApp.$i18n.t('errors.network') })))
     },
   })

@@ -311,6 +311,8 @@ const listModelUsages = `-- name: ListModelUsages :many
 SELECT u.model_id::uuid AS model_id, u.kind::text AS kind, u.id::uuid AS id, u.name::text AS name
 FROM (
     SELECT embedding_model_id AS model_id, 'knowledge_base' AS kind, id, name FROM knowledge_bases
+    UNION ALL
+    SELECT chat_model_id, 'app', id, name FROM apps
 ) AS u
 WHERE u.model_id = ANY ($1::uuid[])
 ORDER BY u.kind, u.name

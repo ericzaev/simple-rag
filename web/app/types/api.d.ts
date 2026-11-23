@@ -436,6 +436,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Apps, oldest first */
+        get: operations["listApps"];
+        put?: never;
+        /**
+         * Create an App
+         * @description `chat_model_id` must name a chat Model (422 `invalid_option` for an unknown id,
+         *     `not_applicable` for another type). Every id in `knowledge_base_ids` must name a
+         *     Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`). 409 `name_taken`
+         *     with `existing_id`.
+         */
+        post: operations["createApp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get an App */
+        get: operations["getApp"];
+        /**
+         * Replace an App's settings, including its attached Knowledge Bases
+         * @description Same rules and errors as `createApp`.
+         */
+        put: operations["updateApp"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the App a question in the Preview and stream the answer (SSE)
+         * @description Embeds the question, searches the App's Knowledge Bases (each with its own score
+         *     threshold) and streams the chat Model's answer as Server-Sent Events. Read it with
+         *     `fetch` and a ReadableStream: EventSource cannot POST. Each question starts a new
+         *     Preview Conversation, which never appears in the logs.
+         *
+         *     Failures before the stream starts are ordinary JSON errors: 404 for an unknown App,
+         *     502 `upstream_error` when the question cannot be embedded. Once the response is 200,
+         *     events arrive in this order, each as `event: <name>` plus one `data:` line of JSON:
+         *
+         *     - `start` (ChatStartEvent): the ids of the Conversation and of the answer Message.
+         *     - `message` (ChatMessageEvent), zero or more: the next piece of the answer text.
+         *     - then exactly one of
+         *       - `message_end` (ChatMessageEndEvent): the answer is complete; citations, usage and the Preview trace.
+         *       - `error` (ChatErrorEvent): the chat Model failed mid-answer; the partial answer is saved with `interrupted`.
+         *
+         *     When nothing passes the threshold, the App's `not_found_reply` arrives as one `message`,
+         *     no chat call is made, and `message_end` has `no_context: true`. Closing the stream cancels the
+         *     chat Model's request; the partial answer is saved with `interrupted: true` (see
+         *     `getConversation`).
+         */
+        post: operations["previewApp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get one of your own Conversations with its Messages, oldest first
+         * @description Another User's Conversation is 404.
+         */
+        get: operations["getConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -757,6 +860,161 @@ export interface components {
             items: components["schemas"]["Chunk"][];
             /** @description Absent on the last page. */
             next_cursor?: number;
+        };
+        AppInput: {
+            /** @description Trimmed; must be unique. */
+            name: string;
+            /** @default  */
+            description: string;
+            /**
+             * @description The Admin's instructions, placed before fixed rules the server always adds: answer only
+             *     from the context, cite as [n], say when the answer is not there, never count or total
+             *     across documents, answer in the question's language.
+             * @default
+             */
+            system_prompt: string;
+            /** Format: uuid */
+            chat_model_id: string;
+            /** Format: float */
+            temperature: number;
+            /** @description Most tokens in one answer. */
+            max_tokens: number;
+            /** @description How many earlier Messages of a Conversation go to the chat Model (used from ticket 06 on). */
+            history_window: number;
+            /** @description Most Chunks put into the context. */
+            top_k: number;
+            /** @description Sent as the answer, with no chat call, when no Chunk passes the score threshold. */
+            not_found_reply: string;
+            /** @description The attached Knowledge Bases. PUT replaces the whole set. */
+            knowledge_base_ids: string[];
+        };
+        App: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            description: string;
+            system_prompt: string;
+            /** Format: uuid */
+            chat_model_id: string;
+            /** Format: float */
+            temperature: number;
+            max_tokens: number;
+            history_window: number;
+            top_k: number;
+            not_found_reply: string;
+            /** @description Oldest Knowledge Base first. */
+            knowledge_base_ids: string[];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AppList: {
+            items: components["schemas"]["App"][];
+        };
+        PreviewQuestion: {
+            question: string;
+        };
+        /** @description A Chunk retrieval found. `n` is its number in the context, which the answer cites as `[n]`. */
+        RetrievedChunk: {
+            n: number;
+            /** Format: uuid */
+            chunk_id: string;
+            /** Format: uuid */
+            document_id: string;
+            document_title: string;
+            /** Format: uuid */
+            knowledge_base_id: string;
+            text: string;
+            /**
+             * Format: float
+             * @description Cosine similarity to the question, 0..1; at least the Knowledge Base's score threshold.
+             */
+            score: number;
+        };
+        TokenUsage: {
+            prompt_tokens: number;
+            completion_tokens: number;
+            total_tokens: number;
+        };
+        /** @description How the Preview answer was produced. */
+        PreviewTrace: {
+            /** @description Every retrieved Chunk, best first, as put into the context. Empty when nothing passed the threshold. */
+            chunks: components["schemas"]["RetrievedChunk"][];
+            /** @description Embedding the question, searching and checking the hits. */
+            retrieval_ms: number;
+            /** @description The chat Model's answer, until its last token; 0 with no chat call. */
+            generation_ms: number;
+        };
+        /** @description SSE `start`, the first event. */
+        ChatStartEvent: {
+            /** Format: uuid */
+            conversation_id: string;
+            /**
+             * Format: uuid
+             * @description The answer Message's id; it is saved once the answer ends, even when cut short.
+             */
+            message_id: string;
+        };
+        /** @description SSE `message`, the next piece of the answer. Append the pieces in order. */
+        ChatMessageEvent: {
+            text: string;
+        };
+        /** @description SSE `message_end`, the last event of a complete answer. */
+        ChatMessageEndEvent: {
+            /** Format: uuid */
+            conversation_id: string;
+            /** Format: uuid */
+            message_id: string;
+            /** @description The whole answer text; render this rather than the joined `message` pieces. */
+            answer: string;
+            /** @description The Chunks the answer cites as `[n]`, in order of first citation. */
+            citations: components["schemas"]["RetrievedChunk"][];
+            /** @description Null when the chat Model does not report streamed usage, or no chat call was made. */
+            usage: components["schemas"]["TokenUsage"] | null;
+            /** @description Nothing passed the threshold, so the answer is the App's `not_found_reply`. */
+            no_context: boolean;
+            trace?: components["schemas"]["PreviewTrace"];
+        };
+        /**
+         * @description SSE `error`, the last event when the answer failed part-way; the partial answer is saved
+         *     with `interrupted`. `code` and `message` follow the same mapping as the `Error` body.
+         */
+        ChatErrorEvent: {
+            /** Format: uuid */
+            conversation_id: string;
+            /** Format: uuid */
+            message_id: string;
+            /** @description A code from `Error`, in practice `upstream_error` (the chat Model failed) or `internal`. */
+            code: string;
+            message: string;
+            /** @description Quote it when reporting an `internal` error. */
+            request_id: string;
+        };
+        /** @enum {string} */
+        MessageRole: "question" | "answer";
+        Message: {
+            /** Format: uuid */
+            id: string;
+            role: components["schemas"]["MessageRole"];
+            content: string;
+            /** @description The answer stopped early (the stream was closed or the chat Model failed); `content` is the partial answer. */
+            interrupted: boolean;
+            /** @description The answer is the App's `not_found_reply`, given without a chat call. */
+            no_context: boolean;
+            /** Format: date-time */
+            created_at: string;
+        };
+        Conversation: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            app_id: string;
+            /** @description A Preview Conversation, which never appears in the logs. */
+            preview: boolean;
+            /** Format: date-time */
+            created_at: string;
+            messages: components["schemas"]["Message"][];
         };
         ValidationErrors: {
             errors: components["schemas"]["FieldError"][];
@@ -1578,6 +1836,162 @@ export interface operations {
             };
             404: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listApps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppInput"];
+            };
+        };
+        responses: {
+            /** @description App created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppInput"];
+            };
+        };
+        responses: {
+            /** @description The updated App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    previewApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewQuestion"];
+            };
+        };
+        responses: {
+            /** @description The answer as an SSE stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Conversation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

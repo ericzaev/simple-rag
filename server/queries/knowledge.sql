@@ -79,3 +79,15 @@ WHERE document_id = sqlc.arg(document_id)
   AND (sqlc.narg(cursor)::int IS NULL OR position > sqlc.narg(cursor)::int)
 ORDER BY position
 LIMIT sqlc.arg(lim);
+
+-- name: ListSearchSettings :many
+SELECT id, embedding_model_id, score_threshold FROM knowledge_bases
+WHERE id = ANY (sqlc.arg(ids)::uuid[])
+ORDER BY id;
+
+-- The given Chunks that still exist and belong to a ready Document: a search hit whose
+-- Chunk was deleted, or whose Document is not ready, is dropped.
+-- name: ListReadyChunks :many
+SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id
+FROM chunks c JOIN documents d ON d.id = c.document_id
+WHERE c.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready';

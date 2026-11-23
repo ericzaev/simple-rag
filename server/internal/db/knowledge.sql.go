@@ -356,6 +356,80 @@ func (q *Queries) ListKnowledgeBases(ctx context.Context) ([]ListKnowledgeBasesR
 	return items, nil
 }
 
+const listReadyChunks = `-- name: ListReadyChunks :many
+SELECT c.id, c.text, c.document_id, d.title AS document_title, d.kb_id
+FROM chunks c JOIN documents d ON d.id = c.document_id
+WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready'
+`
+
+type ListReadyChunksRow struct {
+	ID            uuid.UUID
+	Text          string
+	DocumentID    uuid.UUID
+	DocumentTitle string
+	KbID          uuid.UUID
+}
+
+// The given Chunks that still exist and belong to a ready Document: a search hit whose
+// Chunk was deleted, or whose Document is not ready, is dropped.
+func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListReadyChunksRow, error) {
+	rows, err := q.db.Query(ctx, listReadyChunks, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReadyChunksRow
+	for rows.Next() {
+		var i ListReadyChunksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Text,
+			&i.DocumentID,
+			&i.DocumentTitle,
+			&i.KbID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSearchSettings = `-- name: ListSearchSettings :many
+SELECT id, embedding_model_id, score_threshold FROM knowledge_bases
+WHERE id = ANY ($1::uuid[])
+ORDER BY id
+`
+
+type ListSearchSettingsRow struct {
+	ID               uuid.UUID
+	EmbeddingModelID uuid.UUID
+	ScoreThreshold   float32
+}
+
+func (q *Queries) ListSearchSettings(ctx context.Context, ids []uuid.UUID) ([]ListSearchSettingsRow, error) {
+	rows, err := q.db.Query(ctx, listSearchSettings, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSearchSettingsRow
+	for rows.Next() {
+		var i ListSearchSettingsRow
+		if err := rows.Scan(&i.ID, &i.EmbeddingModelID, &i.ScoreThreshold); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const startIndexing = `-- name: StartIndexing :one
 UPDATE documents d SET status = 'indexing', error = NULL, updated_at = now()
 FROM knowledge_bases kb

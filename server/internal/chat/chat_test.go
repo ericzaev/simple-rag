@@ -1,0 +1,373 @@
+package chat_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"rag-assistant/server/internal/httpapi"
+	"rag-assistant/server/internal/testkit"
+)
+
+func TestMain(m *testing.M) { testkit.Main(m) }
+
+type client struct {
+	t   *testing.T
+	app *testkit.App
+	c   *http.Client
+}
+
+func newAdmin(t *testing.T) client {
+	t.Helper()
+	app := testkit.NewApp(t)
+	return client{t, app, app.SetupAdmin(t)}
+}
+
+func (c client) must(want int, method, path string, body any) []byte {
+	c.t.Helper()
+	res, b := c.app.Call(c.t, c.c, method, path, body)
+	if res.StatusCode != want {
+		c.t.Fatalf("%s %s: want %d, got %d %s", method, path, want, res.StatusCode, b)
+	}
+	return b
+}
+
+const (
+	payment  = "Срок оплаты по договору поставки составляет 30 банковских дней."
+	services = "Срок оплаты по договору услуг составляет 10 дней после акта."
+	sign     = "Дорожный знак 1.13 обозначает крутой спуск."
+	question = "Какой срок оплаты по договору поставки?"
+)
+
+type world struct {
+	client
+	kbID   uuid.UUID
+	appID  uuid.UUID
+	embID  uuid.UUID
+	chatID uuid.UUID
+	docs   map[string]uuid.UUID // by text
+}
+
+// newWorld is an Admin with a Knowledge Base holding texts, all ready, and an App on it.
+// streamUsage sets the chat Model's capability flag.
+func newWorld(t *testing.T, streamUsage bool, texts ...string) world {
+	t.Helper()
+	w := world{client: newAdmin(t), docs: map[string]uuid.UUID{}}
+	p := testkit.Decode[httpapi.Provider](t, w.must(http.StatusCreated, "POST", "/api/providers", map[string]any{"name": "Fake", "base_url": w.app.OpenAI.URL}))
+	models := "/api/providers/" + p.Id.String() + "/models"
+	emb := testkit.Decode[httpapi.Model](t, w.must(http.StatusCreated, "POST", models, map[string]any{"name": "fake-embedding", "type": "embedding"}))
+	chat := testkit.Decode[httpapi.Model](t, w.must(http.StatusCreated, "POST", models, map[string]any{"name": "fake-chat", "type": "chat", "stream_usage": streamUsage}))
+	w.embID, w.chatID = emb.Id, chat.Id
+	w.kbID = w.addKB("Договоры", 0.4, texts...)
+	w.appID = testkit.Decode[httpapi.App](t, w.must(http.StatusCreated, "POST", "/api/apps", map[string]any{
+		"name": "Юрбот", "system_prompt": "Ты — юридический ассистент компании.", "chat_model_id": chat.Id,
+		"temperature": 0.3, "max_tokens": 700, "history_window": 6, "top_k": 3,
+		"not_found_reply": "В документах нет ответа на этот вопрос.", "knowledge_base_ids": []uuid.UUID{w.kbID},
+	})).Id
+	return w
+}
+
+// addKB creates a Knowledge Base holding texts, titled "Документ 1", "Документ 2"…, all ready.
+func (w world) addKB(name string, threshold float64, texts ...string) uuid.UUID {
+	w.t.Helper()
+	kbID := testkit.Decode[httpapi.KnowledgeBase](w.t, w.must(http.StatusCreated, "POST", "/api/knowledge-bases", map[string]any{
+		"name": name, "embedding_model_id": w.embID, "chunk_size": 200, "chunk_overlap": 0, "separator": "paragraph", "score_threshold": threshold,
+	})).Id
+	for i, text := range texts {
+		d := testkit.Decode[httpapi.Document](w.t, w.must(http.StatusAccepted, "POST", "/api/knowledge-bases/"+kbID.String()+"/documents",
+			map[string]any{"title": fmt.Sprintf("Документ %d", i+1), "text": text}))
+		w.docs[text] = d.Id
+		testkit.Eventually(w.t, "Document ready", func() bool {
+			return testkit.Decode[httpapi.Document](w.t, w.must(http.StatusOK, "GET", "/api/documents/"+d.Id.String(), nil)).Status == httpapi.Ready
+		})
+	}
+	return kbID
+}
+
+func (w world) preview(q string) *http.Response {
+	w.t.Helper()
+	res := w.app.Open(w.t, w.c, "POST", "/api/apps/"+w.appID.String()+"/preview", map[string]string{"question": q})
+	w.t.Cleanup(func() { res.Body.Close() })
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		b, _ := io.ReadAll(res.Body)
+		w.t.Fatalf("preview: want 200 text/event-stream, got %d %s %s", res.StatusCode, res.Header.Get("Content-Type"), b)
+	}
+	return res
+}
+
+// answer is a whole Preview stream, checked for shape: start, deltas, then one end or error.
+type answer struct {
+	start  httpapi.ChatStartEvent
+	deltas string
+	end    *httpapi.ChatMessageEndEvent
+	err    *httpapi.ChatErrorEvent
+}
+
+func (w world) ask(q string) answer {
+	w.t.Helper()
+	evs := testkit.NewSSE(w.preview(q).Body).All(w.t)
+	if len(evs) < 2 || evs[0].Name != "start" {
+		w.t.Fatalf("want start first and a last event, got %+v", evs)
+	}
+	var a answer
+	a.start = testkit.Decode[httpapi.ChatStartEvent](w.t, evs[0].Data)
+	for _, ev := range evs[1 : len(evs)-1] {
+		if ev.Name != "message" {
+			w.t.Fatalf("want only message events between start and the last event, got %s", ev.Name)
+		}
+		a.deltas += testkit.Decode[httpapi.ChatMessageEvent](w.t, ev.Data).Text
+	}
+	switch last := evs[len(evs)-1]; last.Name {
+	case "message_end":
+		e := testkit.Decode[httpapi.ChatMessageEndEvent](w.t, last.Data)
+		a.end = &e
+	case "error":
+		e := testkit.Decode[httpapi.ChatErrorEvent](w.t, last.Data)
+		a.err = &e
+	default:
+		w.t.Fatalf("want message_end or error last, got %s %s", last.Name, last.Data)
+	}
+	return a
+}
+
+func (w world) conversation(id uuid.UUID) httpapi.Conversation {
+	w.t.Helper()
+	return testkit.Decode[httpapi.Conversation](w.t, w.must(http.StatusOK, "GET", "/api/conversations/"+id.String(), nil))
+}
+
+func TestPreview_StreamsACitedAnswerFromTheChunksThatPassTheThreshold(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true, payment, sign)
+	const reply = "Оплата — в течение 30 банковских дней [1]."
+	w.app.OpenAI.ScriptChat(reply)
+
+	a := w.ask(question)
+	if a.end == nil {
+		t.Fatalf("want an end event, got error %+v", a.err)
+	}
+	if a.deltas != reply || a.end.Answer != reply {
+		t.Errorf("want the reply streamed and repeated in end, got deltas %q end %q", a.deltas, a.end.Answer)
+	}
+	if a.end.MessageId != a.start.MessageId || a.end.ConversationId != a.start.ConversationId {
+		t.Errorf("end must name the Message and Conversation start announced: %+v %+v", a.start, a.end)
+	}
+	if a.end.NoContext || a.end.Usage == nil || a.end.Usage.TotalTokens == 0 {
+		t.Errorf("want context and the streamed usage, got %+v", a.end)
+	}
+	if len(a.end.Citations) != 1 {
+		t.Fatalf("want one citation, got %+v", a.end.Citations)
+	}
+	c := a.end.Citations[0]
+	if c.N != 1 || c.DocumentTitle != "Документ 1" || c.Text != payment || c.DocumentId != w.docs[payment] || c.KnowledgeBaseId != w.kbID || c.Score < 0.4 || c.Score > 1 {
+		t.Errorf("citation should carry the payment Chunk with its title and score: %+v", c)
+	}
+	tr := a.end.Trace
+	if tr == nil || len(tr.Chunks) != 1 || tr.Chunks[0] != c || tr.RetrievalMs < 0 || tr.GenerationMs < 0 {
+		t.Errorf("the trace should hold only the Chunk above the threshold, with timing: %+v", tr)
+	}
+
+	conv := w.conversation(a.start.ConversationId)
+	if !conv.Preview || conv.AppId != w.appID || len(conv.Messages) != 2 ||
+		conv.Messages[0].Role != httpapi.Question || conv.Messages[0].Content != question ||
+		conv.Messages[1].Id != a.end.MessageId || conv.Messages[1].Role != httpapi.Answer || conv.Messages[1].Content != reply ||
+		conv.Messages[1].Interrupted || conv.Messages[1].NoContext {
+		t.Errorf("the Preview Conversation should hold the question and the answer: %+v", conv)
+	}
+
+	// Only the Admin who asked sees the Conversation, and Preview needs a session.
+	other := w.app.Client()
+	if res, b := w.app.Call(t, other, "POST", "/api/apps/"+w.appID.String()+"/preview", map[string]string{"question": question}); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("preview without a session: want 401, got %d %s", res.StatusCode, b)
+	}
+}
+
+func TestPreview_EndsWithNullUsageWhenTheModelCannotStreamIt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment)
+	w.app.OpenAI.DisableStreamUsage()
+	w.app.OpenAI.ScriptChat("30 банковских дней [1].")
+	a := w.ask(question)
+	if a.end == nil || a.end.Usage != nil || a.end.Answer != "30 банковских дней [1]." {
+		t.Errorf("want an end with null usage, got %+v %+v", a.end, a.err)
+	}
+}
+
+func TestPreview_PromptKeepsTheModelToTheContextAndTheQuestionsLanguage(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment)
+	w.app.OpenAI.ScriptChat("30 дней [1].")
+	w.ask(question)
+
+	reqs := w.app.OpenAI.ChatRequests()
+	if len(reqs) != 1 {
+		t.Fatalf("want one chat call, got %d", len(reqs))
+	}
+	var req struct {
+		Temperature *float64 `json:"temperature"`
+		MaxTokens   *int     `json:"max_tokens"`
+		Messages    []struct{ Role, Content string }
+	}
+	if err := json.Unmarshal(reqs[0], &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Temperature == nil || *req.Temperature < 0.29 || *req.Temperature > 0.31 || req.MaxTokens == nil || *req.MaxTokens != 700 {
+		t.Errorf("want the App's temperature and max tokens sent, got %s", reqs[0])
+	}
+	if n := len(req.Messages); n < 2 || req.Messages[n-1].Role != "user" || req.Messages[n-1].Content != question {
+		t.Fatalf("the prompt must end with the question as the user's message: %s", reqs[0])
+	}
+	system := strings.ToLower(req.Messages[0].Content)
+	for _, want := range []string{
+		"ты — юридический ассистент компании.", // the App's own prompt
+		"only from the context", "[n]", "count", "total", "language of the question",
+		"[1] документ 1", strings.ToLower(payment), // the context, numbered, with titles
+	} {
+		if req.Messages[0].Role != "system" || !strings.Contains(system, want) {
+			t.Errorf("the system message should contain %q:\n%s", want, req.Messages[0].Content)
+		}
+	}
+}
+
+func TestPreview_WhenNothingPassesTheThresholdRepliesWithTheNotFoundTextWithoutAChatCall(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true, payment)
+	a := w.ask("Как приготовить борщ?")
+	if a.end == nil || !a.end.NoContext || a.deltas != "В документах нет ответа на этот вопрос." || a.end.Answer != a.deltas ||
+		len(a.end.Citations) != 0 || a.end.Usage != nil || a.end.Trace == nil || len(a.end.Trace.Chunks) != 0 {
+		t.Errorf("want the not-found reply with no_context and no citations, got %q %+v %+v", a.deltas, a.end, a.err)
+	}
+	if n := len(w.app.OpenAI.ChatRequests()); n != 0 {
+		t.Errorf("want no chat call, got %d", n)
+	}
+	if m := w.conversation(a.start.ConversationId).Messages; len(m) != 2 || !m[1].NoContext || m[1].Content != a.deltas {
+		t.Errorf("the answer should be saved flagged no_context: %+v", m)
+	}
+}
+
+func TestPreview_RetrievalDropsHitsWithoutAChunkOfAReadyDocument(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment, services)
+	ctx := context.Background()
+
+	// A Document that failed after its Chunks and vectors were written.
+	conn, err := pgx.Connect(ctx, w.app.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `UPDATE documents SET status = 'failed', error = 'planted' WHERE id = $1`, w.docs[services]); err != nil {
+		t.Fatal(err)
+	}
+	// A vector left behind with no Chunk row, matching the question exactly.
+	orphan, _ := json.Marshal(map[string]any{"points": []any{map[string]any{
+		"id": uuid.New(), "vector": testkit.Embed(question, testkit.EmbeddingDim),
+		"payload": map[string]any{"kb_id": w.kbID, "document_id": uuid.New(), "chunk_id": uuid.New(), "enabled": true},
+	}}})
+	req, _ := http.NewRequest("PUT", w.app.QdrantURL+"/collections/kb_"+w.kbID.String()+"/points?wait=true", bytes.NewReader(orphan))
+	req.Header.Set("Content-Type", "application/json")
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("planting an orphan point: %v %+v", err, res)
+	}
+
+	w.app.OpenAI.ScriptChat("30 банковских дней [1].")
+	a := w.ask(question)
+	if a.end == nil || a.end.Trace == nil || len(a.end.Trace.Chunks) != 1 || a.end.Trace.Chunks[0].DocumentId != w.docs[payment] {
+		t.Errorf("only the ready Document's Chunk should be retrieved, got %+v", a.end)
+	}
+}
+
+func TestPreview_ClosingTheStreamCancelsTheChatRequestAndSavesThePartialAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment)
+	abandoned := w.app.OpenAI.Stall("/v1/chat/completions") // after its first delta
+	w.app.OpenAI.ScriptChat("Оплата в течение 30 банковских дней [1].")
+
+	res := w.preview(question)
+	sse := testkit.NewSSE(res.Body)
+	start, err := sse.Next()
+	if err != nil || start.Name != "start" {
+		t.Fatalf("want start, got %+v %v", start, err)
+	}
+	delta, err := sse.Next()
+	if err != nil || delta.Name != "message" {
+		t.Fatalf("want a message, got %+v %v", delta, err)
+	}
+	res.Body.Close()
+
+	select {
+	case path := <-abandoned:
+		if path != "/v1/chat/completions" {
+			t.Errorf("want the chat request cancelled, got %s", path)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the chat request was not cancelled after the stream closed")
+	}
+	conv := testkit.Decode[httpapi.ChatStartEvent](t, start.Data).ConversationId
+	var m []httpapi.Message
+	testkit.Eventually(t, "the partial answer saved", func() bool {
+		m = w.conversation(conv).Messages
+		return len(m) == 2
+	})
+	if !m[1].Interrupted || m[1].Content != testkit.Decode[httpapi.ChatMessageEvent](t, delta.Data).Text {
+		t.Errorf("want the partial answer saved and flagged interrupted, got %+v", m[1])
+	}
+}
+
+func TestPreview_AChatModelFailingMidAnswerEndsWithAnErrorAndSavesThePartialAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment)
+	w.app.OpenAI.FailStreams("the model ran out of memory")
+	w.app.OpenAI.ScriptChat("Оплата в течение 30 дней [1].")
+	a := w.ask(question)
+	if a.err == nil || a.err.Code != "upstream_error" || !strings.Contains(a.err.Message, "out of memory") || a.err.MessageId != a.start.MessageId || a.err.RequestId == "" {
+		t.Fatalf("want an upstream_error event, got %+v %+v", a.err, a.end)
+	}
+	if m := w.conversation(a.start.ConversationId).Messages; len(m) != 2 || !m[1].Interrupted || m[1].Content != a.deltas || a.deltas == "" {
+		t.Errorf("want the partial answer saved and flagged, got %+v (deltas %q)", m, a.deltas)
+	}
+}
+
+func TestPreview_KnowledgeBasesAreMergedByRankNotByRawScore(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment, services)
+	// Scores below the first Knowledge Base's second hit, but first in its own Knowledge Base.
+	const rent = "Срок оплаты аренды — один месяц."
+	rentKB := w.addKB("Аренда", 0.2, rent)
+	w.must(http.StatusOK, "PUT", "/api/apps/"+w.appID.String(), map[string]any{
+		"name": "Юрбот", "chat_model_id": w.chatID, "temperature": 0.3, "max_tokens": 700, "history_window": 6, "top_k": 3,
+		"not_found_reply": "В документах нет ответа на этот вопрос.", "knowledge_base_ids": []uuid.UUID{w.kbID, rentKB},
+	})
+	w.app.OpenAI.ScriptChat("30 банковских дней [1].")
+
+	a := w.ask(question)
+	if a.end == nil || a.end.Trace == nil {
+		t.Fatalf("want an end with a trace, got %+v", a.err)
+	}
+	var got []uuid.UUID
+	for _, c := range a.end.Trace.Chunks {
+		got = append(got, c.DocumentId)
+	}
+	byScore := a.end.Trace.Chunks
+	if len(byScore) != 3 || !(byScore[0].Score > byScore[2].Score && byScore[2].Score > byScore[1].Score) {
+		t.Fatalf("the fixture needs rent to score between the two contract Chunks, got %+v", byScore)
+	}
+	want := []uuid.UUID{w.docs[payment], w.docs[rent], w.docs[services]} // each Knowledge Base's best first, then the rest
+	if !slices.Equal(got, want) {
+		t.Errorf("want Chunks ordered by rank across Knowledge Bases %v, got %v", want, got)
+	}
+	for i, c := range a.end.Trace.Chunks {
+		if c.N != i+1 {
+			t.Errorf("Chunks are numbered in context order, got %+v", a.end.Trace.Chunks)
+		}
+	}
+}

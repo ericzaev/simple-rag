@@ -768,6 +768,159 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/apps:
+    get:
+      operationId: listApps
+      summary: List Apps, oldest first
+      responses:
+        '200':
+          description: Every App
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppList'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createApp
+      summary: Create an App
+      description: |
+        `chat_model_id` must name a chat Model (422 `invalid_option` for an unknown id,
+        `not_applicable` for another type). Every id in `knowledge_base_ids` must name a
+        Knowledge Base (422 `invalid_option` on `knowledge_base_ids.<index>`). 409 `name_taken`
+        with `existing_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppInput'
+      responses:
+        '201':
+          description: App created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/apps/{id}:
+    get:
+      operationId: getApp
+      summary: Get an App
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The App
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: updateApp
+      summary: Replace an App's settings, including its attached Knowledge Bases
+      description: Same rules and errors as `createApp`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppInput'
+      responses:
+        '200':
+          description: The updated App
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/apps/{id}/preview:
+    post:
+      operationId: previewApp
+      summary: Ask the App a question in the Preview and stream the answer (SSE)
+      description: |
+        Embeds the question, searches the App's Knowledge Bases (each with its own score
+        threshold) and streams the chat Model's answer as Server-Sent Events. Read it with
+        `fetch` and a ReadableStream: EventSource cannot POST. Each question starts a new
+        Preview Conversation, which never appears in the logs.
+
+        Failures before the stream starts are ordinary JSON errors: 404 for an unknown App,
+        502 `upstream_error` when the question cannot be embedded. Once the response is 200,
+        events arrive in this order, each as `event: <name>` plus one `data:` line of JSON:
+
+        - `start` (ChatStartEvent): the ids of the Conversation and of the answer Message.
+        - `message` (ChatMessageEvent), zero or more: the next piece of the answer text.
+        - then exactly one of
+          - `message_end` (ChatMessageEndEvent): the answer is complete; citations, usage and the Preview trace.
+          - `error` (ChatErrorEvent): the chat Model failed mid-answer; the partial answer is saved with `interrupted`.
+
+        When nothing passes the threshold, the App's `not_found_reply` arrives as one `message`,
+        no chat call is made, and `message_end` has `no_context: true`. Closing the stream cancels the
+        chat Model's request; the partial answer is saved with `interrupted: true` (see
+        `getConversation`).
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewQuestion'
+      responses:
+        '200':
+          description: The answer as an SSE stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '502':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/conversations/{id}:
+    get:
+      operationId: getConversation
+      summary: Get one of your own Conversations with its Messages, oldest first
+      description: Another User's Conversation is 404.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The Conversation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
 components:
   parameters:
     Id:
@@ -1152,7 +1305,8 @@ components:
               description: |
                 Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                 email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal.
+                name_taken, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large, internal,
+                canceled (the client left mid-request, so it never sees this).
             message:
               type: string
             request_id:
@@ -1402,6 +1556,297 @@ components:
         next_cursor:
           type: integer
           description: Absent on the last page.
+
+    AppInput:
+      type: object
+      additionalProperties: false
+      required: [name, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, knowledge_base_ids]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Trimmed; must be unique.
+        description:
+          type: string
+          maxLength: 2000
+          default: ''
+        system_prompt:
+          type: string
+          maxLength: 20000
+          default: ''
+          description: |
+            The Admin's instructions, placed before fixed rules the server always adds: answer only
+            from the context, cite as [n], say when the answer is not there, never count or total
+            across documents, answer in the question's language.
+        chat_model_id:
+          type: string
+          format: uuid
+        temperature:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 2
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: Most tokens in one answer.
+        history_window:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: How many earlier Messages of a Conversation go to the chat Model (used from ticket 06 on).
+        top_k:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Most Chunks put into the context.
+        not_found_reply:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Sent as the answer, with no chat call, when no Chunk passes the score threshold.
+        knowledge_base_ids:
+          type: array
+          uniqueItems: true
+          maxItems: 50
+          items:
+            type: string
+            format: uuid
+          description: The attached Knowledge Bases. PUT replaces the whole set.
+
+    App:
+      type: object
+      required: [id, name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply, knowledge_base_ids, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        system_prompt:
+          type: string
+        chat_model_id:
+          type: string
+          format: uuid
+        temperature:
+          type: number
+          format: float
+        max_tokens:
+          type: integer
+        history_window:
+          type: integer
+        top_k:
+          type: integer
+        not_found_reply:
+          type: string
+        knowledge_base_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Oldest Knowledge Base first.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AppList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/App'
+
+    PreviewQuestion:
+      type: object
+      additionalProperties: false
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 4000
+
+    RetrievedChunk:
+      type: object
+      required: [n, chunk_id, document_id, document_title, knowledge_base_id, text, score]
+      description: A Chunk retrieval found. `n` is its number in the context, which the answer cites as `[n]`.
+      properties:
+        n:
+          type: integer
+          minimum: 1
+        chunk_id:
+          type: string
+          format: uuid
+        document_id:
+          type: string
+          format: uuid
+        document_title:
+          type: string
+        knowledge_base_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+        score:
+          type: number
+          format: float
+          description: Cosine similarity to the question, 0..1; at least the Knowledge Base's score threshold.
+
+    TokenUsage:
+      type: object
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_tokens:
+          type: integer
+
+    PreviewTrace:
+      type: object
+      required: [chunks, retrieval_ms, generation_ms]
+      description: How the Preview answer was produced.
+      properties:
+        chunks:
+          type: array
+          items:
+            $ref: '#/components/schemas/RetrievedChunk'
+          description: Every retrieved Chunk, best first, as put into the context. Empty when nothing passed the threshold.
+        retrieval_ms:
+          type: integer
+          description: Embedding the question, searching and checking the hits.
+        generation_ms:
+          type: integer
+          description: The chat Model's answer, until its last token; 0 with no chat call.
+
+    ChatStartEvent:
+      type: object
+      required: [conversation_id, message_id]
+      description: SSE `start`, the first event.
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+          description: The answer Message's id; it is saved once the answer ends, even when cut short.
+
+    ChatMessageEvent:
+      type: object
+      required: [text]
+      description: SSE `message`, the next piece of the answer. Append the pieces in order.
+      properties:
+        text:
+          type: string
+
+    ChatMessageEndEvent:
+      type: object
+      required: [conversation_id, message_id, answer, citations, usage, no_context]
+      description: SSE `message_end`, the last event of a complete answer.
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        answer:
+          type: string
+          description: The whole answer text; render this rather than the joined `message` pieces.
+        citations:
+          type: array
+          items:
+            $ref: '#/components/schemas/RetrievedChunk'
+          description: The Chunks the answer cites as `[n]`, in order of first citation.
+        usage:
+          allOf:
+            - $ref: '#/components/schemas/TokenUsage'
+          nullable: true
+          description: Null when the chat Model does not report streamed usage, or no chat call was made.
+        no_context:
+          type: boolean
+          description: Nothing passed the threshold, so the answer is the App's `not_found_reply`.
+        trace:
+          $ref: '#/components/schemas/PreviewTrace'
+
+    ChatErrorEvent:
+      type: object
+      required: [conversation_id, message_id, code, message, request_id]
+      description: |
+        SSE `error`, the last event when the answer failed part-way; the partial answer is saved
+        with `interrupted`. `code` and `message` follow the same mapping as the `Error` body.
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          description: A code from `Error`, in practice `upstream_error` (the chat Model failed) or `internal`.
+        message:
+          type: string
+        request_id:
+          type: string
+          description: Quote it when reporting an `internal` error.
+
+    MessageRole:
+      type: string
+      enum: [question, answer]
+
+    Message:
+      type: object
+      required: [id, role, content, interrupted, no_context, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/MessageRole'
+        content:
+          type: string
+        interrupted:
+          type: boolean
+          description: The answer stopped early (the stream was closed or the chat Model failed); `content` is the partial answer.
+        no_context:
+          type: boolean
+          description: The answer is the App's `not_found_reply`, given without a chat call.
+        created_at:
+          type: string
+          format: date-time
+
+    Conversation:
+      type: object
+      required: [id, app_id, preview, created_at, messages]
+      properties:
+        id:
+          type: string
+          format: uuid
+        app_id:
+          type: string
+          format: uuid
+        preview:
+          type: boolean
+          description: A Preview Conversation, which never appears in the logs.
+        created_at:
+          type: string
+          format: date-time
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
 
     ValidationErrors:
       type: object

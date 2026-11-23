@@ -7,7 +7,7 @@ const api = useApi()
 const route = useRoute()
 const id = route.params.id as string
 const showError = useApiErrors()
-const embedding = useEmbeddingModels()
+const embedding = useModels('embedding')
 
 const kb = ref<KnowledgeBase>()
 const failure = ref<'not_found' | 'failed'>()

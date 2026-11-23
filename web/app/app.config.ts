@@ -27,6 +27,15 @@ export default defineAppConfig({
       compoundVariants: [{ highlight: true, class: 'ring-0' }],
       defaultVariants: { variant: 'none' },
     },
+    // Same underline as select; grows with the chosen chips (App Knowledge Bases).
+    selectMenu: {
+      slots: {
+        base: 'min-h-7 rounded-none bg-transparent border-b border-line focus-visible:border-primary aria-invalid:border-b-2 aria-invalid:border-invalid',
+      },
+      variants: { size: { md: { base: 'ps-0 py-1 text-[13px]', trailing: 'pe-0' } } },
+      compoundVariants: [{ highlight: true, class: 'ring-0' }],
+      defaultVariants: { variant: 'none' },
+    },
     // Same underline as input; used read-only for values too long for one line (invite links).
     textarea: {
       slots: { base: 'rounded-none bg-transparent border-b border-line read-only:border-dashed focus:border-primary resize-none break-all' },

@@ -29,7 +29,7 @@ func TestStreamChat_DeliversDeltasThenUsageWhenTheModelReportsIt(t *testing.T) {
 	tg.StreamUsage = true
 
 	var deltas []string
-	usage, err := provider.StreamChat(context.Background(), tg, question, func(d string) error { deltas = append(deltas, d); return nil })
+	usage, err := provider.StreamChat(context.Background(), tg, question, provider.ChatParams{}, func(d string) error { deltas = append(deltas, d); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestStreamChat_WithoutStreamUsageStillStreamsAndReportsNoUsage(t *testing.T
 	f.ScriptChat("only text")
 
 	var got string
-	usage, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, func(d string) error { got += d; return nil })
+	usage, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, provider.ChatParams{}, func(d string) error { got += d; return nil })
 	if err != nil || got != "only text" || usage != nil {
 		t.Errorf("want the text and no usage, got %q %+v %v", got, usage, err)
 	}
@@ -61,7 +61,7 @@ func TestStreamChat_AnErrorSentMidStreamIsAnUpstreamErrorAfterThePartialAnswer(t
 	f.ScriptChat("hello there world")
 
 	var got string
-	_, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, func(d string) error { got += d; return nil })
+	_, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, provider.ChatParams{}, func(d string) error { got += d; return nil })
 	var up *provider.UpstreamError
 	if !errors.As(err, &up) || !strings.Contains(up.Message, "ran out of memory") {
 		t.Errorf("want an UpstreamError with the server's message, got %v", err)
@@ -77,7 +77,7 @@ func TestStreamChat_AStreamThatEndsWithoutDoneIsCut(t *testing.T) {
 	f.CutStreams()
 	f.ScriptChat("hello there world")
 	var got string
-	if _, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, func(d string) error { got += d; return nil }); !errors.Is(err, provider.ErrStreamCut) || got != "hello " {
+	if _, err := provider.StreamChat(context.Background(), target(f, "fake-chat"), question, provider.ChatParams{}, func(d string) error { got += d; return nil }); !errors.Is(err, provider.ErrStreamCut) || got != "hello " {
 		t.Errorf("want ErrStreamCut after the partial answer, got %v and %q", err, got)
 	}
 
@@ -87,7 +87,7 @@ func TestStreamChat_AStreamThatEndsWithoutDoneIsCut(t *testing.T) {
 		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`))
 	}))
 	defer plain.Close()
-	if _, err := provider.StreamChat(context.Background(), provider.Target{BaseURL: plain.URL, Model: "m"}, question, func(string) error { return nil }); !errors.Is(err, provider.ErrStreamCut) {
+	if _, err := provider.StreamChat(context.Background(), provider.Target{BaseURL: plain.URL, Model: "m"}, question, provider.ChatParams{}, func(string) error { return nil }); !errors.Is(err, provider.ErrStreamCut) {
 		t.Errorf("a 200 that is not SSE: want ErrStreamCut, got %v", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestClient_CancellingTheContextCancelsTheUpstreamRequest(t *testing.T) {
 	for name, call := range map[string]func(context.Context, provider.Target, context.CancelFunc) error{
 		"stream chat": func(ctx context.Context, tg provider.Target, cancel context.CancelFunc) error {
 			// The client goes away after the first delta, mid-stream.
-			_, err := provider.StreamChat(ctx, tg, question, func(string) error { cancel(); return nil })
+			_, err := provider.StreamChat(ctx, tg, question, provider.ChatParams{}, func(string) error { cancel(); return nil })
 			return err
 		},
 		"json chat": func(ctx context.Context, tg provider.Target, _ context.CancelFunc) error {

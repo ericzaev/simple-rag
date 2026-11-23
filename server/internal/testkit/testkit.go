@@ -4,6 +4,7 @@
 package testkit
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -279,6 +281,18 @@ func (a *App) Client() *http.Client {
 // Call sends body as JSON (nil sends none) and returns the response with its body read.
 func (a *App) Call(t *testing.T, c *http.Client, method, path string, body any) (*http.Response, []byte) {
 	t.Helper()
+	res := a.Open(t, c, method, path, body)
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("reading %s %s: %v", method, path, err)
+	}
+	return res, b
+}
+
+// Open is Call without reading the body, for streams; the caller closes it.
+func (a *App) Open(t *testing.T, c *http.Client, method, path string, body any) *http.Response {
+	t.Helper()
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -298,12 +312,58 @@ func (a *App) Call(t *testing.T, c *http.Client, method, path string, body any) 
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
-	defer res.Body.Close()
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatalf("reading %s %s: %v", method, path, err)
+	return res
+}
+
+// Event is one Server-Sent Event.
+type Event struct {
+	Name string
+	Data json.RawMessage
+}
+
+// SSE reads Server-Sent Events from a stream one at a time.
+type SSE struct{ sc *bufio.Scanner }
+
+func NewSSE(r io.Reader) *SSE {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	return &SSE{sc}
+}
+
+// Next returns the next event, or io.EOF when the stream ends.
+func (s *SSE) Next() (Event, error) {
+	var ev Event
+	for s.sc.Scan() {
+		line := s.sc.Text()
+		switch {
+		case line == "" && (ev.Name != "" || ev.Data != nil):
+			return ev, nil
+		case strings.HasPrefix(line, "event:"):
+			ev.Name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			ev.Data = append(ev.Data, strings.TrimSpace(strings.TrimPrefix(line, "data:"))...)
+		}
 	}
-	return res, b
+	if err := s.sc.Err(); err != nil {
+		return ev, err
+	}
+	return ev, io.EOF
+}
+
+// All reads the rest of the stream.
+func (s *SSE) All(t *testing.T) []Event {
+	t.Helper()
+	var out []Event
+	for {
+		ev, err := s.Next()
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("reading SSE: %v", err)
+		}
+		out = append(out, ev)
+	}
 }
 
 // Decode unmarshals a JSON response body, failing the test on error.

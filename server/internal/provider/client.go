@@ -49,13 +49,25 @@ var ErrNotJSON = errors.New("the model's reply is not valid JSON")
 // ErrStreamCut means a chat stream ended without [DONE], so the answer may be cut off.
 var ErrStreamCut = errors.New("the chat stream ended before it was complete")
 
+// ChatParams are optional sampling settings; nil leaves the provider's default.
+type ChatParams struct {
+	Temperature *float32
+	MaxTokens   *int
+}
+
 // StreamChat streams a chat completion, calling onDelta with each piece of content.
 // It returns the usage when the Target supports streamed usage, and nil otherwise.
 // An error from onDelta stops the stream and is returned. An error the server sends
 // mid-stream is an UpstreamError, and a stream that ends without [DONE] is ErrStreamCut;
 // in both cases the deltas already delivered are a partial answer.
-func StreamChat(ctx context.Context, t Target, msgs []Message, onDelta func(string) error) (*TokenUsage, error) {
+func StreamChat(ctx context.Context, t Target, msgs []Message, p ChatParams, onDelta func(string) error) (*TokenUsage, error) {
 	body := map[string]any{"model": t.Model, "messages": msgs, "stream": true}
+	if p.Temperature != nil {
+		body["temperature"] = *p.Temperature
+	}
+	if p.MaxTokens != nil {
+		body["max_tokens"] = *p.MaxTokens
+	}
 	if t.StreamUsage {
 		body["stream_options"] = map[string]bool{"include_usage": true}
 	}

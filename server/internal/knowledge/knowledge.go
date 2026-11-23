@@ -4,6 +4,7 @@
 package knowledge
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,6 +75,16 @@ type Chunk struct {
 	Text       string
 	TokenCount int
 	TextHash   string // hex
+}
+
+// Hit is a Chunk retrieval found, with its similarity to the query.
+type Hit struct {
+	ChunkID         uuid.UUID
+	DocumentID      uuid.UUID
+	KnowledgeBaseID uuid.UUID
+	DocumentTitle   string
+	Text            string
+	Score           float32
 }
 
 var ErrNotFound = errors.New("not found")
@@ -344,6 +355,81 @@ func (s *Service) ListChunks(ctx context.Context, documentID uuid.UUID, cursor *
 		out[i] = Chunk{r.ID, int(r.Position), r.Text, int(r.TokenCount), hex.EncodeToString(r.TextHash)}
 	}
 	return out, next, nil
+}
+
+// rrfK damps reciprocal rank fusion: a Chunk at rank r in its Knowledge Base scores 1/(rrfK+r).
+const rrfK = 60
+
+// Retrieve returns up to topK Chunks of ready Documents most relevant to query. Each
+// Knowledge Base is searched with its own embedding Model and score threshold; the
+// lists are merged by rank (RRF), since scores of different Models don't compare (ADR 0004).
+// Hits are checked against Postgres, so a vector whose Chunk is gone, or whose Document
+// is not ready, is dropped before ranking. Each Hit keeps its own similarity score.
+func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int) (_ []Hit, err error) {
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = ctx.Err() // the caller left; not a failure of ours
+		}
+	}()
+	kbs, err := s.q.ListSearchSettings(ctx, kbIDs)
+	if err != nil {
+		return nil, fmt.Errorf("loading search settings: %w", err)
+	}
+	queryVecs := map[uuid.UUID][]float32{}  // by embedding Model: embed once per Model
+	lists := make([][]vector.Hit, len(kbs)) // per Knowledge Base, best first
+	var ids []uuid.UUID
+	for i, kb := range kbs {
+		vec, ok := queryVecs[kb.EmbeddingModelID]
+		if !ok {
+			m, target, err := s.providers.Resolve(ctx, kb.EmbeddingModelID)
+			if err != nil {
+				return nil, fmt.Errorf("resolving the embedding model: %w", err)
+			}
+			vecs, err := provider.Embed(ctx, target, []string{query})
+			if err != nil {
+				return nil, ErrEmbedding{fmt.Sprintf("could not embed the question with %s: %s", m.Name, embedReason(err))}
+			}
+			vec, queryVecs[kb.EmbeddingModelID] = vecs[0], vecs[0]
+		}
+		if lists[i], err = s.vectors.Search(ctx, kb.ID, vec, topK*2, kb.ScoreThreshold); err != nil {
+			return nil, err
+		}
+		for _, h := range lists[i] {
+			ids = append(ids, h.ChunkID)
+		}
+	}
+
+	rows, err := s.q.ListReadyChunks(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("checking hits: %w", err)
+	}
+	byID := make(map[uuid.UUID]db.ListReadyChunksRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	type fused struct {
+		hit Hit
+		rrf float64
+	}
+	var all []fused
+	for _, list := range lists {
+		rank := 0
+		for _, h := range list {
+			if r, ok := byID[h.ChunkID]; ok {
+				rank++
+				all = append(all, fused{Hit{r.ID, r.DocumentID, r.KbID, r.DocumentTitle, r.Text, h.Score}, 1 / float64(rrfK+rank)})
+			}
+		}
+	}
+	// A Chunk is in one Knowledge Base only, so its RRF is its one term; ties go to the better score.
+	slices.SortStableFunc(all, func(a, b fused) int {
+		return cmp.Or(cmp.Compare(b.rrf, a.rrf), cmp.Compare(b.hit.Score, a.hit.Score))
+	})
+	out := []Hit{}
+	for _, f := range all[:min(topK, len(all))] {
+		out = append(out, f.hit)
+	}
+	return out, nil
 }
 
 // errPermanent marks an indexing failure that retrying cannot fix.

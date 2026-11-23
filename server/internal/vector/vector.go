@@ -76,6 +76,34 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 	return nil
 }
 
+// Hit is a point a search found.
+type Hit struct {
+	ChunkID uuid.UUID
+	Score   float32
+}
+
+// Search returns up to limit enabled points scoring at least threshold, best first.
+func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limit int, threshold float32) ([]Hit, error) {
+	var out struct {
+		Result []struct {
+			ID    uuid.UUID `json:"id"`
+			Score float32   `json:"score"`
+		} `json:"result"`
+	}
+	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/search", map[string]any{
+		"vector": vec, "limit": limit, "score_threshold": threshold,
+		"filter": map[string]any{"must": []any{map[string]any{"key": "enabled", "match": map[string]any{"value": true}}}},
+	}, &out)
+	if err != nil {
+		return nil, fmt.Errorf("searching: %w", err)
+	}
+	hits := make([]Hit, len(out.Result))
+	for i, r := range out.Result {
+		hits[i] = Hit{r.ID, r.Score}
+	}
+	return hits, nil
+}
+
 // DeleteDocumentExcept deletes the Document's points other than keep: the Chunks a
 // re-index no longer produces. An empty keep deletes all of them.
 func (c *Client) DeleteDocumentExcept(ctx context.Context, kbID, documentID uuid.UUID, keep []uuid.UUID) error {

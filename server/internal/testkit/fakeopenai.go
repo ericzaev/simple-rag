@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,8 @@ type FakeOpenAI struct {
 	noStreamUsage      bool
 	apiKey             string
 	stalled            chan string
+	stallPaths         []string // empty stalls every path
+	chatRequests       []json.RawMessage
 	held               chan struct{} // embeddings wait until it is closed
 	streamError        string        // sent mid-stream when set
 	streamCut          bool
@@ -101,14 +104,23 @@ func (f *FakeOpenAI) RequireAPIKey(key string) {
 	f.apiKey = key
 }
 
-// Stall makes every later request hang before answering (a chat stream after its first
-// delta) until its client goes away. The path of each abandoned request arrives on the
+// Stall makes every later request to paths (every path when none are given, e.g.
+// "/v1/chat/completions") hang before answering (a chat stream after its first delta)
+// until its client goes away. The path of each abandoned request arrives on the
 // returned channel, so a test can see that the upstream call was really cancelled.
-func (f *FakeOpenAI) Stall() <-chan string {
+func (f *FakeOpenAI) Stall(paths ...string) <-chan string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = make(chan string, 16)
+	f.stallPaths = paths
 	return f.stalled
+}
+
+// ChatRequests returns the body of every chat completion request so far, in order.
+func (f *FakeOpenAI) ChatRequests() []json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.chatRequests)
 }
 
 // HoldEmbeddings makes every later embeddings request wait until release is called, so a
@@ -129,9 +141,9 @@ func (f *FakeOpenAI) HoldEmbeddings() (release func()) {
 // stall blocks until the client disconnects when Stall is on, and reports whether it did.
 func (f *FakeOpenAI) stall(r *http.Request) bool {
 	f.mu.Lock()
-	ch := f.stalled
+	ch, paths := f.stalled, f.stallPaths
 	f.mu.Unlock()
-	if ch == nil {
+	if ch == nil || len(paths) > 0 && !slices.Contains(paths, r.URL.Path) {
 		return false
 	}
 	// net/http notices a disconnect only once the body has been read to EOF, and the
@@ -259,11 +271,16 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 			IncludeUsage bool `json:"include_usage"`
 		} `json:"stream_options"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = json.Unmarshal(raw, &req)
+	}
+	if err != nil {
 		openAIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	f.mu.Lock()
+	f.chatRequests = append(f.chatRequests, raw)
 	if req.ResponseFormat != nil && req.ResponseFormat.Type == "json_schema" && f.noStructuredOutput {
 		f.mu.Unlock()
 		openAIError(w, http.StatusBadRequest, "response_format type json_schema is not supported")

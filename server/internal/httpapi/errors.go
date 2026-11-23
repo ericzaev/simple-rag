@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/google/uuid"
 
+	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/chat"
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
@@ -113,9 +116,15 @@ func schemaFieldError(e *openapi3.SchemaError, field string) FieldError {
 	return FieldError{Field: field, Code: code, Message: e.Reason}
 }
 
-// writeError is the one place that maps an error to a status code and body.
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
-	rid := requestID(r.Context())
+	status, body := errorResponse(r.Context(), err)
+	writeJSON(w, status, body)
+}
+
+// errorResponse is the one place that maps an error to a status code and body:
+// ValidationErrors for a 422, Error for everything else.
+func errorResponse(ctx context.Context, err error) (int, any) {
+	rid := requestID(ctx)
 	var (
 		he         *httpError
 		fes        fieldErrors
@@ -128,25 +137,31 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		kve        knowledge.ValidationError
 		kbTaken    knowledge.ErrNameTaken
 		embedErr   knowledge.ErrEmbedding
+		upstream   *provider.UpstreamError
+		ave        apps.ValidationError
+		appTaken   apps.ErrNameTaken
 	)
 	switch {
 	case errors.As(err, &fes):
-		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: fes})
-		return
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: fes}
 	case errors.As(err, &pve):
 		out := make(fieldErrors, len(pve.Fields))
 		for i, f := range pve.Fields {
 			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
 		}
-		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: out})
-		return
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
 	case errors.As(err, &kve):
 		out := make(fieldErrors, len(kve.Fields))
 		for i, f := range kve.Fields {
 			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
 		}
-		writeJSON(w, http.StatusUnprocessableEntity, ValidationErrors{Errors: out})
-		return
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
+	case errors.As(err, &ave):
+		out := make(fieldErrors, len(ave.Fields))
+		for i, f := range ave.Fields {
+			out[i] = FieldError{Field: f.Field, Code: f.Code, Message: f.Message}
+		}
+		return http.StatusUnprocessableEntity, ValidationErrors{Errors: out}
 	case errors.As(err, &he):
 	case errors.Is(err, auth.ErrUnauthenticated):
 		he = &httpError{http.StatusUnauthorized, "unauthenticated", "log in first"}
@@ -182,6 +197,18 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		if kbTaken.ExistingID != uuid.Nil {
 			existingID = &kbTaken.ExistingID
 		}
+	case errors.Is(err, apps.ErrNotFound), errors.Is(err, chat.ErrNotFound):
+		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
+	case errors.As(err, &appTaken):
+		he = &httpError{http.StatusConflict, "name_taken", err.Error()}
+		if appTaken.ExistingID != uuid.Nil {
+			existingID = &appTaken.ExistingID
+		}
+	case errors.As(err, &upstream), errors.Is(err, provider.ErrStreamCut):
+		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
+	case errors.Is(err, context.Canceled):
+		// The client left; nobody reads this, and it is no server fault worth an error log.
+		he = &httpError{499, "canceled", "the request was cancelled"}
 	case errors.As(err, &embedErr):
 		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
 	case errors.As(err, &inUse):
@@ -191,12 +218,12 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		he, usedBy = &httpError{http.StatusConflict, "in_use", msg}, &u
 	default:
-		logger(r.Context()).Error("request failed", "err", err)
+		logger(ctx).Error("request failed", "err", err)
 		he = &httpError{http.StatusInternalServerError, "internal", "internal error; quote the request id when reporting it"}
 	}
 	var body Error
 	body.Error.Code, body.Error.Message, body.Error.RequestId, body.Error.ExistingId, body.Error.UsedBy = he.code, he.message, rid, existingID, usedBy
-	writeJSON(w, he.status, body)
+	return he.status, body
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

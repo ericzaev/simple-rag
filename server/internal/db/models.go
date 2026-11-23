@@ -10,6 +10,27 @@ import (
 	"github.com/google/uuid"
 )
 
+type App struct {
+	ID            uuid.UUID
+	Name          string
+	Description   string
+	SystemPrompt  string
+	ChatModelID   uuid.UUID
+	Temperature   float32
+	MaxTokens     int32
+	HistoryWindow int32
+	TopK          int32
+	NotFoundReply string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type AppKnowledgeBasis struct {
+	AppID     uuid.UUID
+	KbID      uuid.UUID
+	CreatedAt time.Time
+}
+
 type Chunk struct {
 	ID         uuid.UUID
 	DocumentID uuid.UUID
@@ -19,6 +40,15 @@ type Chunk struct {
 	TokenCount int32
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+type Conversation struct {
+	ID        uuid.UUID
+	AppID     uuid.UUID
+	UserID    uuid.UUID
+	Preview   bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type Document struct {
@@ -45,6 +75,16 @@ type KnowledgeBase struct {
 	ScoreThreshold   float32
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+}
+
+type Message struct {
+	ID             uuid.UUID
+	ConversationID uuid.UUID
+	Role           string
+	Content        string
+	Interrupted    bool
+	NoContext      bool
+	CreatedAt      time.Time
 }
 
 type Model struct {

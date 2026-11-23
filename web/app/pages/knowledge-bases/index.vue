@@ -10,7 +10,7 @@ const toast = useToast()
 const showError = useApiErrors()
 useHead({ title: () => t('knowledgeBases.title') })
 
-const embedding = useEmbeddingModels()
+const embedding = useModels('embedding')
 const kbs = ref<KnowledgeBase[]>([])
 const loadFailed = ref(false)
 async function load() {

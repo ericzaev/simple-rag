@@ -20,7 +20,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
+	"rag-assistant/server/internal/chat"
 	"rag-assistant/server/internal/httpapi"
 	"rag-assistant/server/internal/jobs"
 	"rag-assistant/server/internal/knowledge"
@@ -176,11 +178,14 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	appSvc := apps.New(pool, providers)
 	handler, err := httpapi.New(httpapi.Deps{
 		Logger:       logger,
 		Auth:         authSvc,
 		Providers:    providers,
 		Knowledge:    kn,
+		Apps:         appSvc,
+		Chat:         chat.New(pool, appSvc, kn, providers),
 		SPA:          spa.FS(),
 		CookieSecure: cfg.CookieSecure,
 	})
