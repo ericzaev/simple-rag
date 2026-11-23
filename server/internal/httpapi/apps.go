@@ -75,15 +75,15 @@ func (s *server) PreviewApp(ctx context.Context, req PreviewAppRequestObject) (P
 	if err != nil {
 		return nil, err
 	}
-	return answerStream{ctx, turn, true}, nil
+	return answerStream{ctx: ctx, turn: turn, trace: true}, nil
 }
 
 func (s *server) SendMessage(ctx context.Context, req SendMessageRequestObject) (SendMessageResponseObject, error) {
-	turn, err := s.chat.Start(ctx, currentUser(ctx), req.Id, deref(req.Body.ConversationId), req.Body.Question)
+	turn, err := s.chat.Start(ctx, userCaller(ctx), req.Id, deref(req.Body.ConversationId), req.Body.Question, nil)
 	if err != nil {
 		return nil, err
 	}
-	return answerStream{ctx, turn, false}, nil
+	return answerStream{ctx: ctx, turn: turn}, nil
 }
 
 // TranscribeQuestion takes the one part named file; see the operation in api/openapi.yaml.
@@ -93,7 +93,7 @@ func (s *server) TranscribeQuestion(ctx context.Context, req TranscribeQuestionR
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.chat.Transcribe(ctx, currentUser(ctx), req.Id, file)
+	text, err := s.chat.Transcribe(ctx, userCaller(ctx), req.Id, file)
 	if err != nil {
 		return nil, err
 	}
@@ -101,19 +101,30 @@ func (s *server) TranscribeQuestion(ctx context.Context, req TranscribeQuestionR
 }
 
 func (s *server) ListConversations(ctx context.Context, req ListConversationsRequestObject) (ListConversationsResponseObject, error) {
-	cs, next, err := s.chat.Conversations(ctx, currentUser(ctx), req.Id, deref(req.Params.Cursor), limit(req.Params.Limit))
+	page, err := s.conversationPage(ctx, userCaller(ctx), req.Id, req.Params.Cursor, req.Params.Limit)
 	if err != nil {
 		return nil, err
+	}
+	return ListConversations200JSONResponse(page), nil
+}
+
+func (s *server) conversationPage(ctx context.Context, c chat.Caller, appID uuid.UUID, cursor *string, lim *int) (ConversationPage, error) {
+	cs, next, err := s.chat.Conversations(ctx, c, appID, deref(cursor), limit(lim))
+	if err != nil {
+		return ConversationPage{}, err
 	}
 	out := ConversationPage{Items: make([]ConversationSummary, len(cs)), NextCursor: nonEmpty(next)}
 	for i, c := range cs {
 		out.Items[i] = ConversationSummary{Id: c.ID, AppId: c.AppID, FirstQuestion: c.FirstQuestion, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
 	}
-	return ListConversations200JSONResponse(out), nil
+	return out, nil
 }
 
+// userCaller is the logged-in User as a chat caller.
+func userCaller(ctx context.Context) chat.Caller { return chat.Caller{User: currentUser(ctx)} }
+
 func (s *server) GetConversation(ctx context.Context, req GetConversationRequestObject) (GetConversationResponseObject, error) {
-	c, err := s.chat.Conversation(ctx, currentUser(ctx), req.Id)
+	c, err := s.chat.Conversation(ctx, userCaller(ctx), req.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +132,7 @@ func (s *server) GetConversation(ctx context.Context, req GetConversationRequest
 }
 
 func (s *server) SetFeedback(ctx context.Context, req SetFeedbackRequestObject) (SetFeedbackResponseObject, error) {
-	if err := s.chat.SetFeedback(ctx, currentUser(ctx), req.Id, string(req.Body.Rating)); err != nil {
+	if err := s.chat.SetFeedback(ctx, userCaller(ctx), req.Id, string(req.Body.Rating)); err != nil {
 		return nil, err
 	}
 	return SetFeedback204Response{}, nil
@@ -135,7 +146,7 @@ func (s *server) ListAppLogs(ctx context.Context, req ListAppLogsRequestObject) 
 	out := LogConversationPage{Items: make([]LogConversationSummary, len(ls)), NextCursor: nonEmpty(next)}
 	for i, l := range ls {
 		out.Items[i] = LogConversationSummary{
-			Id: l.ID, UserId: l.UserID, UserEmail: l.UserEmail, FirstQuestion: l.FirstQuestion, MessageCount: l.MessageCount,
+			Id: l.ID, UserId: l.UserID, UserEmail: l.UserEmail, EndUser: l.EndUser, FirstQuestion: l.FirstQuestion, MessageCount: l.MessageCount,
 			FeedbackUp: l.FeedbackUp, FeedbackDown: l.FeedbackDown, NoContext: l.NoContext, NoCategory: l.NoCategory, RetriedWithoutFilters: l.RetriedWithoutFilters,
 			Categories: l.Categories, TotalTokens: l.TotalTokens,
 			CreatedAt: l.CreatedAt, UpdatedAt: l.UpdatedAt,
@@ -154,7 +165,7 @@ func (s *server) GetLog(ctx context.Context, req GetLogRequestObject) (GetLogRes
 		return nil, err
 	}
 	return GetLog200JSONResponse(LogConversation{
-		Id: c.ID, AppId: c.AppID, UserId: c.UserID, UserEmail: c.UserEmail, CreatedAt: c.CreatedAt, Messages: toMessages(c.Messages, true),
+		Id: c.ID, AppId: c.AppID, UserId: c.UserID, UserEmail: c.UserEmail, EndUser: c.EndUser, CreatedAt: c.CreatedAt, Messages: toMessages(c.Messages, true),
 	}), nil
 }
 
@@ -164,17 +175,29 @@ func toMessages(ms []chat.Message, withTrace bool) []Message {
 	for i, m := range ms {
 		out[i] = Message{
 			Id: m.ID, Role: MessageRole(m.Role), Content: m.Content, Interrupted: m.Interrupted, NoContext: m.NoContext,
-			Feedback: (*Feedback)(m.Feedback), Citations: toRetrieved(m.Citations), CreatedAt: m.CreatedAt,
+			Feedback: (*Feedback)(m.Feedback), Citations: toRetrieved(m.Citations), CreatedAt: m.CreatedAt, Images: toImageLinks(m.Images),
 		}
 		if withTrace && m.Role == "answer" {
 			out[i].Trace = &PreviewTrace{
-				Classification: toClassification(m.Classification), Chunks: toRetrieved(m.Chunks),
+				Classification: toClassification(m.Classification), Chunks: toRetrieved(m.Chunks), ApiFilters: toConditions(m.APIFilters),
 				RetrievalMs: int(m.RetrievalTime.Milliseconds()), GenerationMs: int(m.GenerationTime.Milliseconds()),
 			}
 			out[i].Usage = toUsage(m.Usage)
 		}
 	}
 	return out
+}
+
+// toImageLinks is nil, so `images` is left out, outside the /v1 API.
+func toImageLinks(ls []chat.ImageLink) *[]SignedImage {
+	if ls == nil {
+		return nil
+	}
+	out := make([]SignedImage, len(ls))
+	for i, l := range ls {
+		out[i] = SignedImage{ImageId: l.ID, Url: l.URL}
+	}
+	return &out
 }
 
 func toUsage(u *provider.TokenUsage) *TokenUsage {
@@ -207,8 +230,9 @@ type answerStream struct {
 	trace bool
 }
 
-func (p answerStream) VisitPreviewAppResponse(w http.ResponseWriter) error  { return p.write(w) }
-func (p answerStream) VisitSendMessageResponse(w http.ResponseWriter) error { return p.write(w) }
+func (p answerStream) VisitPreviewAppResponse(w http.ResponseWriter) error    { return p.write(w) }
+func (p answerStream) VisitSendMessageResponse(w http.ResponseWriter) error   { return p.write(w) }
+func (p answerStream) VisitV1SendMessageResponse(w http.ResponseWriter) error { return p.write(w) }
 
 func (p answerStream) write(w http.ResponseWriter) error {
 	h := w.Header()
@@ -258,14 +282,14 @@ func (p answerStream) write(w http.ResponseWriter) error {
 	}
 	end := ChatMessageEndEvent{
 		ConversationId: t.ConversationID, MessageId: t.MessageID, Answer: a.Text, Citations: toRetrieved(a.Citations),
-		NoContext: a.NoContext, Usage: toUsage(a.Usage),
+		NoContext: a.NoContext, Usage: toUsage(a.Usage), Images: toImageLinks(a.Images),
 	}
 	if c := t.Classification; c != nil {
 		end.Category, end.StandaloneQuestion, end.RetriedWithoutFilters = c.Category, &c.StandaloneQuestion, c.RetriedWithoutFilters
 	}
 	if p.trace {
 		end.Trace = &PreviewTrace{
-			Classification: toClassification(t.Classification), Chunks: toRetrieved(t.Chunks),
+			Classification: toClassification(t.Classification), Chunks: toRetrieved(t.Chunks), ApiFilters: toConditions(t.APIFilters),
 			RetrievalMs: int(t.RetrievalTime.Milliseconds()), GenerationMs: int(a.GenerationTime.Milliseconds()),
 		}
 	}

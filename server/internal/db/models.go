@@ -19,6 +19,7 @@ type ApiKey struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	RevokedAt  *time.Time
+	AppID      *uuid.UUID
 }
 
 type App struct {
@@ -78,10 +79,11 @@ type Chunk struct {
 type Conversation struct {
 	ID        uuid.UUID
 	AppID     uuid.UUID
-	UserID    uuid.UUID
+	UserID    *uuid.UUID
 	Preview   bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	EndUser   *string
 }
 
 type Document struct {
@@ -152,6 +154,7 @@ type Message struct {
 	Feedback         *string
 	UpdatedAt        time.Time
 	Classification   []byte
+	ApiFilters       []byte
 }
 
 type MetadataField struct {

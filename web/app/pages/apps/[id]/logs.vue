@@ -44,7 +44,7 @@ const columns = computed<TableColumn<LogConversationSummary>[]>(() => {
   const numeric = { class: { td: 'text-right tabular-nums' } }
   return [
     { accessorKey: 'created_at', header: t('apps.logs.fields.time') },
-    { accessorKey: 'user_email', header: t('apps.logs.fields.who') },
+    { id: 'who', header: t('apps.logs.fields.who') },
     { accessorKey: 'first_question', header: t('apps.logs.fields.question') },
     { accessorKey: 'categories', header: t('apps.logs.fields.category') },
     { id: 'flags', header: t('apps.logs.fields.flags') },
@@ -118,6 +118,12 @@ watch(selectedId, (id) => {
           <template #created_at-cell="{ row }">
             <span class="text-muted">{{ when(row.original.created_at) }}</span>
           </template>
+          <template #who-cell="{ row }">
+            <span class="flex flex-wrap items-center gap-1.5">
+              {{ row.original.user_email ?? row.original.end_user }}
+              <UBadge v-if="row.original.end_user !== null" color="neutral" variant="outline" size="sm" :title="t('apps.logs.endUser')">{{ t('apps.logs.endUserBadge') }}</UBadge>
+            </span>
+          </template>
           <template #first_question-cell="{ row }">
             <ULink :to="{ query: { c: row.original.id } }" replace raw class="link line-clamp-2 block min-w-40 max-w-[320px] whitespace-normal">{{ row.original.first_question }}</ULink>
             <div class="text-[11px] text-muted">{{ t('apps.logs.messages', { n: row.original.message_count }) }}</div>
@@ -182,7 +188,10 @@ watch(selectedId, (id) => {
       <template v-else>
         <div class="flex min-h-13 flex-wrap items-center gap-x-3 border-b border-default py-1 ps-5 pe-3">
           <h2 class="text-base font-medium text-highlighted">{{ t('apps.logs.detailTitle', { when: when(detail.created_at) }) }}</h2>
-          <span class="text-xs text-muted">{{ detail.user_email }}</span>
+          <span class="flex items-center gap-1.5 text-xs text-muted">
+            {{ detail.user_email ?? detail.end_user }}
+            <UBadge v-if="detail.end_user !== null" color="neutral" variant="outline" size="sm" :title="t('apps.logs.endUser')">{{ t('apps.logs.endUserBadge') }}</UBadge>
+          </span>
           <UButton
             :to="{ query: {} }"
             replace

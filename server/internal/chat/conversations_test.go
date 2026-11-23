@@ -318,13 +318,13 @@ func TestLogs_AdminBrowsesConversationsWithTraceUsageFeedbackAndNoContextButNoPr
 		t.Fatalf("want one more Conversation and no Preview, got %+v", rest)
 	}
 	s := rest.Items[0]
-	if s.Id != conv || s.UserEmail != "bob@example.com" || s.FirstQuestion != question || s.MessageCount != 4 ||
+	if s.Id != conv || deref(s.UserEmail) != "bob@example.com" || s.FirstQuestion != question || s.MessageCount != 4 ||
 		s.FeedbackUp != 0 || s.FeedbackDown != 1 || !s.NoContext || s.TotalTokens != a.end.Usage.TotalTokens {
 		t.Errorf("the summary should count Messages, Feedback, tokens and the no-context flag: %+v", s)
 	}
 
 	log := testkit.Decode[httpapi.LogConversation](t, w.must(http.StatusOK, "GET", "/api/logs/"+conv.String(), nil))
-	if log.AppId != w.appID || log.UserEmail != "bob@example.com" || len(log.Messages) != 4 {
+	if log.AppId != w.appID || deref(log.UserEmail) != "bob@example.com" || len(log.Messages) != 4 {
 		t.Fatalf("want the four Messages of Bob's Conversation, got %+v", log)
 	}
 	ans := log.Messages[1]

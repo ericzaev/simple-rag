@@ -2,8 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
 
 	"rag-assistant/server/internal/apikey"
+	"rag-assistant/server/internal/chat"
 	"rag-assistant/server/internal/knowledge"
 )
 
@@ -11,13 +16,9 @@ import (
 // module answers 404 for a Document id of another Knowledge Base.
 
 func (s *server) ListKnowledgeBaseApiKeys(ctx context.Context, req ListKnowledgeBaseApiKeysRequestObject) (ListKnowledgeBaseApiKeysResponseObject, error) {
-	keys, err := s.apiKeys.List(ctx, apikey.Scope{Kind: apikey.KnowledgeBase, ID: req.Id})
+	out, err := s.apiKeyList(ctx, apikey.Scope{Kind: apikey.KnowledgeBase, ID: req.Id})
 	if err != nil {
 		return nil, err
-	}
-	out := ApiKeyList{Items: make([]ApiKey, len(keys))}
-	for i, k := range keys {
-		out.Items[i] = toAPIKey(k)
 	}
 	return ListKnowledgeBaseApiKeys200JSONResponse(out), nil
 }
@@ -28,6 +29,34 @@ func (s *server) CreateKnowledgeBaseApiKey(ctx context.Context, req CreateKnowle
 		return nil, err
 	}
 	return CreateKnowledgeBaseApiKey201JSONResponse{ApiKey: toAPIKey(k), Secret: secret}, nil
+}
+
+func (s *server) ListAppApiKeys(ctx context.Context, req ListAppApiKeysRequestObject) (ListAppApiKeysResponseObject, error) {
+	out, err := s.apiKeyList(ctx, apikey.Scope{Kind: apikey.App, ID: req.Id})
+	if err != nil {
+		return nil, err
+	}
+	return ListAppApiKeys200JSONResponse(out), nil
+}
+
+func (s *server) CreateAppApiKey(ctx context.Context, req CreateAppApiKeyRequestObject) (CreateAppApiKeyResponseObject, error) {
+	k, secret, err := s.apiKeys.Create(ctx, apikey.Scope{Kind: apikey.App, ID: req.Id}, req.Body.Name)
+	if err != nil {
+		return nil, err
+	}
+	return CreateAppApiKey201JSONResponse{ApiKey: toAPIKey(k), Secret: secret}, nil
+}
+
+func (s *server) apiKeyList(ctx context.Context, scope apikey.Scope) (ApiKeyList, error) {
+	keys, err := s.apiKeys.List(ctx, scope)
+	if err != nil {
+		return ApiKeyList{}, err
+	}
+	out := ApiKeyList{Items: make([]ApiKey, len(keys))}
+	for i, k := range keys {
+		out.Items[i] = toAPIKey(k)
+	}
+	return out, nil
 }
 
 func (s *server) RevokeApiKey(ctx context.Context, req RevokeApiKeyRequestObject) (RevokeApiKeyResponseObject, error) {
@@ -188,4 +217,80 @@ func toUpserted(d knowledge.Document, o knowledge.Outcome) UpsertedDocument {
 		ExternalId: v.ExternalId, Metadata: v.Metadata, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
 		Unchanged: o == knowledge.Unchanged,
 	}
+}
+
+// The App scope. requireAPIKey has already checked that the key is scoped to req.AppId; the End
+// User is that App's, so chat answers 404 for anything of another App or End User.
+
+// apiCaller is an App's API Key speaking for the End User endUser ("" when none is named).
+func apiCaller(appID uuid.UUID, endUser string) chat.Caller {
+	return chat.Caller{App: appID, EndUser: endUser}
+}
+
+func (s *server) V1SendMessage(ctx context.Context, req V1SendMessageRequestObject) (V1SendMessageResponseObject, error) {
+	b := req.Body
+	var filters []knowledge.Condition
+	for _, c := range deref(b.Filters) {
+		filters = append(filters, knowledge.Condition{Field: c.Field, Op: string(c.Op), Value: c.Value})
+	}
+	turn, err := s.chat.Start(ctx, apiCaller(req.AppId, b.EndUser), req.AppId, deref(b.ConversationId), b.Question, filters)
+	if err != nil {
+		return nil, err
+	}
+	return answerStream{ctx: ctx, turn: turn}, nil
+}
+
+func (s *server) V1ListConversations(ctx context.Context, req V1ListConversationsRequestObject) (V1ListConversationsResponseObject, error) {
+	page, err := s.conversationPage(ctx, apiCaller(req.AppId, req.Params.EndUser), req.AppId, req.Params.Cursor, req.Params.Limit)
+	if err != nil {
+		return nil, err
+	}
+	return V1ListConversations200JSONResponse(page), nil
+}
+
+func (s *server) V1GetConversation(ctx context.Context, req V1GetConversationRequestObject) (V1GetConversationResponseObject, error) {
+	c, err := s.chat.Conversation(ctx, apiCaller(req.AppId, req.Params.EndUser), req.Id)
+	if err != nil {
+		return nil, err
+	}
+	return V1GetConversation200JSONResponse(Conversation{Id: c.ID, AppId: c.AppID, Preview: c.Preview, CreatedAt: c.CreatedAt, Messages: toMessages(c.Messages, false)}), nil
+}
+
+func (s *server) V1SetFeedback(ctx context.Context, req V1SetFeedbackRequestObject) (V1SetFeedbackResponseObject, error) {
+	if err := s.chat.SetFeedback(ctx, apiCaller(req.AppId, req.Body.EndUser), req.Id, string(req.Body.Rating)); err != nil {
+		return nil, err
+	}
+	return V1SetFeedback204Response{}, nil
+}
+
+// V1TranscribeQuestion takes the one part named file, as TranscribeQuestion.
+func (s *server) V1TranscribeQuestion(ctx context.Context, req V1TranscribeQuestionRequestObject) (V1TranscribeQuestionResponseObject, error) {
+	defer drainBody(ctx)
+	_, file, err := s.filePart(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	text, err := s.chat.Transcribe(ctx, apiCaller(req.AppId, ""), req.AppId, file)
+	if err != nil {
+		return nil, err
+	}
+	return V1TranscribeQuestion200JSONResponse(Transcript{Text: text}), nil
+}
+
+// V1GetImage serves an Image to whoever holds a URL chat signed: no API Key.
+func (s *server) V1GetImage(ctx context.Context, req V1GetImageRequestObject) (V1GetImageResponseObject, error) {
+	img, err := s.chat.SignedImage(ctx, req.Id, req.Params.Exp, req.Params.Sig)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := ctx.Value(requestKey{}).(*http.Request)
+	if !ok {
+		img.File.Close()
+		return nil, errors.New("the withRequest middleware is missing")
+	}
+	return imageFile{r, img}, nil
+}
+
+func (i imageFile) VisitV1GetImageResponse(w http.ResponseWriter) error {
+	return i.VisitGetImageResponse(w)
 }

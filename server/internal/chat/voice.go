@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
@@ -38,14 +37,14 @@ type AudioError struct{ Code, Message string }
 
 func (e AudioError) Error() string { return e.Message }
 
-// Transcribe turns a question recorded for an App u can chat with into its text, with the
+// Transcribe turns a question recorded for an App the caller can chat with into its text, with the
 // App's speech-to-text Model. Nothing is stored: the caller asks the text as an ordinary
 // question, so voice goes through the same pipeline as typing. The format is read from the
 // bytes. Anything over the Model's limit is a provider.FileTooLargeError, whatever it holds,
 // and is never sent. audio's errors are returned wrapped, so a size limit it enforces reaches
 // the caller. The caller drains what is left of audio.
-func (s *Service) Transcribe(ctx context.Context, u auth.User, appID uuid.UUID, audio io.Reader) (string, error) {
-	app, err := s.visibleApp(ctx, u, appID)
+func (s *Service) Transcribe(ctx context.Context, c Caller, appID uuid.UUID, audio io.Reader) (string, error) {
+	app, err := s.visibleApp(ctx, c, appID)
 	if err != nil {
 		return "", err
 	}

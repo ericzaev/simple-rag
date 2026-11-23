@@ -176,7 +176,7 @@ func requireSession(spec *openapi3.T, authenticate authenticateFunc) func(http.H
 }
 
 // scopeParams names, by an API Key's scope, the path parameter that must hold its id.
-var scopeParams = map[apikey.Kind]string{apikey.KnowledgeBase: "kb_id"}
+var scopeParams = map[apikey.Kind]string{apikey.KnowledgeBase: "kb_id", apikey.App: "app_id"}
 
 // requireAPIKey authenticates every operation the spec secures with apiKeyAuth (the /v1 API) by
 // its `Authorization: Bearer <secret>`, and refuses a key whose scope is not the one in the path.

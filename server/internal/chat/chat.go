@@ -4,6 +4,8 @@ package chat
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -40,8 +42,11 @@ type Turn struct {
 	Chunks         []Chunk   // as put into the context, best first
 	RetrievalTime  time.Duration
 	Classification *Classification // nil when Classification did not run
+	// APIFilters are the API caller's Metadata filter, which retrieval applied strictly.
+	APIFilters []knowledge.Condition
 
 	s        *Service
+	api      bool // an App's API Key asked: Image markers reach the client as signed URLs
 	app      apps.App
 	target   provider.Target
 	question string
@@ -51,12 +56,18 @@ type Turn struct {
 
 // Answer is how a Turn ended.
 type Answer struct {
+	// Text is the answer as the client got it, and Citations the Chunks it cites, in order of first
+	// citation. For an App's API Key their Image markers are signed URLs, all listed in Images (nil
+	// otherwise).
 	Text           string
-	Citations      []Chunk              // the Chunks the text cites, in order of first citation
+	Citations      []Chunk
+	Images         []ImageLink
 	Usage          *provider.TokenUsage // nil unless the chat Model streams usage
 	NoContext      bool                 // the App's not-found reply, without a chat call
 	Interrupted    bool                 // Text is partial
 	GenerationTime time.Duration
+
+	saved string // Text with its markers as stored
 }
 
 type Message struct {
@@ -70,18 +81,22 @@ type Message struct {
 
 	// How an answer was produced, for the logs.
 	Classification *Classification
-	Chunks         []Chunk // every retrieved Chunk, as put into the context
-	Citations      []Chunk // the Chunks Content cites
+	Chunks         []Chunk     // every retrieved Chunk, as put into the context
+	Citations      []Chunk     // the Chunks Content cites
+	Images         []ImageLink // as in Answer: set for an App's API Key only
+	APIFilters     []knowledge.Condition
 	Usage          *provider.TokenUsage
 	RetrievalTime  time.Duration
 	GenerationTime time.Duration
 }
 
 type Conversation struct {
-	ID        uuid.UUID
-	AppID     uuid.UUID
-	UserID    uuid.UUID
-	UserEmail string // set by Log only
+	ID    uuid.UUID
+	AppID uuid.UUID
+	// Who it is with, set by Log only: a User (UserID, UserEmail) or an End User.
+	UserID    *uuid.UUID
+	UserEmail *string
+	EndUser   *string
 	Preview   bool
 	CreatedAt time.Time
 	Messages  []Message
@@ -99,8 +114,9 @@ type Summary struct {
 // LogSummary is a Conversation in an App's logs.
 type LogSummary struct {
 	Summary
-	UserID                   uuid.UUID
-	UserEmail                string
+	UserID                   *uuid.UUID // a User's Conversation: UserID and UserEmail
+	UserEmail                *string
+	EndUser                  *string // an End User's, through the App's API
 	MessageCount             int
 	FeedbackUp, FeedbackDown int
 	NoContext                bool           // some answer is the not-found reply
@@ -113,10 +129,39 @@ type LogSummary struct {
 
 var ErrNotFound = errors.New("not found")
 
+// Caller is who chats: a User of the built-in chat, or an App's API Key speaking for an End User.
+type Caller struct {
+	User auth.User
+	// App is set, and User zero, for an App's API Key: it opens that App only, Published or not.
+	// EndUser is the API caller's own identifier for a person, naming them within App only.
+	App     uuid.UUID
+	EndUser string
+}
+
+// owner is the Caller as a Conversation stores it: user_id or end_user, the other NULL.
+func (c Caller) owner() (userID *uuid.UUID, endUser *string) {
+	if c.api() {
+		return nil, &c.EndUser
+	}
+	return &c.User.ID, nil
+}
+
+func (c Caller) api() bool { return c.App != uuid.Nil }
+
+// conversation loads one of the caller's Conversations; pgx.ErrNoRows when it is not theirs.
+func (s *Service) conversation(ctx context.Context, c Caller, id uuid.UUID) (db.GetConversationRow, error) {
+	if c.api() {
+		r, err := s.q.GetEndUserConversation(ctx, db.GetEndUserConversationParams{ID: id, EndUser: &c.EndUser, AppID: c.App})
+		return db.GetConversationRow(r), err
+	}
+	return s.q.GetConversation(ctx, db.GetConversationParams{ID: id, UserID: &c.User.ID})
+}
+
 // ErrBadCursor means a page cursor is not one this package handed out.
 var ErrBadCursor = errors.New("cursor is not a next_cursor from this list")
 
 type Service struct {
+	imageKey  []byte // signs Image URLs; derived from the master key
 	pool      *pgxpool.Pool
 	q         *db.Queries
 	apps      *apps.Service
@@ -129,9 +174,14 @@ type Service struct {
 
 // New takes the root of the files volume, where recorded questions are spooled, and clears
 // out recordings a crash left there. tz is the zone of the current date Classification gets.
-func New(pool *pgxpool.Pool, a *apps.Service, kn *knowledge.Service, providers *provider.Service, files string, logger *slog.Logger, tz *time.Location) (*Service, error) {
+// masterKey is the instance's MASTER_KEY, from which the Image URL signing key is derived.
+func New(pool *pgxpool.Pool, a *apps.Service, kn *knowledge.Service, providers *provider.Service, files string, logger *slog.Logger, tz *time.Location, masterKey []byte) (*Service, error) {
+	imageKey, err := hkdf.Key(sha256.New, masterKey, nil, "rag-assistant image url signatures", 32)
+	if err != nil {
+		return nil, fmt.Errorf("deriving the image url key: %w", err)
+	}
 	s := &Service{
-		pool: pool, q: db.New(pool), apps: a, knowledge: kn, providers: providers, spoolDir: filepath.Join(files, "tmp"),
+		imageKey: imageKey, pool: pool, q: db.New(pool), apps: a, knowledge: kn, providers: providers, spoolDir: filepath.Join(files, "tmp"),
 		logger: logger, tz: tz,
 	}
 	if err := removeSpooled(s.spoolDir); err != nil {
@@ -151,29 +201,44 @@ func (s *Service) StartPreview(ctx context.Context, appID, userID, conv uuid.UUI
 	if err != nil {
 		return nil, err
 	}
-	return s.start(ctx, app, userID, conv, true, question)
+	return s.start(ctx, app, Caller{User: auth.User{ID: userID}}, conv, true, question, nil)
 }
 
-// Start is StartPreview for a User's chat: it continues the User's Conversation conv, sending
+// Start is StartPreview for a chat: it continues the caller's Conversation conv, sending
 // its last history_window Messages along, or starts a new one when conv is uuid.Nil. Members
 // can only chat with Published Apps. Anything else (unknown App, someone else's or a Preview
-// Conversation) is ErrNotFound.
-func (s *Service) Start(ctx context.Context, u auth.User, appID, conv uuid.UUID, question string) (*Turn, error) {
-	app, err := s.visibleApp(ctx, u, appID)
+// Conversation) is ErrNotFound. filters, from an API caller, must also hold for every Chunk
+// retrieved, as a Category's static filter does; each is checked against the App's Metadata
+// Fields (knowledge.ValidationError on "filters.<i>.…").
+func (s *Service) Start(ctx context.Context, c Caller, appID, conv uuid.UUID, question string, filters []knowledge.Condition) (*Turn, error) {
+	app, err := s.visibleApp(ctx, c, appID)
 	if err != nil {
 		return nil, err
 	}
-	return s.start(ctx, app, u.ID, conv, false, question)
+	if len(filters) > 0 {
+		fields, err := s.knowledge.FieldsOf(ctx, app.KnowledgeBaseIDs)
+		if err != nil {
+			return nil, fmt.Errorf("loading metadata fields: %w", err)
+		}
+		var errs []knowledge.FieldError
+		if filters, errs = knowledge.CheckFilter(fields, filters); len(errs) > 0 {
+			for i := range errs {
+				errs[i].Field = "filters." + errs[i].Field
+			}
+			return nil, knowledge.ValidationError{Fields: errs}
+		}
+	}
+	return s.start(ctx, app, c, conv, false, question, filters)
 }
 
-func (s *Service) start(ctx context.Context, app apps.App, userID, conv uuid.UUID, preview bool, question string) (*Turn, error) {
+func (s *Service) start(ctx context.Context, app apps.App, caller Caller, conv uuid.UUID, preview bool, question string, filters []knowledge.Condition) (*Turn, error) {
 	_, target, err := s.providers.Resolve(ctx, app.ChatModelID)
 	if err != nil {
 		return nil, fmt.Errorf("resolving the chat model: %w", err)
 	}
-	t := &Turn{ConversationID: conv, s: s, app: app, target: target, question: question}
+	t := &Turn{ConversationID: conv, APIFilters: filters, s: s, api: caller.api(), app: app, target: target, question: question}
 	if conv != uuid.Nil {
-		c, err := s.q.GetConversation(ctx, db.GetConversationParams{ID: conv, UserID: userID})
+		c, err := s.conversation(ctx, caller, conv)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && (c.AppID != app.ID || c.Preview != preview) {
 			return nil, ErrNotFound
 		}
@@ -205,19 +270,21 @@ func (s *Service) start(ctx context.Context, app apps.App, userID, conv uuid.UUI
 		query = cl.StandaloneQuestion
 	}
 	if t.reply == "" {
-		// The filter is the Category's static one AND the extracted one (AND enabled, which search
-		// adds). Ticket 19 adds the API caller's filters to static: kept on the retry too.
+		// The filter is the Category's static one AND the extracted one AND the API caller's (AND
+		// enabled, which search adds). The caller's is strict, as the extracted one is: a Knowledge
+		// Base without its field is not searched, since an outside caller may scope by it (a tenant,
+		// a department). Only the extracted one is dropped on the retry.
 		var static, extracted []knowledge.Condition
 		if cl != nil {
 			static, extracted = cl.StaticFilter, cl.Filters
 		}
 		started := time.Now()
-		hits, err := s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK, static, extracted)
+		hits, err := s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK, static, slices.Concat(extracted, filters))
 		if err == nil && len(hits) == 0 && len(extracted) > 0 {
 			// ponytail: the retry embeds the question again; pass the vectors along if that cost shows.
 			cl.RetriedWithoutFilters = true
 			s.logger.InfoContext(ctx, "nothing matched the extracted filters; retrying without them", "app_id", app.ID, "filters", extracted)
-			hits, err = s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK, static, nil)
+			hits, err = s.knowledge.Retrieve(ctx, kbIDs, query, app.TopK, static, filters)
 		}
 		if err != nil {
 			return nil, err
@@ -241,7 +308,8 @@ func (s *Service) start(ctx context.Context, app apps.App, userID, conv uuid.UUI
 		q := s.q.WithTx(tx)
 		var err error
 		if conv == uuid.Nil {
-			t.ConversationID, err = q.CreateConversation(ctx, db.CreateConversationParams{AppID: app.ID, UserID: userID, Preview: preview})
+			userID, endUser := caller.owner()
+			t.ConversationID, err = q.CreateConversation(ctx, db.CreateConversationParams{AppID: app.ID, UserID: userID, EndUser: endUser, Preview: preview})
 		} else {
 			err = q.TouchConversation(ctx, conv)
 		}
@@ -283,9 +351,19 @@ func (s *Service) history(ctx context.Context, conv uuid.UUID, n int) ([]provide
 	return out, nil
 }
 
-// visibleApp is the App if u may chat with it (apps decides), else ErrNotFound.
-func (s *Service) visibleApp(ctx context.Context, u auth.User, appID uuid.UUID) (apps.App, error) {
-	app, err := s.apps.GetVisible(ctx, u, appID)
+// visibleApp is the App if c may chat with it, else ErrNotFound: for a User apps decides, and an
+// App's API Key has its App, Published or not.
+func (s *Service) visibleApp(ctx context.Context, c Caller, appID uuid.UUID) (apps.App, error) {
+	var app apps.App
+	var err error
+	switch {
+	case !c.api():
+		app, err = s.apps.GetVisible(ctx, c.User, appID)
+	case appID != c.App:
+		return apps.App{}, ErrNotFound
+	default:
+		app, err = s.apps.Get(ctx, appID)
+	}
 	if errors.Is(err, apps.ErrNotFound) {
 		return apps.App{}, ErrNotFound
 	}
@@ -299,23 +377,25 @@ func (s *Service) visibleApp(ctx context.Context, u auth.User, appID uuid.UUID) 
 // Category the App's no-Category reply when it has one; neither makes a chat call.
 // Save it with Save, however it ended.
 func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, error) {
+	// Only Images of the retrieved Chunks may be shown, and, for an App's API Key, signed.
+	allowed := imageIDs(t.Chunks)
+	var l *links
+	if t.api {
+		l = t.s.links(allowed)
+	}
+	send := func(d string) error { return onDelta(l.text(d)) }
 	var a Answer
 	var err error
 	if t.reply != "" {
 		a = Answer{Text: t.reply}
 		t.Classification.FixedReply = true // set here, not in start: an abandoned Turn never sent it
-		err = onDelta(a.Text)
+		err = send(a.Text)
 	} else if len(t.Chunks) == 0 {
 		a = Answer{Text: t.app.NotFoundReply, NoContext: true}
-		err = onDelta(a.Text)
+		err = send(a.Text)
 	} else {
 		var b strings.Builder
-		f := markerFilter{allowed: map[uuid.UUID]bool{}}
-		for _, c := range t.Chunks {
-			for _, id := range c.ImageIDs {
-				f.allowed[id] = true
-			}
-		}
+		f := markerFilter{allowed: allowed}
 		started := time.Now()
 		a.Usage, err = provider.StreamChat(ctx, t.target, prompt(t.app.SystemPrompt, t.Chunks, t.history, t.question),
 			provider.ChatParams{Temperature: &t.app.Temperature, MaxTokens: &t.app.MaxTokens},
@@ -323,7 +403,7 @@ func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, 
 				if d = f.push(d); d == "" {
 					return nil
 				}
-				if err := onDelta(d); err != nil {
+				if err := send(d); err != nil {
 					return err
 				}
 				b.WriteString(d) // only what reached the client is kept
@@ -333,7 +413,7 @@ func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, 
 		// Text that looked like the start of a marker and was not. When the answer stopped early
 		// it was never sent, so it is not kept either: the saved answer is what the client got.
 		if rest := f.flush(); rest != "" && err == nil {
-			if err = onDelta(rest); err == nil {
+			if err = send(rest); err == nil {
 				b.WriteString(rest)
 			}
 		}
@@ -341,10 +421,16 @@ func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, 
 		a.Citations = cited(a.Text, t.Chunks)
 	}
 	a.Interrupted = err != nil && !a.NoContext && t.reply == ""
+	a.saved = a.Text
+	if l != nil {
+		a.Text = l.text(a.Text)
+		a.Citations = l.chunks(a.Citations)
+		a.Images = l.signed
+	}
 	return a, err
 }
 
-// Save stores the answer, even when ctx is what ended it.
+// Save stores the answer Answer returned, even when ctx is what ended it.
 func (t *Turn) Save(ctx context.Context, a Answer) error { return t.save(ctx, a, true) }
 
 // Abandon stores an empty interrupted answer for a client that left before Answer ran, so no
@@ -364,8 +450,13 @@ func (t *Turn) save(ctx context.Context, a Answer, timed bool) error {
 		chunks = []byte("[]")
 	}
 	p := db.CreateMessageParams{
-		ID: t.MessageID, ConversationID: t.ConversationID, Role: "answer", Content: a.Text,
+		ID: t.MessageID, ConversationID: t.ConversationID, Role: "answer", Content: a.saved,
 		Interrupted: a.Interrupted, NoContext: a.NoContext, Chunks: chunks,
+	}
+	if len(t.APIFilters) > 0 {
+		if p.ApiFilters, err = json.Marshal(t.APIFilters); err != nil {
+			return fmt.Errorf("encoding the api filters: %w", err)
+		}
 	}
 	if t.Classification != nil {
 		if p.Classification, err = json.Marshal(t.Classification); err != nil {
@@ -384,28 +475,38 @@ func (t *Turn) save(ctx context.Context, a Answer, timed bool) error {
 	return nil
 }
 
-// Conversation returns one of u's Conversations with its Messages, oldest first. A Member's
-// Conversation with an App that is no longer Published is ErrNotFound.
-func (s *Service) Conversation(ctx context.Context, u auth.User, id uuid.UUID) (Conversation, error) {
-	c, err := s.q.GetConversation(ctx, db.GetConversationParams{ID: id, UserID: u.ID})
+// Conversation returns one of the caller's Conversations with its Messages, oldest first. A
+// Member's Conversation with an App that is no longer Published, and an End User's with another
+// App, is ErrNotFound. For an App's API Key the answers' Image markers are signed as in Answer.
+func (s *Service) Conversation(ctx context.Context, caller Caller, id uuid.UUID) (Conversation, error) {
+	c, err := s.conversation(ctx, caller, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Conversation{}, ErrNotFound
 	}
 	if err != nil {
 		return Conversation{}, fmt.Errorf("loading conversation: %w", err)
 	}
-	if _, err := s.visibleApp(ctx, u, c.AppID); err != nil {
+	if _, err := s.visibleApp(ctx, caller, c.AppID); err != nil {
 		return Conversation{}, err
 	}
-	out := Conversation{ID: c.ID, AppID: c.AppID, UserID: u.ID, Preview: c.Preview, CreatedAt: c.CreatedAt}
-	out.Messages, err = s.messages(ctx, id)
-	return out, err
+	out := Conversation{ID: c.ID, AppID: c.AppID, Preview: c.Preview, CreatedAt: c.CreatedAt}
+	if out.Messages, err = s.messages(ctx, id); err != nil || !caller.api() {
+		return out, err
+	}
+	for i, m := range out.Messages {
+		if m.Role == "answer" { // a question is the End User's own text: its markers are never signed
+			l := s.links(imageIDs(m.Chunks))
+			out.Messages[i].Content, out.Messages[i].Citations = l.text(m.Content), l.chunks(m.Citations)
+			out.Messages[i].Images = l.signed
+		}
+	}
+	return out, nil
 }
 
-// Conversations lists u's own Conversations with an App, most recently active first, Previews
-// left out. cursor is "" or a next cursor this returned; next is "" on the last page.
-func (s *Service) Conversations(ctx context.Context, u auth.User, appID uuid.UUID, cursor string, limit int) (_ []Summary, next string, _ error) {
-	if _, err := s.visibleApp(ctx, u, appID); err != nil {
+// Conversations lists the caller's own Conversations with an App, most recently active first,
+// Previews left out. cursor is "" or a next cursor this returned; next is "" on the last page.
+func (s *Service) Conversations(ctx context.Context, caller Caller, appID uuid.UUID, cursor string, limit int) (_ []Summary, next string, _ error) {
+	if _, err := s.visibleApp(ctx, caller, appID); err != nil {
 		return nil, "", err
 	}
 	at, id, err := decodeCursor(cursor)
@@ -413,7 +514,16 @@ func (s *Service) Conversations(ctx context.Context, u auth.User, appID uuid.UUI
 		return nil, "", err
 	}
 	limit = min(max(limit, 1), 200)
-	rows, err := s.q.ListUserConversations(ctx, db.ListUserConversationsParams{UserID: u.ID, AppID: appID, CursorAt: at, CursorID: id, Lim: int32(limit + 1)})
+	var rows []db.ListUserConversationsRow
+	if caller.api() {
+		var es []db.ListEndUserConversationsRow
+		es, err = s.q.ListEndUserConversations(ctx, db.ListEndUserConversationsParams{EndUser: &caller.EndUser, AppID: appID, CursorAt: at, CursorID: id, Lim: int32(limit + 1)})
+		for _, r := range es {
+			rows = append(rows, db.ListUserConversationsRow(r))
+		}
+	} else {
+		rows, err = s.q.ListUserConversations(ctx, db.ListUserConversationsParams{UserID: &caller.User.ID, AppID: appID, CursorAt: at, CursorID: id, Lim: int32(limit + 1)})
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("listing conversations: %w", err)
 	}
@@ -428,18 +538,29 @@ func (s *Service) Conversations(ctx context.Context, u auth.User, appID uuid.UUI
 	return out, next, nil
 }
 
-// SetFeedback rates one of u's answer Messages up or down, replacing any earlier rating.
-// Preview answers, and a Member's answers from an App no longer Published, are ErrNotFound.
-func (s *Service) SetFeedback(ctx context.Context, u auth.User, messageID uuid.UUID, rating string) error {
-	appID, err := s.q.GetRateableAnswerApp(ctx, db.GetRateableAnswerAppParams{ID: messageID, UserID: u.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("loading the answer: %w", err)
-	}
-	if _, err := s.visibleApp(ctx, u, appID); err != nil {
-		return err
+// SetFeedback rates one of the caller's answer Messages up or down, replacing any earlier rating.
+// Preview answers, a Member's answers from an App no longer Published, and an End User's from
+// another App, are ErrNotFound.
+func (s *Service) SetFeedback(ctx context.Context, caller Caller, messageID uuid.UUID, rating string) error {
+	if caller.api() {
+		ok, err := s.q.IsEndUserAnswer(ctx, db.IsEndUserAnswerParams{ID: messageID, EndUser: &caller.EndUser, AppID: caller.App})
+		if err != nil {
+			return fmt.Errorf("loading the answer: %w", err)
+		}
+		if !ok {
+			return ErrNotFound
+		}
+	} else {
+		appID, err := s.q.GetRateableAnswerApp(ctx, db.GetRateableAnswerAppParams{ID: messageID, UserID: &caller.User.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("loading the answer: %w", err)
+		}
+		if _, err := s.visibleApp(ctx, caller, appID); err != nil {
+			return err
+		}
 	}
 	if err := s.q.SetFeedback(ctx, db.SetFeedbackParams{ID: messageID, Feedback: &rating}); err != nil {
 		return fmt.Errorf("saving feedback: %w", err)
@@ -447,7 +568,7 @@ func (s *Service) SetFeedback(ctx context.Context, u auth.User, messageID uuid.U
 	return nil
 }
 
-// Logs lists every User's Conversations with an App, most recently active first, Previews
+// Logs lists every User's and End User's Conversations with an App, most recently active first, Previews
 // left out. Cursors work as in Conversations.
 func (s *Service) Logs(ctx context.Context, appID uuid.UUID, cursor string, limit int) (_ []LogSummary, next string, _ error) {
 	if _, err := s.apps.Get(ctx, appID); errors.Is(err, apps.ErrNotFound) {
@@ -471,7 +592,7 @@ func (s *Service) Logs(ctx context.Context, appID uuid.UUID, cursor string, limi
 	out := make([]LogSummary, len(rows))
 	for i, r := range rows {
 		out[i] = LogSummary{
-			Summary: Summary{r.ID, appID, r.FirstQuestion, r.CreatedAt, r.UpdatedAt}, UserID: r.UserID, UserEmail: r.UserEmail,
+			Summary: Summary{r.ID, appID, r.FirstQuestion, r.CreatedAt, r.UpdatedAt}, UserID: r.UserID, UserEmail: r.UserEmail, EndUser: r.EndUser,
 			MessageCount: int(r.MessageCount), FeedbackUp: int(r.FeedbackUp), FeedbackDown: int(r.FeedbackDown),
 			NoContext: r.NoContext, NoCategory: r.NoCategory, RetriedWithoutFilters: r.RetriedWithoutFilters, Categories: r.Categories, TotalTokens: int(r.TotalTokens),
 		}
@@ -505,7 +626,7 @@ func decodeCursor(c string) (*time.Time, *uuid.UUID, error) {
 	return &at, &id, nil
 }
 
-// Log returns any User's Conversation from the logs; a Preview Conversation is ErrNotFound.
+// Log returns any User's or End User's Conversation from the logs; a Preview Conversation is ErrNotFound.
 func (s *Service) Log(ctx context.Context, id uuid.UUID) (Conversation, error) {
 	c, err := s.q.GetLogConversation(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -514,7 +635,7 @@ func (s *Service) Log(ctx context.Context, id uuid.UUID) (Conversation, error) {
 	if err != nil {
 		return Conversation{}, fmt.Errorf("loading conversation: %w", err)
 	}
-	out := Conversation{ID: c.ID, AppID: c.AppID, UserID: c.UserID, UserEmail: c.UserEmail, CreatedAt: c.CreatedAt}
+	out := Conversation{ID: c.ID, AppID: c.AppID, UserID: c.UserID, UserEmail: c.UserEmail, EndUser: c.EndUser, CreatedAt: c.CreatedAt}
 	out.Messages, err = s.messages(ctx, id)
 	return out, err
 }
@@ -533,6 +654,9 @@ func (s *Service) messages(ctx context.Context, conv uuid.UUID) ([]Message, erro
 		}
 		if err := json.Unmarshal(r.Chunks, &m.Chunks); err != nil {
 			return nil, fmt.Errorf("decoding the chunks of message %s: %w", r.ID, err)
+		}
+		if err := json.Unmarshal(r.ApiFilters, &m.APIFilters); err != nil {
+			return nil, fmt.Errorf("decoding the api filters of message %s: %w", r.ID, err)
 		}
 		if r.Classification != nil {
 			if err := json.Unmarshal(r.Classification, &m.Classification); err != nil {

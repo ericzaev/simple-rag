@@ -13,13 +13,15 @@ import (
 )
 
 const createAPIKey = `-- name: CreateAPIKey :one
-INSERT INTO api_keys (name, kb_id, secret_hash, mask) VALUES ($1, $2, $3, $4)
-RETURNING id, name, kb_id, mask, created_at, revoked_at
+INSERT INTO api_keys (name, kb_id, app_id, secret_hash, mask)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, name, kb_id, app_id, mask, created_at, revoked_at
 `
 
 type CreateAPIKeyParams struct {
 	Name       string
 	KbID       *uuid.UUID
+	AppID      *uuid.UUID
 	SecretHash []byte
 	Mask       string
 }
@@ -28,6 +30,7 @@ type CreateAPIKeyRow struct {
 	ID        uuid.UUID
 	Name      string
 	KbID      *uuid.UUID
+	AppID     *uuid.UUID
 	Mask      string
 	CreatedAt time.Time
 	RevokedAt *time.Time
@@ -37,6 +40,7 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Cre
 	row := q.db.QueryRow(ctx, createAPIKey,
 		arg.Name,
 		arg.KbID,
+		arg.AppID,
 		arg.SecretHash,
 		arg.Mask,
 	)
@@ -45,6 +49,7 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Cre
 		&i.ID,
 		&i.Name,
 		&i.KbID,
+		&i.AppID,
 		&i.Mask,
 		&i.CreatedAt,
 		&i.RevokedAt,
@@ -53,53 +58,57 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Cre
 }
 
 const getAPIKeyScope = `-- name: GetAPIKeyScope :one
-SELECT kb_id FROM api_keys WHERE secret_hash = $1 AND revoked_at IS NULL
+SELECT kb_id, app_id FROM api_keys WHERE secret_hash = $1 AND revoked_at IS NULL
 `
 
-func (q *Queries) GetAPIKeyScope(ctx context.Context, secretHash []byte) (*uuid.UUID, error) {
+type GetAPIKeyScopeRow struct {
+	KbID  *uuid.UUID
+	AppID *uuid.UUID
+}
+
+func (q *Queries) GetAPIKeyScope(ctx context.Context, secretHash []byte) (GetAPIKeyScopeRow, error) {
 	row := q.db.QueryRow(ctx, getAPIKeyScope, secretHash)
-	var kb_id *uuid.UUID
-	err := row.Scan(&kb_id)
-	return kb_id, err
+	var i GetAPIKeyScopeRow
+	err := row.Scan(&i.KbID, &i.AppID)
+	return i, err
 }
 
-const knowledgeBaseExists = `-- name: KnowledgeBaseExists :one
-SELECT EXISTS (SELECT 1 FROM knowledge_bases WHERE id = $1)
+const listAPIKeys = `-- name: ListAPIKeys :many
+SELECT id, name, kb_id, app_id, mask, created_at, revoked_at FROM api_keys
+WHERE kb_id = $1 OR app_id = $2
+ORDER BY id
 `
 
-func (q *Queries) KnowledgeBaseExists(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, knowledgeBaseExists, id)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type ListAPIKeysParams struct {
+	KbID  *uuid.UUID
+	AppID *uuid.UUID
 }
 
-const listKnowledgeBaseAPIKeys = `-- name: ListKnowledgeBaseAPIKeys :many
-SELECT id, name, kb_id, mask, created_at, revoked_at FROM api_keys WHERE kb_id = $1 ORDER BY id
-`
-
-type ListKnowledgeBaseAPIKeysRow struct {
+type ListAPIKeysRow struct {
 	ID        uuid.UUID
 	Name      string
 	KbID      *uuid.UUID
+	AppID     *uuid.UUID
 	Mask      string
 	CreatedAt time.Time
 	RevokedAt *time.Time
 }
 
-func (q *Queries) ListKnowledgeBaseAPIKeys(ctx context.Context, kbID *uuid.UUID) ([]ListKnowledgeBaseAPIKeysRow, error) {
-	rows, err := q.db.Query(ctx, listKnowledgeBaseAPIKeys, kbID)
+// The keys of one scope: pass its column, the other NULL.
+func (q *Queries) ListAPIKeys(ctx context.Context, arg ListAPIKeysParams) ([]ListAPIKeysRow, error) {
+	rows, err := q.db.Query(ctx, listAPIKeys, arg.KbID, arg.AppID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListKnowledgeBaseAPIKeysRow
+	var items []ListAPIKeysRow
 	for rows.Next() {
-		var i ListKnowledgeBaseAPIKeysRow
+		var i ListAPIKeysRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
 			&i.KbID,
+			&i.AppID,
 			&i.Mask,
 			&i.CreatedAt,
 			&i.RevokedAt,
@@ -126,4 +135,22 @@ func (q *Queries) RevokeAPIKey(ctx context.Context, id uuid.UUID) (int64, error)
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const scopeExists = `-- name: ScopeExists :one
+SELECT EXISTS (SELECT 1 FROM knowledge_bases k WHERE k.id = $1::uuid
+               UNION ALL
+               SELECT 1 FROM apps a WHERE a.id = $2::uuid)
+`
+
+type ScopeExistsParams struct {
+	KbID  *uuid.UUID
+	AppID *uuid.UUID
+}
+
+func (q *Queries) ScopeExists(ctx context.Context, arg ScopeExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, scopeExists, arg.KbID, arg.AppID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

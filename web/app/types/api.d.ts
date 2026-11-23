@@ -783,6 +783,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/apps/{id}/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the API Keys scoped to an App, oldest first
+         * @description As `listKnowledgeBaseApiKeys`: revoked keys stay listed with `revoked_at`, secrets are never
+         *     shown again, only `mask`. Revoke with `revokeApiKey`. 404 for an unknown App.
+         */
+        get: operations["listAppApiKeys"];
+        put?: never;
+        /**
+         * Create an API Key scoped to an App
+         * @description The answer holds the `secret` (`app_live_…`), shown this once: only its hash is stored. The
+         *     key can call only the `/v1/apps/{app_id}/…` operations of this App, whether or not the App is
+         *     Published (publishing only decides what Members see). A blank `name` is 422 `name`
+         *     `invalid_format`; 404 for an unknown App.
+         */
+        post: operations["createAppApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apps": {
         parameters: {
             query?: never;
@@ -1256,6 +1284,162 @@ export interface paths {
         };
         /** List a Document's Chunks in text order (read-only) */
         get: operations["v1ListChunks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the App a question for an End User and stream the answer (SSE)
+         * @description The same pipeline and the same SSE stream as the built-in chat (`sendMessage`): `start`
+         *     (ChatStartEvent), `message` (ChatMessageEvent) pieces, then exactly one of `message_end`
+         *     (ChatMessageEndEvent, without `trace`) or `error` (ChatErrorEvent). Read it with `fetch`
+         *     and a ReadableStream, or any SSE client that can POST.
+         *
+         *     `message_end` carries the answer Message's `message_id`, `citations`, `category`,
+         *     `standalone_question`, `usage` and `images`. Image markers, in the `message` pieces, in
+         *     `answer` and in the citations' `text`, are rewritten into signed URLs:
+         *     `![](/v1/images/<image_id>?exp=<unix>&sig=<signature>)`, a path on this API's origin that
+         *     works without the API Key for 1 hour (`v1GetImage`). `images` lists every Image of the
+         *     answer and of the citations with its `image_id` and `url`, for clients that prefer to proxy.
+         *
+         *     Without `conversation_id` a new Conversation starts for `end_user`; with it the question
+         *     continues that Conversation, which must be the same End User's with this App (else 404),
+         *     and its last `history_window` Messages are sent along. `filters` narrows retrieval: they are
+         *     ANDed with the Category's static filter and Classification's extracted filter, and kept when
+         *     retrieval is retried without the extracted one. Each condition must name a Metadata Field of
+         *     one of the App's Knowledge Bases and suit its type (422 `filters.<i>.field` `unknown_field`,
+         *     `filters.<i>.op` `invalid_option`, `filters.<i>.value` `invalid_type`/`invalid_option`/
+         *     `invalid_date`). They are strict: a Knowledge Base without the field is not searched at all,
+         *     and a Document without a value for it never matches. The App's logs show them as
+         *     `trace.api_filters`.
+         *
+         *     Failures before the stream starts are JSON errors: 401 for a missing, unknown or revoked
+         *     key, 403 for a key of another scope, 404 for an unknown App or `conversation_id`, 422 for an
+         *     invalid body, 502 `upstream_error` when the question cannot be embedded.
+         */
+        post: operations["v1SendMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List an End User's Conversations with the App, most recently active first
+         * @description As `listConversations`, for the End User `end_user` only.
+         */
+        get: operations["v1ListConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get one of an End User's Conversations with its Messages, oldest first
+         * @description Use it to show and resume a Conversation. Image markers in `content` and in the citations'
+         *     `text` are signed URLs, and each answer lists its Images in `images`, as in `v1SendMessage`.
+         *     404 for a Conversation of another End User or another App.
+         */
+        get: operations["v1GetConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/messages/{id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Rate an answer Message for its End User, or change the rating
+         * @description Admins see the rating in the App's logs. 404 when the Message is not an answer in one of
+         *     `end_user`'s Conversations with this App.
+         */
+        put: operations["v1SetFeedback"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/transcripts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a recorded question into text with the App's speech-to-text Model
+         * @description As `transcribeQuestion`: one recording in a multipart part named `file` (WebM, MP4/M4A,
+         *     Ogg, WAV or MP3, read from the bytes), the recognized text back, nothing stored. Ask the
+         *     text with `v1SendMessage`. 409 `voice_input_disabled` when the App has no speech-to-text
+         *     Model, 413 `audio_too_large` over the Model's limit, 422 `file` `required`,
+         *     `unsupported_file_type`, `no_speech` or `question_too_long`, 502 `upstream_error`.
+         */
+        post: operations["v1TranscribeQuestion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/images/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an Image through a signed URL
+         * @description The URL is the credential, so this takes no API Key: use the `url` of `images` (or of a
+         *     rewritten marker) as is, e.g. as an `<img src>` on this API's origin. It works until `exp`,
+         *     1 hour after it was issued; fetch the answer or Conversation again for fresh URLs. An expired
+         *     URL, or one whose `id`, `exp` or `sig` was changed, is 403 `forbidden`. Served as `getImage`
+         *     (inline, its own image type, `nosniff`, an `ETag`); 404 when the Image is gone.
+         */
+        get: operations["v1GetImage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1951,6 +2135,12 @@ export interface components {
         /** @description How an answer was produced, in the Preview and in the logs. */
         PreviewTrace: {
             /**
+             * @description The Metadata filter the API caller sent (`v1SendMessage` `filters`), which retrieval
+             *     applied AND the Classification's filters, also on a retry without the extracted ones.
+             *     Empty for the built-in chat and the Preview, and in answers saved before it existed.
+             */
+            api_filters: components["schemas"]["MetadataCondition"][];
+            /**
              * @description Null when Classification did not run: the App has no Categories and the Conversation no
              *     history (and in answers saved before Classification existed).
              */
@@ -2061,6 +2251,12 @@ export interface components {
             /** @description Nothing matched the extracted Metadata filters, so retrieval was retried without them (see `Classification`). */
             retried_without_filters: boolean;
             trace?: components["schemas"]["PreviewTrace"];
+            /**
+             * @description `/v1` only: every Image of `answer` and of the citations (`image_ids`), each once, with a
+             *     signed URL. There, markers in `answer`, `message` pieces and citation `text` are already
+             *     rewritten into these URLs.
+             */
+            images?: components["schemas"]["SignedImage"][];
         };
         /**
          * @description SSE `error`, the last event when the answer failed part-way; the partial answer is saved
@@ -2096,8 +2292,40 @@ export interface components {
             citations: components["schemas"]["RetrievedChunk"][];
             trace?: components["schemas"]["PreviewTrace"];
             usage?: components["schemas"]["TokenUsage"];
+            /** @description `/v1` only, on answers: as `ChatMessageEndEvent.images`. */
+            images?: components["schemas"]["SignedImage"][];
             /** Format: date-time */
             created_at: string;
+        };
+        /** @description An Image with a URL that serves it without an API Key for 1 hour (`v1GetImage`). */
+        SignedImage: {
+            /** Format: uuid */
+            image_id: string;
+            /**
+             * @description A path on this API's origin, `/v1/images/<image_id>?exp=<unix>&sig=<signature>`.
+             * @example /v1/images/0198c1a2-7b3c-7d4e-8f90-a1b2c3d4e5f6?exp=1767225600&sig=Xb3k…
+             */
+            url: string;
+        };
+        /**
+         * @description The caller's own identifier for the person chatting (an account id, say), taken as is. It
+         *     names a person within one App only; it is not a User and has no login.
+         */
+        EndUser: string;
+        V1NewMessage: {
+            end_user: components["schemas"]["EndUser"];
+            question: string;
+            /**
+             * Format: uuid
+             * @description Continue this Conversation of the same End User; omit to start a new one.
+             */
+            conversation_id?: string;
+            /** @description Metadata conditions retrieval must also meet, all of them (see `v1SendMessage`). */
+            filters?: components["schemas"]["MetadataCondition"][];
+        };
+        V1FeedbackInput: {
+            end_user: components["schemas"]["EndUser"];
+            rating: components["schemas"]["Feedback"];
         };
         /**
          * @description Thumbs up or thumbs down.
@@ -2159,9 +2387,15 @@ export interface components {
         LogConversationSummary: {
             /** Format: uuid */
             id: string;
-            /** Format: uuid */
-            user_id: string;
-            user_email: string;
+            /**
+             * Format: uuid
+             * @description The User who chatted; null for an End User's Conversation through the API.
+             */
+            user_id: string | null;
+            /** @description Null for an End User's Conversation; show `end_user` instead. */
+            user_email: string | null;
+            /** @description The End User of a Conversation through the API (`v1SendMessage`); null for a User's. */
+            end_user: string | null;
             first_question: string;
             /** @description Questions and answers together. */
             message_count: number;
@@ -2201,9 +2435,15 @@ export interface components {
             id: string;
             /** Format: uuid */
             app_id: string;
-            /** Format: uuid */
-            user_id: string;
-            user_email: string;
+            /**
+             * Format: uuid
+             * @description The User who chatted; null for an End User's Conversation through the API.
+             */
+            user_id: string | null;
+            /** @description Null for an End User's Conversation; show `end_user` instead. */
+            user_email: string | null;
+            /** @description The End User of a Conversation through the API (`v1SendMessage`); null for a User's. */
+            end_user: string | null;
             /** Format: date-time */
             created_at: string;
             messages: components["schemas"]["Message"][];
@@ -2220,10 +2460,11 @@ export interface components {
             messages: components["schemas"]["Message"][];
         };
         /**
-         * @description What an API Key may use; `scope_id` names it. knowledge_base keys call `/v1/knowledge-bases/{scope_id}/…`.
+         * @description What an API Key may use; `scope_id` names it. knowledge_base keys call
+         *     `/v1/knowledge-bases/{scope_id}/…`, app keys `/v1/apps/{scope_id}/…`.
          * @enum {string}
          */
-        ApiKeyScope: "knowledge_base";
+        ApiKeyScope: "knowledge_base" | "app";
         ApiKey: {
             /** Format: uuid */
             id: string;
@@ -2231,7 +2472,7 @@ export interface components {
             scope: components["schemas"]["ApiKeyScope"];
             /**
              * Format: uuid
-             * @description The Knowledge Base the key is scoped to.
+             * @description The Knowledge Base or App the key is scoped to.
              */
             scope_id: string;
             /**
@@ -2258,7 +2499,7 @@ export interface components {
             api_key: components["schemas"]["ApiKey"];
             /**
              * @description Shown once, here: only its hash is stored. Send it as `Authorization: Bearer <secret>`.
-             *     Starts with `kb_live_`.
+             *     Starts with `kb_live_` (Knowledge Base keys) or `app_live_` (App keys).
              * @example kb_live_K3T5VXQ2N7HB4WQZ6R1MJP7QZK
              */
             secret: string;
@@ -2329,6 +2570,10 @@ export interface components {
         Id: string;
         /** @description The Knowledge Base the API Key is scoped to. */
         KbId: string;
+        /** @description The App the API Key is scoped to. */
+        AppId: string;
+        /** @description The End User, as in `V1NewMessage.end_user`. */
+        EndUser: components["schemas"]["EndUser"];
         /**
          * @description The Document's External ID, URL-encoded (`/` as `%2F`). Decoded, it is checked as
          *     `ExternalId`: blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
@@ -3605,6 +3850,59 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    listAppApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every API Key of the App */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyList"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createAppApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewApiKey"];
+            };
+        };
+        responses: {
+            /** @description The new key with its secret */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedApiKey"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
     listApps: {
         parameters: {
             query?: never;
@@ -4374,6 +4672,203 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1SendMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The App the API Key is scoped to. */
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["V1NewMessage"];
+            };
+        };
+        responses: {
+            /** @description The answer as an SSE stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1ListConversations: {
+        parameters: {
+            query: {
+                /** @description The End User, as in `V1NewMessage.end_user`. */
+                end_user: components["parameters"]["EndUser"];
+                /** @description The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`. */
+                cursor?: components["parameters"]["PageCursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description The App the API Key is scoped to. */
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Conversations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationPage"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1GetConversation: {
+        parameters: {
+            query: {
+                /** @description The End User, as in `V1NewMessage.end_user`. */
+                end_user: components["parameters"]["EndUser"];
+            };
+            header?: never;
+            path: {
+                /** @description The App the API Key is scoped to. */
+                app_id: components["parameters"]["AppId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Conversation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1SetFeedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The App the API Key is scoped to. */
+                app_id: components["parameters"]["AppId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["V1FeedbackInput"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1TranscribeQuestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The App the API Key is scoped to. */
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The recognized text, to be asked as the question */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transcript"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            502: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1GetImage: {
+        parameters: {
+            query: {
+                /** @description When the URL expires, in Unix seconds. */
+                exp: number;
+                sig: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Image's bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

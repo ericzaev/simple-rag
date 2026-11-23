@@ -33,7 +33,11 @@ async function load() {
 await load()
 useHead({ title: () => app.value?.name ?? t('apps.title') })
 
-const onLogs = computed(() => route.name === 'apps-id-logs')
+// The breadcrumb names the tab when it isn't Settings; the Save button belongs to Settings only.
+const subTab = computed(() => ({
+  'apps-id-logs': t('apps.tabs.logs'),
+  'apps-id-api-keys': t('apps.tabs.apiKeys'),
+} as Record<string, string>)[String(route.name)])
 
 // Members see only Published Apps; the badge and the button say which this one is.
 async function setPublished(published: boolean) {
@@ -48,11 +52,10 @@ async function setPublished(published: boolean) {
   }
 }
 
-// The API Keys tab arrives with its ticket.
 const tabs = computed(() => [
   { label: t('apps.tabs.settings'), to: `/apps/${id}` },
   { label: t('apps.tabs.logs'), to: `/apps/${id}/logs` },
-  { label: t('apps.tabs.apiKeys') },
+  { label: t('apps.tabs.apiKeys'), to: `/apps/${id}/api-keys` },
 ])
 </script>
 
@@ -62,11 +65,11 @@ const tabs = computed(() => [
       <ULink to="/apps" raw class="link">{{ t('apps.title') }}</ULink>
       <template v-if="app">
         <span aria-hidden="true">/</span>
-        <ULink v-if="onLogs" :to="`/apps/${app.id}`" raw class="link">{{ app.name }}</ULink>
+        <ULink v-if="subTab" :to="`/apps/${app.id}`" raw class="link">{{ app.name }}</ULink>
         <span v-else>{{ app.name }}</span>
-        <template v-if="onLogs">
+        <template v-if="subTab">
           <span aria-hidden="true">/</span>
-          <span>{{ t('apps.tabs.logs') }}</span>
+          <span>{{ subTab }}</span>
         </template>
       </template>
     </nav>
@@ -92,27 +95,23 @@ const tabs = computed(() => [
           <UButton variant="outline" loading-auto @click="setPublished(!app.published)">
             {{ t(app.published ? 'apps.unpublish' : 'apps.publish') }}
           </UButton>
-          <UButton v-if="!onLogs" type="submit" form="app-form">{{ t('apps.form.save') }}</UButton>
+          <UButton v-if="!subTab" type="submit" form="app-form">{{ t('apps.form.save') }}</UButton>
         </div>
       </div>
 
       <nav :aria-label="t('apps.tabs.label')" class="mt-4 flex flex-wrap gap-6 border-b border-default">
-        <template v-for="tab in tabs" :key="tab.label">
-          <ULink
-            v-if="tab.to"
-            :to="tab.to"
-            exact
-            raw
-            class="flex h-11 items-center px-0.5"
-            active-class="tab-active"
-            inactive-class="tab-inactive"
-          >
-            {{ tab.label }}
-          </ULink>
-          <span v-else aria-disabled="true" :title="t('apps.tabs.soon')" class="flex h-11 cursor-not-allowed items-center px-0.5 text-muted opacity-60">
-            {{ tab.label }}
-          </span>
-        </template>
+        <ULink
+          v-for="tab in tabs"
+          :key="tab.to"
+          :to="tab.to"
+          exact
+          raw
+          class="flex h-11 items-center px-0.5"
+          active-class="tab-active"
+          inactive-class="tab-inactive"
+        >
+          {{ tab.label }}
+        </ULink>
       </nav>
 
       <NuxtPage :app="app" @saved="(a: App) => (app = a)" />

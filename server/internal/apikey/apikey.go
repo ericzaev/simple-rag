@@ -19,13 +19,16 @@ import (
 	"rag-assistant/server/internal/db"
 )
 
-// Kind is what a key's scope is. An App scope (prefix app_live_) joins KnowledgeBase later.
+// Kind is what a key's scope is: a Knowledge Base (to manage its Documents) or an App (to chat).
 type Kind string
 
-const KnowledgeBase Kind = "knowledge_base"
+const (
+	KnowledgeBase Kind = "knowledge_base"
+	App           Kind = "app"
+)
 
 // prefixes start each Kind's secrets, so a leaked one says what it opens.
-var prefixes = map[Kind]string{KnowledgeBase: "kb_live_"}
+var prefixes = map[Kind]string{KnowledgeBase: "kb_live_", App: "app_live_"}
 
 // Scope is the one thing a key may use.
 type Scope struct {
@@ -58,8 +61,9 @@ func New(pool *pgxpool.Pool) *Service { return &Service{db.New(pool)} }
 // ErrNotFound when the scope does not exist.
 func (s *Service) Create(ctx context.Context, scope Scope, name string) (Key, string, error) {
 	secret := prefixes[scope.Kind] + rand.Text()
+	kbID, appID := scope.columns()
 	r, err := s.q.CreateAPIKey(ctx, db.CreateAPIKeyParams{
-		Name: strings.TrimSpace(name), KbID: &scope.ID, SecretHash: hash(secret),
+		Name: strings.TrimSpace(name), KbID: kbID, AppID: appID, SecretHash: hash(secret),
 		Mask: prefixes[scope.Kind] + "…" + secret[len(secret)-4:],
 	})
 	var pg *pgconn.PgError
@@ -69,20 +73,21 @@ func (s *Service) Create(ctx context.Context, scope Scope, name string) (Key, st
 	if err != nil {
 		return Key{}, "", fmt.Errorf("creating api key: %w", err)
 	}
-	return toKey(db.ListKnowledgeBaseAPIKeysRow(r)), secret, nil
+	return toKey(db.ListAPIKeysRow(r)), secret, nil
 }
 
 // List returns the keys of scope, revoked ones included, oldest first; ErrNotFound when the scope
 // does not exist.
 func (s *Service) List(ctx context.Context, scope Scope) ([]Key, error) {
-	ok, err := s.q.KnowledgeBaseExists(ctx, scope.ID)
+	kbID, appID := scope.columns()
+	ok, err := s.q.ScopeExists(ctx, db.ScopeExistsParams{KbID: kbID, AppID: appID})
 	if err != nil {
-		return nil, fmt.Errorf("checking the knowledge base: %w", err)
+		return nil, fmt.Errorf("checking the scope: %w", err)
 	}
 	if !ok {
 		return nil, ErrNotFound
 	}
-	rows, err := s.q.ListKnowledgeBaseAPIKeys(ctx, &scope.ID)
+	rows, err := s.q.ListAPIKeys(ctx, db.ListAPIKeysParams{KbID: kbID, AppID: appID})
 	if err != nil {
 		return nil, fmt.Errorf("listing api keys: %w", err)
 	}
@@ -110,14 +115,30 @@ func (s *Service) Authenticate(ctx context.Context, secret string) (Scope, error
 	if secret == "" {
 		return Scope{}, ErrInvalid
 	}
-	kbID, err := s.q.GetAPIKeyScope(ctx, hash(secret))
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && kbID == nil {
+	r, err := s.q.GetAPIKeyScope(ctx, hash(secret))
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Scope{}, ErrInvalid
 	}
 	if err != nil {
 		return Scope{}, fmt.Errorf("authenticating api key: %w", err)
 	}
-	return Scope{KnowledgeBase, *kbID}, nil
+	return scopeOf(r.KbID, r.AppID), nil
+}
+
+// columns are the scope as api_keys stores it: the id in its Kind's column, the other NULL.
+func (s Scope) columns() (kbID, appID *uuid.UUID) {
+	if s.Kind == App {
+		return nil, &s.ID
+	}
+	return &s.ID, nil
+}
+
+// scopeOf reverses columns; the table's CHECK sets exactly one.
+func scopeOf(kbID, appID *uuid.UUID) Scope {
+	if appID != nil {
+		return Scope{App, *appID}
+	}
+	return Scope{KnowledgeBase, *kbID}
 }
 
 // hash is the stored form of a secret. A plain sha256 suffices: the secret is 130 random bits,
@@ -127,6 +148,6 @@ func hash(secret string) []byte {
 	return h[:]
 }
 
-func toKey(r db.ListKnowledgeBaseAPIKeysRow) Key {
-	return Key{ID: r.ID, Name: r.Name, Scope: Scope{KnowledgeBase, *r.KbID}, Mask: r.Mask, CreatedAt: r.CreatedAt, RevokedAt: r.RevokedAt}
+func toKey(r db.ListAPIKeysRow) Key {
+	return Key{ID: r.ID, Name: r.Name, Scope: scopeOf(r.KbID, r.AppID), Mask: r.Mask, CreatedAt: r.CreatedAt, RevokedAt: r.RevokedAt}
 }

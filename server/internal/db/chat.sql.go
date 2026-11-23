@@ -13,17 +13,25 @@ import (
 )
 
 const createConversation = `-- name: CreateConversation :one
-INSERT INTO conversations (app_id, user_id, preview) VALUES ($1, $2, $3) RETURNING id
+INSERT INTO conversations (app_id, user_id, end_user, preview)
+VALUES ($1, $2, $3, $4) RETURNING id
 `
 
 type CreateConversationParams struct {
 	AppID   uuid.UUID
-	UserID  uuid.UUID
+	UserID  *uuid.UUID
+	EndUser *string
 	Preview bool
 }
 
+// The owner is a User (user_id) or an End User (end_user), the other NULL.
 func (q *Queries) CreateConversation(ctx context.Context, arg CreateConversationParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, createConversation, arg.AppID, arg.UserID, arg.Preview)
+	row := q.db.QueryRow(ctx, createConversation,
+		arg.AppID,
+		arg.UserID,
+		arg.EndUser,
+		arg.Preview,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -31,10 +39,10 @@ func (q *Queries) CreateConversation(ctx context.Context, arg CreateConversation
 
 const createMessage = `-- name: CreateMessage :exec
 INSERT INTO messages (id, conversation_id, role, content, interrupted, no_context,
-                      chunks, prompt_tokens, completion_tokens, total_tokens, retrieval_ms, generation_ms, classification)
+                      chunks, prompt_tokens, completion_tokens, total_tokens, retrieval_ms, generation_ms, classification, api_filters)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
-        $11, $12, $13)
+        $11, $12, $13, coalesce($14::jsonb, '[]'))
 `
 
 type CreateMessageParams struct {
@@ -51,6 +59,7 @@ type CreateMessageParams struct {
 	RetrievalMs      *int32
 	GenerationMs     *int32
 	Classification   []byte
+	ApiFilters       []byte
 }
 
 func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) error {
@@ -68,6 +77,7 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) er
 		arg.RetrievalMs,
 		arg.GenerationMs,
 		arg.Classification,
+		arg.ApiFilters,
 	)
 	return err
 }
@@ -78,7 +88,7 @@ SELECT id, app_id, preview, created_at FROM conversations WHERE id = $1 AND user
 
 type GetConversationParams struct {
 	ID     uuid.UUID
-	UserID uuid.UUID
+	UserID *uuid.UUID
 }
 
 type GetConversationRow struct {
@@ -88,6 +98,8 @@ type GetConversationRow struct {
 	CreatedAt time.Time
 }
 
+// One of a User's Conversations. Each owner kind has its own queries, so a prepared (generic)
+// plan keeps its index.
 func (q *Queries) GetConversation(ctx context.Context, arg GetConversationParams) (GetConversationRow, error) {
 	row := q.db.QueryRow(ctx, getConversation, arg.ID, arg.UserID)
 	var i GetConversationRow
@@ -100,18 +112,49 @@ func (q *Queries) GetConversation(ctx context.Context, arg GetConversationParams
 	return i, err
 }
 
+const getEndUserConversation = `-- name: GetEndUserConversation :one
+SELECT id, app_id, preview, created_at FROM conversations WHERE id = $1 AND end_user = $2 AND app_id = $3
+`
+
+type GetEndUserConversationParams struct {
+	ID      uuid.UUID
+	EndUser *string
+	AppID   uuid.UUID
+}
+
+type GetEndUserConversationRow struct {
+	ID        uuid.UUID
+	AppID     uuid.UUID
+	Preview   bool
+	CreatedAt time.Time
+}
+
+// One of an App's End User's Conversations.
+func (q *Queries) GetEndUserConversation(ctx context.Context, arg GetEndUserConversationParams) (GetEndUserConversationRow, error) {
+	row := q.db.QueryRow(ctx, getEndUserConversation, arg.ID, arg.EndUser, arg.AppID)
+	var i GetEndUserConversationRow
+	err := row.Scan(
+		&i.ID,
+		&i.AppID,
+		&i.Preview,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getLogConversation = `-- name: GetLogConversation :one
-SELECT c.id, c.app_id, c.user_id, u.email AS user_email, c.created_at
+SELECT c.id, c.app_id, c.user_id, u.email AS user_email, c.end_user, c.created_at
 FROM conversations c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.id = $1 AND NOT c.preview
 `
 
 type GetLogConversationRow struct {
 	ID        uuid.UUID
 	AppID     uuid.UUID
-	UserID    uuid.UUID
-	UserEmail string
+	UserID    *uuid.UUID
+	UserEmail *string
+	EndUser   *string
 	CreatedAt time.Time
 }
 
@@ -123,6 +166,7 @@ func (q *Queries) GetLogConversation(ctx context.Context, id uuid.UUID) (GetLogC
 		&i.AppID,
 		&i.UserID,
 		&i.UserEmail,
+		&i.EndUser,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -136,7 +180,7 @@ WHERE m.id = $1 AND m.role = 'answer' AND c.user_id = $2 AND NOT c.preview
 
 type GetRateableAnswerAppParams struct {
 	ID     uuid.UUID
-	UserID uuid.UUID
+	UserID *uuid.UUID
 }
 
 // The App of an answer Message in one of the User's own non-Preview Conversations.
@@ -147,8 +191,28 @@ func (q *Queries) GetRateableAnswerApp(ctx context.Context, arg GetRateableAnswe
 	return app_id, err
 }
 
+const isEndUserAnswer = `-- name: IsEndUserAnswer :one
+SELECT EXISTS (SELECT 1 FROM messages m
+               JOIN conversations c ON c.id = m.conversation_id
+               WHERE m.id = $1 AND m.role = 'answer' AND c.end_user = $2 AND c.app_id = $3)
+`
+
+type IsEndUserAnswerParams struct {
+	ID      uuid.UUID
+	EndUser *string
+	AppID   uuid.UUID
+}
+
+// Whether the Message is an answer in one of the App's End User's Conversations.
+func (q *Queries) IsEndUserAnswer(ctx context.Context, arg IsEndUserAnswerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isEndUserAnswer, arg.ID, arg.EndUser, arg.AppID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listAppLogs = `-- name: ListAppLogs :many
-SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
+SELECT c.id, c.user_id, u.email AS user_email, c.end_user, c.created_at, c.updated_at,
        coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
                  ORDER BY m.id LIMIT 1), '')::text AS first_question,
        -- The Categories the answers were classified into, each once, in order of first use.
@@ -160,7 +224,7 @@ SELECT c.id, c.user_id, u.email AS user_email, c.created_at, c.updated_at,
              ORDER BY k.id)::text[] AS categories,
        s.message_count, s.feedback_up, s.feedback_down, s.no_context, s.no_category, s.retried_without_filters, s.total_tokens, s.timed_answers, s.total_ms
 FROM conversations c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 CROSS JOIN LATERAL (
     SELECT count(*)                                    AS message_count,
            count(*) FILTER (WHERE m.feedback = 'up')   AS feedback_up,
@@ -189,8 +253,9 @@ type ListAppLogsParams struct {
 
 type ListAppLogsRow struct {
 	ID                    uuid.UUID
-	UserID                uuid.UUID
-	UserEmail             string
+	UserID                *uuid.UUID
+	UserEmail             *string
+	EndUser               *string
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
 	FirstQuestion         string
@@ -206,7 +271,7 @@ type ListAppLogsRow struct {
 	TotalMs               int64
 }
 
-// An App's logs: every User's Conversations except Previews, most recently active first.
+// An App's logs: every User's and End User's Conversations except Previews, most recently active first.
 // Tokens and time include Classification's (messages.classification: usage, and time in ns).
 func (q *Queries) ListAppLogs(ctx context.Context, arg ListAppLogsParams) ([]ListAppLogsRow, error) {
 	rows, err := q.db.Query(ctx, listAppLogs,
@@ -226,6 +291,7 @@ func (q *Queries) ListAppLogs(ctx context.Context, arg ListAppLogsParams) ([]Lis
 			&i.ID,
 			&i.UserID,
 			&i.UserEmail,
+			&i.EndUser,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.FirstQuestion,
@@ -250,9 +316,69 @@ func (q *Queries) ListAppLogs(ctx context.Context, arg ListAppLogsParams) ([]Lis
 	return items, nil
 }
 
+const listEndUserConversations = `-- name: ListEndUserConversations :many
+SELECT c.id, c.app_id, c.created_at, c.updated_at,
+       coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
+                 ORDER BY m.id LIMIT 1), '')::text AS first_question
+FROM conversations c
+WHERE c.end_user = $1 AND c.app_id = $2
+  AND ($3::timestamptz IS NULL OR (c.updated_at, c.id) < ($3::timestamptz, $4::uuid))
+ORDER BY c.updated_at DESC, c.id DESC
+LIMIT $5
+`
+
+type ListEndUserConversationsParams struct {
+	EndUser  *string
+	AppID    uuid.UUID
+	CursorAt *time.Time
+	CursorID *uuid.UUID
+	Lim      int32
+}
+
+type ListEndUserConversationsRow struct {
+	ID            uuid.UUID
+	AppID         uuid.UUID
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	FirstQuestion string
+}
+
+// ListUserConversations for an App's End User (never a Preview).
+func (q *Queries) ListEndUserConversations(ctx context.Context, arg ListEndUserConversationsParams) ([]ListEndUserConversationsRow, error) {
+	rows, err := q.db.Query(ctx, listEndUserConversations,
+		arg.EndUser,
+		arg.AppID,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEndUserConversationsRow
+	for rows.Next() {
+		var i ListEndUserConversationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FirstQuestion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMessages = `-- name: ListMessages :many
 SELECT id, role, content, interrupted, no_context, chunks, prompt_tokens, completion_tokens, total_tokens,
-       retrieval_ms, generation_ms, classification, feedback, created_at
+       retrieval_ms, generation_ms, classification, api_filters, feedback, created_at
 FROM messages
 WHERE conversation_id = $1
 ORDER BY id
@@ -271,6 +397,7 @@ type ListMessagesRow struct {
 	RetrievalMs      *int32
 	GenerationMs     *int32
 	Classification   []byte
+	ApiFilters       []byte
 	Feedback         *string
 	CreatedAt        time.Time
 }
@@ -298,6 +425,7 @@ func (q *Queries) ListMessages(ctx context.Context, conversationID uuid.UUID) ([
 			&i.RetrievalMs,
 			&i.GenerationMs,
 			&i.Classification,
+			&i.ApiFilters,
 			&i.Feedback,
 			&i.CreatedAt,
 		); err != nil {
@@ -361,7 +489,7 @@ LIMIT $5
 `
 
 type ListUserConversationsParams struct {
-	UserID   uuid.UUID
+	UserID   *uuid.UUID
 	AppID    uuid.UUID
 	CursorAt *time.Time
 	CursorID *uuid.UUID
@@ -376,7 +504,8 @@ type ListUserConversationsRow struct {
 	FirstQuestion string
 }
 
-// Most recently active first; the cursor is the last row's (updated_at, id).
+// A User's Conversations with an App, most recently active first; the cursor is the last row's
+// (updated_at, id).
 func (q *Queries) ListUserConversations(ctx context.Context, arg ListUserConversationsParams) ([]ListUserConversationsRow, error) {
 	rows, err := q.db.Query(ctx, listUserConversations,
 		arg.UserID,

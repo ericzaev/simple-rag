@@ -638,6 +638,7 @@ const rrfK = 60
 // Each Hit keeps its own similarity score. Only Documents matching the static and extracted
 // filters are searched, per Knowledge Base: one without a static condition's field skips that
 // condition, and one without an extracted condition's field is not searched (see searchConditions).
+// extracted takes any strict filter, such as an API caller's.
 func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int, static, extracted []Condition) (_ []Hit, err error) {
 	defer func() {
 		if err != nil && ctx.Err() != nil {

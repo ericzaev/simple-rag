@@ -242,7 +242,7 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		he = &httpError{http.StatusUnauthorized, "unauthenticated", "send a valid API Key as Authorization: Bearer <secret>"}
 	case errors.Is(err, knowledge.ErrVersionConflict):
 		he = &httpError{http.StatusConflict, "version_conflict", err.Error()}
-	case errors.Is(err, apikey.ErrWrongScope):
+	case errors.Is(err, apikey.ErrWrongScope), errors.Is(err, chat.ErrBadImageLink):
 		he = &httpError{http.StatusForbidden, "forbidden", err.Error()}
 	case errors.Is(err, errUnsupportedBody):
 		he = &httpError{http.StatusBadRequest, "bad_request", err.Error()}

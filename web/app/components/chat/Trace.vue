@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // How an answer was produced (uiux skill, Transparency for Admins): the Category and Standalone
-// Question, the Metadata filters (static from the Category, extracted by the LLM) and a retry without
+// Question, the Metadata filters (static from the Category, extracted by the LLM, passed by an API caller) and a retry without
 // the extracted ones, every retrieved Chunk with its score, tokens and timing. Preview and logs only.
 // `categorized`: the App has Categories. Without them Classification runs only to rewrite a
 // follow-up, so "no Category" would mean nothing and the row is left out.
@@ -49,6 +49,17 @@ const total = computed(() => {
             <UBadge v-for="(c, i) in cls.filters" :key="`x${i}`" color="info" variant="subtle" class="h-auto min-h-[22px] py-0.5 whitespace-normal">{{ condition(c) }} · {{ t('chat.answer.fromLlm') }}</UBadge>
           </div>
         </dd>
+      </template>
+      <!-- The API caller's own filters (public Chat API), ANDed in whether or not Classification ran. -->
+      <template v-if="turn.trace?.api_filters.length">
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.apiFilters') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2">
+          <div class="flex flex-wrap gap-1.5">
+            <UBadge v-for="(c, i) in turn.trace.api_filters" :key="`a${i}`" color="neutral" variant="subtle" class="h-auto min-h-[22px] py-0.5 whitespace-normal">{{ condition(c) }}</UBadge>
+          </div>
+        </dd>
+      </template>
+      <template v-if="cls">
         <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.retry') }}</dt>
         <dd class="min-w-0 border-t border-default px-3.5 py-2">
           <template v-if="cls.retried_without_filters">

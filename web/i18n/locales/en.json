@@ -54,8 +54,7 @@
       "label": "App sections",
       "settings": "Settings",
       "logs": "Logs",
-      "apiKeys": "API Keys",
-      "soon": "Coming soon"
+      "apiKeys": "API Keys"
     },
     "fields": {
       "name": "Name",
@@ -140,7 +139,9 @@
       "noFeedback": "not rated",
       "messages": "Messages: {n}",
       "detailLabel": "Logged conversation",
-      "retried": "retried without filters"
+      "retried": "retried without filters",
+      "endUser": "End User: conversation through the App API",
+      "endUserBadge": "API"
     },
     "categories": {
       "title": "Categories",
@@ -261,8 +262,9 @@
       "fromLlm": "LLM",
       "retry": "Retry without filters",
       "retried": "without LLM filters",
-      "retriedHint": "Nothing matched the filters from the question, so the search ran again with the static filter only.",
-      "retryNotNeeded": "Not needed"
+      "retriedHint": "Nothing matched the filters from the question, so the search ran again without them, keeping the static and API filters.",
+      "retryNotNeeded": "Not needed",
+      "apiFilters": "API filters"
     },
     "composer": {
       "question": "Question",
@@ -863,6 +865,12 @@
       "exampleNote": "Send the key in the Authorization: Bearer header. A repeated PUT with the same External ID updates the Document instead of creating a new one.",
       "otherScope": "Chat keys are created in an App — they have a different scope."
     },
-    "revokedBadge": "Revoked"
+    "revokedBadge": "Revoked",
+    "app": {
+      "hint": "The key gives access to this App only: chat on behalf of End Users, Feedback, transcription through /v1/apps/{id}/….",
+      "exampleQuestion": "What is the payment term under contract No. 15?",
+      "exampleNote": "The answer streams over SSE: start, then message events with text pieces, and finally message_end (sources, images) or error. end_user is your own identifier for the person: Conversations are visible to that End User only. Image links are signed and valid for 1 hour.",
+      "otherScope": "Keys for managing Documents are created in a Knowledge Base — they have a different scope."
+    }
   }
 }

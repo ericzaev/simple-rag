@@ -13,7 +13,9 @@ info:
 # operation is admin-only unless it says `x-access: any-session` (open to Admins
 # and Members). Any other or missing `x-access` value means admin-only. A Member
 # calling an admin operation gets 403 `forbidden`. The `/v1` operations say
-# `security: [apiKeyAuth: []]` instead and take an API Key, scoped to the id in their path.
+# `security: [apiKeyAuth: []]` instead and take an API Key, scoped to the id in their path
+# (`kb_id` for a Knowledge Base key, `app_id` for an App key); `security: []` on a `/v1`
+# operation means the request itself is the credential (signed Image URLs).
 # Request bodies are capped at 1 MiB unless the operation sets `x-max-body-bytes`; an
 # `x-upload-body` operation takes the upload limit for a multipart body.
 security:
@@ -1264,6 +1266,56 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/apps/{id}/api-keys:
+    get:
+      operationId: listAppApiKeys
+      summary: List the API Keys scoped to an App, oldest first
+      description: |
+        As `listKnowledgeBaseApiKeys`: revoked keys stay listed with `revoked_at`, secrets are never
+        shown again, only `mask`. Revoke with `revokeApiKey`. 404 for an unknown App.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Every API Key of the App
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAppApiKey
+      summary: Create an API Key scoped to an App
+      description: |
+        The answer holds the `secret` (`app_live_…`), shown this once: only its hash is stored. The
+        key can call only the `/v1/apps/{app_id}/…` operations of this App, whether or not the App is
+        Published (publishing only decides what Members see). A blank `name` is 422 `name`
+        `invalid_format`; 404 for an unknown App.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewApiKey'
+      responses:
+        '201':
+          description: The new key with its secret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedApiKey'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/apps:
     get:
       operationId: listApps
@@ -2081,6 +2133,257 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  # App scope: a key scoped to the App in the path (403 `forbidden` for any other key). The App
+  # need not be Published. Every Conversation belongs to one End User, named by `end_user`, the
+  # caller's own identifier for a person; an End User sees only their own Conversations with this
+  # App, and any other Conversation or Message id is 404.
+  /v1/apps/{app_id}/messages:
+    post:
+      operationId: v1SendMessage
+      summary: Ask the App a question for an End User and stream the answer (SSE)
+      description: |
+        The same pipeline and the same SSE stream as the built-in chat (`sendMessage`): `start`
+        (ChatStartEvent), `message` (ChatMessageEvent) pieces, then exactly one of `message_end`
+        (ChatMessageEndEvent, without `trace`) or `error` (ChatErrorEvent). Read it with `fetch`
+        and a ReadableStream, or any SSE client that can POST.
+
+        `message_end` carries the answer Message's `message_id`, `citations`, `category`,
+        `standalone_question`, `usage` and `images`. Image markers, in the `message` pieces, in
+        `answer` and in the citations' `text`, are rewritten into signed URLs:
+        `![](/v1/images/<image_id>?exp=<unix>&sig=<signature>)`, a path on this API's origin that
+        works without the API Key for 1 hour (`v1GetImage`). `images` lists every Image of the
+        answer and of the citations with its `image_id` and `url`, for clients that prefer to proxy.
+
+        Without `conversation_id` a new Conversation starts for `end_user`; with it the question
+        continues that Conversation, which must be the same End User's with this App (else 404),
+        and its last `history_window` Messages are sent along. `filters` narrows retrieval: they are
+        ANDed with the Category's static filter and Classification's extracted filter, and kept when
+        retrieval is retried without the extracted one. Each condition must name a Metadata Field of
+        one of the App's Knowledge Bases and suit its type (422 `filters.<i>.field` `unknown_field`,
+        `filters.<i>.op` `invalid_option`, `filters.<i>.value` `invalid_type`/`invalid_option`/
+        `invalid_date`). They are strict: a Knowledge Base without the field is not searched at all,
+        and a Document without a value for it never matches. The App's logs show them as
+        `trace.api_filters`.
+
+        Failures before the stream starts are JSON errors: 401 for a missing, unknown or revoked
+        key, 403 for a key of another scope, 404 for an unknown App or `conversation_id`, 422 for an
+        invalid body, 502 `upstream_error` when the question cannot be embedded.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AppId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/V1NewMessage'
+      responses:
+        '200':
+          description: The answer as an SSE stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '502':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/apps/{app_id}/conversations:
+    get:
+      operationId: v1ListConversations
+      summary: List an End User's Conversations with the App, most recently active first
+      description: As `listConversations`, for the End User `end_user` only.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AppId'
+        - $ref: '#/components/parameters/EndUser'
+        - $ref: '#/components/parameters/PageCursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of Conversations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationPage'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/apps/{app_id}/conversations/{id}:
+    get:
+      operationId: v1GetConversation
+      summary: Get one of an End User's Conversations with its Messages, oldest first
+      description: |
+        Use it to show and resume a Conversation. Image markers in `content` and in the citations'
+        `text` are signed URLs, and each answer lists its Images in `images`, as in `v1SendMessage`.
+        404 for a Conversation of another End User or another App.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AppId'
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/EndUser'
+      responses:
+        '200':
+          description: The Conversation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/apps/{app_id}/messages/{id}/feedback:
+    put:
+      operationId: v1SetFeedback
+      summary: Rate an answer Message for its End User, or change the rating
+      description: |
+        Admins see the rating in the App's logs. 404 when the Message is not an answer in one of
+        `end_user`'s Conversations with this App.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AppId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/V1FeedbackInput'
+      responses:
+        '204':
+          description: Saved
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/apps/{app_id}/transcripts:
+    post:
+      operationId: v1TranscribeQuestion
+      summary: Turn a recorded question into text with the App's speech-to-text Model
+      description: |
+        As `transcribeQuestion`: one recording in a multipart part named `file` (WebM, MP4/M4A,
+        Ogg, WAV or MP3, read from the bytes), the recognized text back, nothing stored. Ask the
+        text with `v1SendMessage`. 409 `voice_input_disabled` when the App has no speech-to-text
+        Model, 413 `audio_too_large` over the Model's limit, 422 `file` `required`,
+        `unsupported_file_type`, `no_speech` or `question_too_long`, 502 `upstream_error`.
+      security:
+        - apiKeyAuth: []
+      x-upload-body: true
+      parameters:
+        - $ref: '#/components/parameters/AppId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: The recognized text, to be asked as the question
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transcript'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '502':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/images/{id}:
+    get:
+      operationId: v1GetImage
+      summary: Get an Image through a signed URL
+      description: |
+        The URL is the credential, so this takes no API Key: use the `url` of `images` (or of a
+        rewritten marker) as is, e.g. as an `<img src>` on this API's origin. It works until `exp`,
+        1 hour after it was issued; fetch the answer or Conversation again for fresh URLs. An expired
+        URL, or one whose `id`, `exp` or `sig` was changed, is 403 `forbidden`. Served as `getImage`
+        (inline, its own image type, `nosniff`, an `ETag`); 404 when the Image is gone.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - in: query
+          name: exp
+          required: true
+          description: When the URL expires, in Unix seconds.
+          schema:
+            type: integer
+            format: int64
+        - in: query
+          name: sig
+          required: true
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        '200':
+          description: The Image's bytes
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
 components:
   parameters:
     Id:
@@ -2098,6 +2401,21 @@ components:
       schema:
         type: string
         format: uuid
+    AppId:
+      in: path
+      name: app_id
+      required: true
+      description: The App the API Key is scoped to.
+      schema:
+        type: string
+        format: uuid
+    EndUser:
+      in: query
+      name: end_user
+      required: true
+      description: The End User, as in `V1NewMessage.end_user`.
+      schema:
+        $ref: '#/components/schemas/EndUser'
     ExternalIdPath:
       in: path
       name: external_id
@@ -2225,9 +2543,11 @@ components:
       scheme: bearer
       description: |
         The public API (`/v1`): `Authorization: Bearer <secret>` with an API Key's secret, created
-        by an Admin (`createKnowledgeBaseApiKey`). A missing, unknown or revoked key is 401
-        `unauthenticated`. A key works only within its scope: a Knowledge Base key only on
-        `/v1/knowledge-bases/{kb_id}/…` with its own Knowledge Base's id, else 403 `forbidden`.
+        by an Admin (`createKnowledgeBaseApiKey`, `createAppApiKey`). A missing, unknown or revoked
+        key is 401 `unauthenticated`. A key works only within its scope, else 403 `forbidden`: a
+        Knowledge Base key (`kb_live_…`) only on `/v1/knowledge-bases/{kb_id}/…` with its own
+        Knowledge Base's id, an App key (`app_live_…`) only on `/v1/apps/{app_id}/…` with its own
+        App's id.
 
   headers:
     SetSessionCookie:
@@ -3471,9 +3791,17 @@ components:
 
     PreviewTrace:
       type: object
-      required: [classification, chunks, retrieval_ms, generation_ms]
+      required: [classification, chunks, retrieval_ms, generation_ms, api_filters]
       description: How an answer was produced, in the Preview and in the logs.
       properties:
+        api_filters:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+          description: |
+            The Metadata filter the API caller sent (`v1SendMessage` `filters`), which retrieval
+            applied AND the Classification's filters, also on a retry without the extracted ones.
+            Empty for the built-in chat and the Preview, and in answers saved before it existed.
         classification:
           allOf:
             - $ref: '#/components/schemas/Classification'
@@ -3629,6 +3957,14 @@ components:
           description: Nothing matched the extracted Metadata filters, so retrieval was retried without them (see `Classification`).
         trace:
           $ref: '#/components/schemas/PreviewTrace'
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/SignedImage'
+          description: |
+            `/v1` only: every Image of `answer` and of the citations (`image_ids`), each once, with a
+            signed URL. There, markers in `answer`, `message` pieces and citation `text` are already
+            rewritten into these URLs.
 
     ChatErrorEvent:
       type: object
@@ -3689,9 +4025,68 @@ components:
           $ref: '#/components/schemas/PreviewTrace'
         usage:
           $ref: '#/components/schemas/TokenUsage'
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/SignedImage'
+          description: '`/v1` only, on answers: as `ChatMessageEndEvent.images`.'
         created_at:
           type: string
           format: date-time
+
+    SignedImage:
+      type: object
+      required: [image_id, url]
+      description: An Image with a URL that serves it without an API Key for 1 hour (`v1GetImage`).
+      properties:
+        image_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+          description: A path on this API's origin, `/v1/images/<image_id>?exp=<unix>&sig=<signature>`.
+          example: /v1/images/0198c1a2-7b3c-7d4e-8f90-a1b2c3d4e5f6?exp=1767225600&sig=Xb3k…
+
+    EndUser:
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '\S'
+      description: |
+        The caller's own identifier for the person chatting (an account id, say), taken as is. It
+        names a person within one App only; it is not a User and has no login.
+
+    V1NewMessage:
+      type: object
+      additionalProperties: false
+      required: [end_user, question]
+      properties:
+        end_user:
+          $ref: '#/components/schemas/EndUser'
+        question:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        conversation_id:
+          type: string
+          format: uuid
+          description: Continue this Conversation of the same End User; omit to start a new one.
+        filters:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/MetadataCondition'
+          description: Metadata conditions retrieval must also meet, all of them (see `v1SendMessage`).
+
+    V1FeedbackInput:
+      type: object
+      additionalProperties: false
+      required: [end_user, rating]
+      properties:
+        end_user:
+          $ref: '#/components/schemas/EndUser'
+        rating:
+          $ref: '#/components/schemas/Feedback'
 
     Feedback:
       type: string
@@ -3799,7 +4194,7 @@ components:
 
     LogConversationSummary:
       type: object
-      required: [id, user_id, user_email, first_question, categories, message_count, feedback_up, feedback_down, no_context, no_category, retried_without_filters, total_tokens, latency_ms, created_at, updated_at]
+      required: [id, user_id, user_email, end_user, first_question, categories, message_count, feedback_up, feedback_down, no_context, no_category, retried_without_filters, total_tokens, latency_ms, created_at, updated_at]
       properties:
         id:
           type: string
@@ -3807,8 +4202,16 @@ components:
         user_id:
           type: string
           format: uuid
+          nullable: true
+          description: The User who chatted; null for an End User's Conversation through the API.
         user_email:
           type: string
+          nullable: true
+          description: Null for an End User's Conversation; show `end_user` instead.
+        end_user:
+          type: string
+          nullable: true
+          description: The End User of a Conversation through the API (`v1SendMessage`); null for a User's.
         first_question:
           type: string
         message_count:
@@ -3864,7 +4267,7 @@ components:
 
     LogConversation:
       type: object
-      required: [id, app_id, user_id, user_email, created_at, messages]
+      required: [id, app_id, user_id, user_email, end_user, created_at, messages]
       description: Each answer Message carries `trace` (every retrieved Chunk with its score, retrieval_ms, generation_ms) and `usage` when the chat Model reported it.
       properties:
         id:
@@ -3876,8 +4279,16 @@ components:
         user_id:
           type: string
           format: uuid
+          nullable: true
+          description: The User who chatted; null for an End User's Conversation through the API.
         user_email:
           type: string
+          nullable: true
+          description: Null for an End User's Conversation; show `end_user` instead.
+        end_user:
+          type: string
+          nullable: true
+          description: The End User of a Conversation through the API (`v1SendMessage`); null for a User's.
         created_at:
           type: string
           format: date-time
@@ -3909,8 +4320,10 @@ components:
 
     ApiKeyScope:
       type: string
-      enum: [knowledge_base]
-      description: What an API Key may use; `scope_id` names it. knowledge_base keys call `/v1/knowledge-bases/{scope_id}/…`.
+      enum: [knowledge_base, app]
+      description: |
+        What an API Key may use; `scope_id` names it. knowledge_base keys call
+        `/v1/knowledge-bases/{scope_id}/…`, app keys `/v1/apps/{scope_id}/…`.
 
     ApiKey:
       type: object
@@ -3926,7 +4339,7 @@ components:
         scope_id:
           type: string
           format: uuid
-          description: The Knowledge Base the key is scoped to.
+          description: The Knowledge Base or App the key is scoped to.
         mask:
           type: string
           description: The secret's prefix and last 4 characters, to tell keys apart.
@@ -3971,7 +4384,7 @@ components:
           type: string
           description: |
             Shown once, here: only its hash is stored. Send it as `Authorization: Bearer <secret>`.
-            Starts with `kb_live_`.
+            Starts with `kb_live_` (Knowledge Base keys) or `app_live_` (App keys).
           example: kb_live_K3T5VXQ2N7HB4WQZ6R1MJP7QZK
 
     NewApiDocument:

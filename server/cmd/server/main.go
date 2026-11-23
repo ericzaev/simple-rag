@@ -243,7 +243,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	appSvc := apps.New(pool, providers, kn)
-	chatSvc, err := chat.New(pool, appSvc, kn, providers, cfg.FilesPath, logger, cfg.Timezone)
+	chatSvc, err := chat.New(pool, appSvc, kn, providers, cfg.FilesPath, logger, cfg.Timezone, cfg.MasterKey)
 	if err != nil {
 		return err
 	}

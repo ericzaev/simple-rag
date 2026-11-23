@@ -49,6 +49,7 @@
   /* Request examples (ApiKeys mockup). */
   --color-code-bg: #1B2A32;
   --color-code-text: #E6EEF2;
+  --color-code-muted: #8FB3C4;
 }
 
 :root {
