@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Вход и первый запуск</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAFA}
+a{color:#0072A3}a:hover{color:#004A70}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dg{width:100%;border-collapse:collapse;font-size:13px;background:#FFFFFF}
+.dg th{text-align:left;font-weight:600;font-size:12px;color:#454545;background:#FAFAFA;padding:10px 12px;border-bottom:1px solid #CCCCCC;white-space:nowrap}
+.dg td{padding:10px 12px;border-bottom:1px solid #E8E8E8;color:#313131;vertical-align:middle}
+</style>
+</helmet>
+<div style="font-family: Montserrat, system-ui, sans-serif; color: #313131; font-size: 14px; line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column">
+<div style="flex: 1; display: flex; flex-wrap: wrap; background: {{headerColor}}"><div style="flex: 1 1 420px; padding: 64px 56px; box-sizing: border-box; color: #FAFAFA; display: flex; flex-direction: column; gap: 20px; justify-content: center"><span style="width: 56px; height: 56px; border-radius: 10px; background: {{accent}}; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 28px; color: #FFFFFF">R</span><h1 style="margin: 0; font-size: 40px; font-weight: 300; line-height: 1.2">RAG Assistant</h1><p style="margin: 0; font-size: 16px; max-width: 420px; color: #E0E6EA">Ответы по вашим документам — с источниками, категориями и любыми OpenAI-совместимыми моделями.</p></div><div style="flex: 999 1 640px; background: #FAFAFA; padding: 64px 48px; box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 32px; align-content: center; justify-content: center"><section style="background: #FFFFFF; border: 1px solid #CCCCCC; border-radius: 3px; box-shadow: 0 3px 0 0 #DDDDDD; min-width: 0; flex: 1 1 340px; max-width: 420px"><div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 52px; padding: 4px 12px 4px 20px; border-bottom: 1px solid #DDDDDD; box-sizing: border-box"><h2 style="margin: 0; font-size: 16px; font-weight: 500; color: #000000">Вход</h2><div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center"></div></div><div style="padding: 20px; min-width: 0"><form style="display: flex; flex-direction: column; gap: 20px"><div style="display: flex; flex-direction: column; gap: 2px"><label for="l-email" style="font-size: 12px; font-weight: 600; color: #454545">Email</label><input id="l-email" type="email" placeholder="name@company.ru" style="height: 28px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; font-size: 13px; color: #313131"></div><div style="display: flex; flex-direction: column; gap: 2px"><label for="l-pass" style="font-size: 12px; font-weight: 600; color: #454545">Пароль</label><input id="l-pass" type="password" value="••••••••" style="height: 28px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; font-size: 13px; color: #313131"></div><div style="display: flex; align-items: center; gap: 16px"><a href="Chat.dc.html" style="height: 36px; padding: 0 16px; border-radius: 3px; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; background: {{accent}}; border: 1px solid {{accent}}; color: #FFFFFF; text-decoration: none; box-sizing: border-box; height: 44px; padding: 0 24px">Войти</a><span style="font-size: 12px; color: #565656">Нет доступа? Обратитесь к администратору.</span></div></form></div></section><section style="background: #FFFFFF; border: 1px solid #CCCCCC; border-radius: 3px; box-shadow: 0 3px 0 0 #DDDDDD; min-width: 0; flex: 1 1 340px; max-width: 420px"><div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 52px; padding: 4px 12px 4px 20px; border-bottom: 1px solid #DDDDDD; box-sizing: border-box"><h2 style="margin: 0; font-size: 16px; font-weight: 500; color: #000000">Первый запуск</h2><div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center"></div></div><div style="padding: 20px; min-width: 0"><div role="status" style="display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #E1F1F6; border: 1px solid #49AFD9; border-radius: 3px; color: #00364D; font-size: 13px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg><span style="flex: 1">Это первый запуск. Создайте учётную запись — она получит роль Admin.</span></div><form style="display: flex; flex-direction: column; gap: 20px; margin-top: 20px"><div style="display: flex; flex-direction: column; gap: 2px"><label for="s-email" style="font-size: 12px; font-weight: 600; color: #454545">Email</label><input id="s-email" type="email" placeholder="admin@company.ru" style="height: 28px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; font-size: 13px; color: #313131"></div><div style="display: flex; flex-direction: column; gap: 2px"><label for="s-pass" style="font-size: 12px; font-weight: 600; color: #454545">Пароль</label><input id="s-pass" type="password" style="height: 28px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; font-size: 13px; color: #313131"><span style="font-size: 11px; color: #565656">Не меньше 12 символов</span></div><div style="display: flex; flex-direction: column; gap: 2px"><label for="s-pass2" style="font-size: 12px; font-weight: 600; color: #454545">Повторите пароль</label><input id="s-pass2" type="password" style="height: 28px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; font-size: 13px; color: #313131"></div><div><a href="Apps.dc.html" style="height: 36px; padding: 0 16px; border-radius: 3px; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; background: {{accent}}; border: 1px solid {{accent}}; color: #FFFFFF; text-decoration: none; box-sizing: border-box; height: 44px; padding: 0 24px">Создать Admin и войти</a></div></form></div></section></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent": {"editor": "color", "default": "#0072A3", "options": ["#0072A3", "#00796B", "#5B4BA8"]}, "headerColor": {"editor": "color", "default": "#25333D", "options": ["#25333D", "#313131", "#0B3B5C"]}, "$preview": {"width": 1440, "height": 860}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      accent: this.props.accent ?? '#0072A3',
+      headerColor: this.props.headerColor ?? '#25333D'
+    };
+  }
+}
+</script>
+</body>
+</html>

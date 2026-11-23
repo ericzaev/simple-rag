@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Редактор App — Юрбот</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAFA}
+a{color:#0072A3}a:hover{color:#004A70}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-weight:600;font-size:12px;color:#454545;background:#FAFAFA;padding:10px 12px;border-bottom:1px solid #CCCCCC}
+.tbl td{padding:10px 12px;border-bottom:1px solid #E8E8E8;color:#313131;vertical-align:middle}
+</style>
+</helmet>
+<div style="font-family: Montserrat, system-ui, sans-serif; color: #313131; font-size: 14px; line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column">
+
+<header style="background: {{headerColor}}; height: 60px; display: flex; align-items: center; gap: 32px; padding: 0 24px; color: #FAFAFA">
+  <a href="#" style="display: flex; align-items: center; gap: 12px; color: #FAFAFA; text-decoration: none">
+    <span style="width: 32px; height: 32px; border-radius: 6px; background: {{accent}}; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 16px; color: #FFFFFF">R</span>
+    <span style="font-size: 18px; font-weight: 400; letter-spacing: 0.01em">RAG Assistant</span>
+  </a>
+  <nav aria-label="Основное меню" style="display: flex; align-self: stretch; gap: 4px">
+    <a href="#" style="display: flex; align-items: center; padding: 0 16px; color: #FAFAFA; text-decoration: none; opacity: 0.72">Чат</a>
+    <a href="#" aria-current="page" style="display: flex; align-items: center; padding: 0 16px; color: #FFFFFF; text-decoration: none; box-shadow: inset 0 -3px 0 #FFFFFF">Администрирование</a>
+  </nav>
+  <div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+    <button type="button" style="height: 36px; padding: 0 12px; background: transparent; border: 1px solid rgba(255,255,255,0.4); border-radius: 3px; color: #FAFAFA; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.1em">RU</button>
+    <button type="button" aria-label="Профиль" style="width: 44px; height: 44px; background: transparent; border: 0; color: #FAFAFA; display: flex; align-items: center; justify-content: center">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+    </button>
+  </div>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; flex: 1">
+  <nav aria-label="Разделы администрирования" style="flex: 1 1 220px; max-width: 260px; background: #EEEEEE; border-right: 1px solid #CCCCCC; padding: 24px 0">
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <a href="#" aria-current="page" style="display: flex; align-items: center; gap: 12px; padding: 8px 24px; background: #D8E3E9; color: #000000; text-decoration: none; font-weight: 500">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg>
+        Приложения
+      </a>
+      <a href="#" style="display: flex; align-items: center; gap: 12px; padding: 8px 24px 8px 54px; color: #000000; text-decoration: none; font-size: 13px; font-weight: 500">Юрбот</a>
+      <a href="#" style="display: flex; align-items: center; gap: 12px; padding: 8px 24px 8px 54px; color: #454545; text-decoration: none; font-size: 13px">Справочник ПДД</a>
+      <a href="Documents.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 8px 24px; color: #313131; text-decoration: none">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/></svg>
+        Базы знаний
+      </a>
+      <a href="#" style="display: flex; align-items: center; gap: 12px; padding: 8px 24px; color: #313131; text-decoration: none">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1"/><rect x="4" y="14" width="16" height="6" rx="1"/><path d="M8 7h.01M8 17h.01"/></svg>
+        Провайдеры моделей
+      </a>
+      <a href="#" style="display: flex; align-items: center; gap: 12px; padding: 8px 24px; color: #313131; text-decoration: none">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5a3 3 0 0 1 0 6"/><path d="M21 20a6 6 0 0 0-4-5.7"/></svg>
+        Пользователи
+      </a>
+    </div>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 24px 36px 48px; box-sizing: border-box">
+    <nav aria-label="Навигационная цепочка" style="font-size: 12px; color: #565656; display: flex; gap: 6px">
+      <a href="#">Приложения</a><span aria-hidden="true">/</span><span>Юрбот</span>
+    </nav>
+
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px">
+      <h1 style="margin: 0; font-size: 32px; font-weight: 300; line-height: 1.3; color: #000000">Юрбот</h1>
+      <span style="display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border: 1px solid #60B515; background: #DFF0D0; color: #266900; border-radius: 12px; font-size: 12px; font-weight: 500">Опубликовано</span>
+      <div style="margin-left: auto; display: flex; flex-wrap: wrap; gap: 12px">
+        <button type="button" style="height: 36px; padding: 0 16px; background: #FFFFFF; border: 1px solid {{accent}}; border-radius: 3px; color: {{accent}}; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase">Снять с публикации</button>
+        <button type="button" style="height: 36px; padding: 0 16px; background: {{accent}}; border: 1px solid {{accent}}; border-radius: 3px; color: #FFFFFF; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase">Сохранить</button>
+      </div>
+    </div>
+
+    <div role="tablist" aria-label="Разделы приложения" style="display: flex; gap: 24px; border-bottom: 1px solid #CCCCCC; margin-top: 16px">
+      <button type="button" role="tab" aria-selected="true" style="height: 44px; padding: 0 2px; background: transparent; border: 0; box-shadow: inset 0 -3px 0 {{accent}}; font: inherit; color: #000000; font-weight: 500">Настройки</button>
+      <button type="button" role="tab" aria-selected="false" style="height: 44px; padding: 0 2px; background: transparent; border: 0; font: inherit; color: #565656">Логи</button>
+      <button type="button" role="tab" aria-selected="false" style="height: 44px; padding: 0 2px; background: transparent; border: 0; font: inherit; color: #565656">API-ключи</button>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 24px; margin-top: 24px; align-items: flex-start">
+
+      <div style="flex: 1 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 24px">
+
+        <section style="background: #FFFFFF; border: 1px solid #CCCCCC; border-radius: 3px; box-shadow: 0 3px 0 0 #DDDDDD">
+          <h2 style="margin: 0; padding: 12px 20px; border-bottom: 1px solid #DDDDDD; font-size: 16px; font-weight: 500; color: #000000">Модель и промпт</h2>
+          <div style="padding: 20px; display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 16px 20px; align-items: center">
+            <label for="m-chat" style="font-size: 12px; font-weight: 600; color: #454545">Chat Model</label>
+            <select id="m-chat" style="height: 30px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; color: #313131; max-width: 320px"><option>gpt-4o · OpenAI</option></select>
+
+            <label for="m-cls" style="font-size: 12px; font-weight: 600; color: #454545">Модель классификации</label>
+            <select id="m-cls" style="height: 30px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; color: #313131; max-width: 320px"><option>gpt-4o-mini · OpenAI</option></select>
+
+            <span style="font-size: 12px; font-weight: 600; color: #454545">Генерация</span>
+            <div style="display: flex; flex-wrap: wrap; gap: 20px">
+              <div style="display: flex; flex-direction: column; gap: 2px">
+                <label for="m-temp" style="font-size: 11px; color: #565656">Temperature</label>
+                <input id="m-temp" value="0.2" style="width: 80px; height: 26px; border: 0; border-bottom: 1px solid #B3B3B3; font: inherit; color: #313131">
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 2px">
+                <label for="m-max" style="font-size: 11px; color: #565656">Max tokens</label>
+                <input id="m-max" value="1024" style="width: 80px; height: 26px; border: 0; border-bottom: 1px solid #B3B3B3; font: inherit; color: #313131">
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 2px">
+                <label for="m-hist" style="font-size: 11px; color: #565656">История, сообщений</label>
+                <input id="m-hist" value="6" style="width: 80px; height: 26px; border: 0; border-bottom: 1px solid #B3B3B3; font: inherit; color: #313131">
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 2px">
+                <label for="m-topk" style="font-size: 11px; color: #565656">top_k</label>
+                <input id="m-topk" value="5" style="width: 80px; height: 26px; border: 0; border-bottom: 1px solid #B3B3B3; font: inherit; color: #313131">
+              </div>
+            </div>
+
+            <label for="m-sys" style="font-size: 12px; font-weight: 600; color: #454545; align-self: start; padding-top: 6px">System prompt</label>
+            <textarea id="m-sys" rows="4" style="border: 1px solid #B3B3B3; border-radius: 3px; padding: 8px 10px; font: inherit; font-size: 13px; color: #313131; resize: vertical">Ты — юридический ассистент компании. Отвечай кратко и только по найденным документам. Указывай источники. Если ответа в документах нет — так и скажи.</textarea>
+
+            <span style="font-size: 12px; font-weight: 600; color: #454545">Базы знаний</span>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+              <span style="display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border: 1px solid #49AFD9; background: #E1F1F6; color: #004A70; border-radius: 12px; font-size: 12px">Договоры</span>
+              <span style="display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border: 1px solid #49AFD9; background: #E1F1F6; color: #004A70; border-radius: 12px; font-size: 12px">Регламенты</span>
+              <button type="button" style="height: 32px; padding: 0 8px; background: transparent; border: 0; color: {{accent}}; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase">+ Добавить</button>
+            </div>
+
+            <span style="font-size: 12px; font-weight: 600; color: #454545">Голосовой ввод</span>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px">
+              <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px">
+                <input type="checkbox" checked style="width: 18px; height: 18px; accent-color: {{accent}}">
+                Включён
+              </label>
+              <label for="m-stt" class="sr-only">Speech-to-text Model</label>
+              <select id="m-stt" style="height: 30px; border: 0; border-bottom: 1px solid #B3B3B3; background: transparent; font: inherit; color: #313131"><option>whisper-1 · OpenAI</option></select>
+            </div>
+          </div>
+        </section>
+
+        <section style="background: #FFFFFF; border: 1px solid #CCCCCC; border-radius: 3px; box-shadow: 0 3px 0 0 #DDDDDD">
+          <div style="display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 20px; border-bottom: 1px solid #DDDDDD">
+            <h2 style="margin: 0; font-size: 16px; font-weight: 500; color: #000000">Категории</h2>
+            <span style="font-size: 12px; color: #565656">вопрос относится к одной из них до поиска</span>
+            <button type="button" style="margin-left: auto; height: 36px; padding: 0 12px; background: #FFFFFF; border: 1px solid {{accent}}; border-radius: 3px; color: {{accent}}; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase">+ Категория</button>
+          </div>
+          <div style="overflow-x: auto">
+            <table class="tbl">
+              <thead><tr><th scope="col">Категория</th><th scope="col">Базы знаний</th><th scope="col">Статический фильтр</th><th scope="col"><span class="sr-only">Действия</span></th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><div style="font-weight: 500">Действующие договоры</div><div style="font-size: 12px; color: #565656">Условия текущих договоров с контрагентами</div></td>
+                  <td>Договоры</td>
+                  <td><code style="font-size: 12px; background: #F2F2F2; padding: 2px 6px; border-radius: 3px">signed_at ≥ 2024-01-01</code></td>
+                  <td style="text-align: right"><button type="button" aria-label="Изменить категорию «Действующие договоры»" style="width: 44px; height: 44px; background: transparent; border: 0; color: #565656"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button></td>
+                </tr>
+                <tr>
+                  <td><div style="font-weight: 500">Архив договоров</div><div style="font-size: 12px; color: #565656">Договоры, подписанные до 2024 года</div></td>
+                  <td>Договоры</td>
+                  <td><code style="font-size: 12px; background: #F2F2F2; padding: 2px 6px; border-radius: 3px">signed_at &lt; 2024-01-01</code></td>
+                  <td style="text-align: right"><button type="button" aria-label="Изменить категорию «Архив договоров»" style="width: 44px; height: 44px; background: transparent; border: 0; color: #565656"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button></td>
+                </tr>
+                <tr>
+                  <td><div style="font-weight: 500">Внутренние регламенты</div><div style="font-size: 12px; color: #565656">Порядок согласования, доверенности, шаблоны</div></td>
+                  <td>Регламенты</td>
+                  <td style="color: #565656">—</td>
+                  <td style="text-align: right"><button type="button" aria-label="Изменить категорию «Внутренние регламенты»" style="width: 44px; height: 44px; background: transparent; border: 0; color: #565656"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <fieldset style="border: 0; margin: 0; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 8px">
+            <legend style="font-size: 12px; font-weight: 600; color: #454545; padding: 0; margin-bottom: 8px">Если ни одна категория не подходит</legend>
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px"><input type="radio" name="fallback" checked style="width: 16px; height: 16px; accent-color: {{accent}}"> Искать по всем базам приложения</label>
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px"><input type="radio" name="fallback" style="width: 16px; height: 16px; accent-color: {{accent}}"> Ответить фиксированным текстом</label>
+            <div style="display: flex; flex-direction: column; gap: 2px; margin-top: 8px">
+              <label for="m-nf" style="font-size: 11px; color: #565656">Текст, если ничего не найдено</label>
+              <input id="m-nf" value="В документах нет ответа на этот вопрос." style="height: 26px; border: 0; border-bottom: 1px solid #B3B3B3; font: inherit; font-size: 13px; color: #313131; max-width: 460px">
+            </div>
+          </fieldset>
+        </section>
+      </div>
+
+      <section aria-label="Preview" style="flex: 1 1 440px; min-width: 0; background: #FFFFFF; border: 1px solid #CCCCCC; border-radius: 3px; box-shadow: 0 3px 0 0 #DDDDDD; display: flex; flex-direction: column">
+        <div style="display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 20px; border-bottom: 1px solid #DDDDDD">
+          <h2 style="margin: 0; font-size: 16px; font-weight: 500; color: #000000">Preview</h2>
+          <span style="display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border: 1px solid #B3B3B3; background: #F2F2F2; color: #454545; border-radius: 12px; font-size: 11px">не пишется в логи</span>
+          <button type="button" style="margin-left: auto; height: 36px; padding: 0 12px; background: transparent; border: 0; color: {{accent}}; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase">Очистить</button>
+        </div>
+
+        <div style="padding: 20px; display: flex; flex-direction: column; gap: 16px">
+          <div style="align-self: flex-end; max-width: 80%; background: #E1F1F6; color: #00364D; border-radius: 3px; padding: 10px 14px; font-size: 14px">какой срок оплаты в договорах с Ромашкой за 2024?</div>
+
+          <div style="display: flex; gap: 12px">
+            <span style="flex: none; width: 32px; height: 32px; border-radius: 50%; background: #EEEEEE; color: #454545; display: flex; align-items: center; justify-content: center">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg>
+            </span>
+            <div style="display: flex; flex-direction: column; gap: 12px; min-width: 0">
+              <p style="margin: 0">По договору поставки №15 — оплата в течение 30 банковских дней <a href="#src1" style="font-size: 12px; font-weight: 600">[1]</a>. По договору услуг №22 — предоплата 50%, остаток в течение 10 дней <a href="#src2" style="font-size: 12px; font-weight: 600">[2]</a>.</p>
+
+              <div style="border: 1px solid #DDDDDD; border-radius: 3px">
+                <div style="padding: 6px 12px; background: #FAFAFA; border-bottom: 1px solid #DDDDDD; font-size: 12px; font-weight: 600; color: #454545">Источники</div>
+                <div id="src1" style="display: flex; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #E8E8E8; font-size: 13px">
+                  <span style="font-weight: 600; color: {{accent}}">1</span>
+                  <div style="min-width: 0; flex: 1"><div style="font-weight: 500">Договор поставки №15 · §4.2</div><div style="font-size: 12px; color: #565656">«Оплата в течение 30 банковских дней с даты…» · ООО «Ромашка» · 12.03.2024</div></div>
+                  <span style="font-size: 12px; color: #454545; font-variant-numeric: tabular-nums">0.82</span>
+                </div>
+                <div id="src2" style="display: flex; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #E8E8E8; font-size: 13px">
+                  <span style="font-weight: 600; color: {{accent}}">2</span>
+                  <div style="min-width: 0; flex: 1"><div style="font-weight: 500">Договор услуг №22 · §5.1</div><div style="font-size: 12px; color: #565656">«Предоплата 50%, остаток — в течение 10 дней…» · ООО «Ромашка» · 01.07.2024</div></div>
+                  <span style="font-size: 12px; color: #454545; font-variant-numeric: tabular-nums">0.71</span>
+                </div>
+                <div style="display: flex; gap: 10px; padding: 8px 12px; font-size: 13px">
+                  <span style="font-weight: 600; color: {{accent}}">3</span>
+                  <div style="min-width: 0; flex: 1"><div style="font-weight: 500">Договор поставки №15 · §4.5</div><div style="font-size: 12px; color: #565656">«Пени 0,1% за каждый день просрочки…»</div></div>
+                  <span style="font-size: 12px; color: #454545; font-variant-numeric: tabular-nums">0.41</span>
+                </div>
+              </div>
+
+              <div style="display: flex; gap: 8px">
+                <button type="button" aria-label="Полезный ответ" style="width: 36px; height: 36px; border: 1px solid #CCCCCC; border-radius: 3px; background: #FFFFFF; color: #454545; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 10v10H4V10zM7 10l4-7a2 2 0 0 1 3 2l-1 5h6a2 2 0 0 1 2 2l-2 7a2 2 0 0 1-2 1H7"/></svg></button>
+                <button type="button" aria-label="Бесполезный ответ" style="width: 36px; height: 36px; border: 1px solid #CCCCCC; border-radius: 3px; background: #FFFFFF; color: #454545; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M7 14V4H4v10zM7 14l4 7a2 2 0 0 0 3-2l-1-5h6a2 2 0 0 0 2-2l-2-7a2 2 0 0 0-2-1H7"/></svg></button>
+              </div>
+            </div>
+          </div>
+
+          <details open style="border: 1px solid #CCCCCC; border-radius: 3px">
+            <summary style="padding: 10px 14px; font-size: 13px; font-weight: 600; color: #313131; background: #FAFAFA; cursor: pointer">Как получен ответ</summary>
+            <dl style="margin: 0; display: grid; grid-template-columns: 170px minmax(0, 1fr); font-size: 13px">
+              <dt style="padding: 8px 14px; border-top: 1px solid #E8E8E8; color: #454545; font-weight: 500">Категория</dt>
+              <dd style="margin: 0; padding: 8px 14px; border-top: 1px solid #E8E8E8">Действующие договоры</dd>
+              <dt style="padding: 8px 14px; border-top: 1px solid #E8E8E8; color: #454545; font-weight: 500">Standalone Question</dt>
+              <dd style="margin: 0; padding: 8px 14px; border-top: 1px solid #E8E8E8">Какой срок оплаты в договорах с ООО «Ромашка», подписанных в 2024 году?</dd>
+              <dt style="padding: 8px 14px; border-top: 1px solid #E8E8E8; color: #454545; font-weight: 500">Фильтры</dt>
+              <dd style="margin: 0; padding: 8px 14px; border-top: 1px solid #E8E8E8; display: flex; flex-wrap: wrap; gap: 6px">
+                <span style="display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid #B3B3B3; background: #F2F2F2; color: #313131; border-radius: 12px; font-size: 11px">signed_at ≥ 2024-01-01 · категория</span>
+                <span style="display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid #49AFD9; background: #E1F1F6; color: #004A70; border-radius: 12px; font-size: 11px">counterparty ~ Ромашка · LLM</span>
+                <span style="display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid #49AFD9; background: #E1F1F6; color: #004A70; border-radius: 12px; font-size: 11px">signed_at ∈ 2024 · LLM</span>
+              </dd>
+              <dt style="padding: 8px 14px; border-top: 1px solid #E8E8E8; color: #454545; font-weight: 500">Повтор без фильтров</dt>
+              <dd style="margin: 0; padding: 8px 14px; border-top: 1px solid #E8E8E8">Не понадобился</dd>
+              <dt style="padding: 8px 14px; border-top: 1px solid #E8E8E8; color: #454545; font-weight: 500">Токены · время</dt>
+              <dd style="margin: 0; padding: 8px 14px; border-top: 1px solid #E8E8E8; font-variant-numeric: tabular-nums">412 классификация + 1 180 ответ · 2,3 с</dd>
+            </dl>
+          </details>
+        </div>
+
+        <form style="margin-top: auto; border-top: 1px solid #DDDDDD; padding: 12px 16px; display: flex; gap: 8px; align-items: flex-end">
+          <label for="q" class="sr-only">Вопрос</label>
+          <textarea id="q" rows="2" placeholder="Задайте вопрос…" style="flex: 1; min-width: 0; border: 1px solid #B3B3B3; border-radius: 3px; padding: 8px 10px; font: inherit; font-size: 14px; color: #313131; resize: none"></textarea>
+          <button type="button" aria-label="Голосовой ввод" style="width: 44px; height: 44px; border: 1px solid {{accent}}; border-radius: 3px; background: #FFFFFF; color: {{accent}}; display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button type="submit" style="height: 44px; padding: 0 16px; background: {{accent}}; border: 1px solid {{accent}}; border-radius: 3px; color: #FFFFFF; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase">Отправить</button>
+        </form>
+      </section>
+    </div>
+  </main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#0072A3","options":["#0072A3","#00796B","#5B4BA8"]},"headerColor":{"editor":"color","default":"#25333D","options":["#25333D","#313131","#0B3B5C"]},"$preview":{"width":1440,"height":1320}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      accent: this.props.accent ?? '#0072A3',
+      headerColor: this.props.headerColor ?? '#25333D'
+    };
+  }
+}
+</script>
+</body>
+</html>
