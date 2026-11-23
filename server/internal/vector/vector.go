@@ -24,6 +24,8 @@ type Point struct {
 	DocumentID uuid.UUID
 	Vector     []float32
 	Metadata   map[string]any // the Document's, by field key; nil is none
+	Enabled    bool           // the Chunk and its Document are both enabled
+	Held       bool           // the Document waits for required Metadata
 }
 
 type Client struct {
@@ -71,8 +73,7 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 	ps := make([]point, len(points))
 	for i, p := range points {
 		ps[i] = point{p.ChunkID, p.Vector, map[string]any{
-			"kb_id": kbID, "document_id": p.DocumentID, "chunk_id": p.ChunkID, "metadata": orEmpty(p.Metadata), "held": false,
-			"enabled": true, // ponytail: Chunks and Documents can't be disabled yet (ticket 16)
+			"kb_id": kbID, "document_id": p.DocumentID, "chunk_id": p.ChunkID, "metadata": orEmpty(p.Metadata), "held": p.Held, "enabled": p.Enabled,
 		}}
 	}
 	for batch := range slices.Chunk(ps, 256) { // keeps each request a few MB even for large vectors
@@ -84,15 +85,29 @@ func (c *Client) Upsert(ctx context.Context, kbID uuid.UUID, points []Point) err
 }
 
 // SetPayload replaces the metadata payload of every point of the Document, keeping the vectors,
-// and sets held: a held Document (waiting for required Metadata) is left out of Search. held is
-// apart from enabled, which is the Admin's switch (ticket 16).
-func (c *Client) SetPayload(ctx context.Context, kbID, documentID uuid.UUID, metadata map[string]any, held bool) error {
-	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/payload?wait=true", map[string]any{
-		"payload": map[string]any{"metadata": orEmpty(metadata), "held": held},
-		"filter":  map[string]any{"must": []any{map[string]any{"key": "document_id", "match": map[string]any{"value": documentID}}}},
-	}, nil)
+// and sets held and enabled: a held Document (waiting for required Metadata) is left out of
+// Search, and so is a point not enabled, the Admin's switch. The points of disabledChunks are
+// set not enabled whatever enabled is.
+// Both go by filter, so a point that was never written, or was reconciled away, is no error.
+func (c *Client) SetPayload(ctx context.Context, kbID, documentID uuid.UUID, metadata map[string]any, held, enabled bool, disabledChunks []uuid.UUID) error {
+	set := func(enabled bool, filter map[string]any) error {
+		return c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/payload?wait=true", map[string]any{
+			"payload": map[string]any{"metadata": orEmpty(metadata), "held": held, "enabled": enabled}, "filter": filter,
+		}, nil)
+	}
+	doc := map[string]any{"key": "document_id", "match": map[string]any{"value": documentID}}
+	var err error
+	if !enabled || len(disabledChunks) == 0 {
+		err = set(enabled, map[string]any{"must": []any{doc}})
+	} else {
+		disabled := map[string]any{"has_id": disabledChunks}
+		err = set(true, map[string]any{"must": []any{doc}, "must_not": []any{disabled}})
+		if err == nil {
+			err = set(false, map[string]any{"must": []any{doc, disabled}})
+		}
+	}
 	if err != nil {
-		return fmt.Errorf("setting metadata payload: %w", err)
+		return fmt.Errorf("setting payload: %w", err)
 	}
 	return nil
 }
@@ -180,16 +195,59 @@ func (c *Client) Search(ctx context.Context, kbID uuid.UUID, vec []float32, limi
 }
 
 // DeleteDocumentExcept deletes the Document's points other than keep: the Chunks a
-// re-index no longer produces. An empty keep deletes all of them.
+// re-index no longer produces. An empty keep deletes all of them. With the Knowledge Base's
+// collection gone there is nothing to delete, which succeeds.
 func (c *Client) DeleteDocumentExcept(ctx context.Context, kbID, documentID uuid.UUID, keep []uuid.UUID) error {
 	filter := map[string]any{"must": []any{map[string]any{"key": "document_id", "match": map[string]any{"value": documentID}}}}
 	if len(keep) > 0 {
 		filter["must_not"] = []any{map[string]any{"has_id": keep}}
 	}
-	if err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/delete?wait=true", map[string]any{"filter": filter}, nil); err != nil {
-		return fmt.Errorf("deleting stale points: %w", err)
+	return c.delete(ctx, kbID, map[string]any{"filter": filter})
+}
+
+// Delete deletes the points by Chunk id. With the Knowledge Base's collection gone there is
+// nothing to delete, which succeeds.
+func (c *Client) Delete(ctx context.Context, kbID uuid.UUID, chunkIDs []uuid.UUID) error {
+	return c.delete(ctx, kbID, map[string]any{"points": chunkIDs})
+}
+
+// delete deletes the points that body selects; a missing collection has none.
+func (c *Client) delete(ctx context.Context, kbID uuid.UUID, body map[string]any) error {
+	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/delete?wait=true", body, nil)
+	if err != nil && !isStatus(err, http.StatusNotFound) {
+		return fmt.Errorf("deleting points: %w", err)
 	}
 	return nil
+}
+
+// IDs returns up to limit point ids of the Knowledge Base after the offset page cursor (nil
+// starts at the first), in id order, and the cursor of the next page (nil after the last).
+// With the collection gone there are none.
+func (c *Client) IDs(ctx context.Context, kbID uuid.UUID, offset *uuid.UUID, limit int) ([]uuid.UUID, *uuid.UUID, error) {
+	var out struct {
+		Result struct {
+			Points []struct {
+				ID uuid.UUID `json:"id"`
+			} `json:"points"`
+			NextPageOffset *uuid.UUID `json:"next_page_offset"`
+		} `json:"result"`
+	}
+	body := map[string]any{"limit": limit, "with_payload": false, "with_vector": false}
+	if offset != nil {
+		body["offset"] = offset
+	}
+	err := c.do(ctx, http.MethodPost, "/collections/"+alias(kbID)+"/points/scroll", body, &out)
+	if isStatus(err, http.StatusNotFound) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing points: %w", err)
+	}
+	ids := make([]uuid.UUID, len(out.Result.Points))
+	for i, p := range out.Result.Points {
+		ids[i] = p.ID
+	}
+	return ids, out.Result.NextPageOffset, nil
 }
 
 // DropKnowledgeBase deletes every collection of the Knowledge Base, which takes its alias

@@ -186,7 +186,8 @@
     "immutable": "Cannot be changed",
     "in_use": "Used by Documents — cannot be removed",
     "invalid_date": "Invalid date",
-    "not_attached": "This Knowledge Base is not attached to the App"
+    "not_attached": "This Knowledge Base is not attached to the App",
+    "unknown_image": "This Image is not in this Document"
   },
   "errors": {
     "invalid_credentials": "Wrong email or password.",
@@ -208,7 +209,8 @@
     "name_taken": "This name is already taken.",
     "in_use": "In use, cannot be deleted.",
     "upstream_error": "The Model Provider returned an error.",
-    "duplicate": "This Document has already been uploaded."
+    "duplicate": "This Document has already been uploaded.",
+    "not_indexed": "Chunks can be changed only once the Document is indexed."
   },
   "common": {
     "retry": "Retry",
@@ -692,7 +694,16 @@
       "notFound": "Document “{title}” is not in this Knowledge Base — reload the list."
     },
     "search": "Title, file or field value",
-    "searchLabel": "Search Documents"
+    "searchLabel": "Search Documents",
+    "disable": "Disable",
+    "enable": "Enable",
+    "disabledToast": "Document disabled: it is left out of answers",
+    "enabledToast": "Document enabled",
+    "deleted": "Document “{title}” deleted",
+    "deleteConfirm": {
+      "title": "Delete Document “{title}”?",
+      "description": "Deletes the Document with its Chunks, Images, vectors and original file. This cannot be undone. To keep it out of answers for a while, disable it instead."
+    }
   },
   "chunks": {
     "title": "Chunks",
@@ -702,7 +713,15 @@
     "n": "Chunk {n}",
     "tokens": "{n} tokens",
     "pendingAudio": "Chunks appear after transcribing and indexing.",
-    "waitingMetadata": "Chunks appear once the required Metadata fields are filled in."
+    "waitingMetadata": "Chunks appear once the required Metadata fields are filled in.",
+    "edit": "Edit",
+    "editing": "editing",
+    "disable": "Disable",
+    "enable": "Enable",
+    "disabled": "Disabled",
+    "save": "Save",
+    "textLabel": "Chunk {n} text",
+    "editHint": "Image markers like ![](image:…) may be kept, moved or removed. Saving re-indexes the Chunk; the edit lasts until the Document is re-indexed."
   },
   "images": {
     "alt": "Image from the document",

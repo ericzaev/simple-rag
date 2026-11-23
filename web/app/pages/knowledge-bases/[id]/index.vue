@@ -234,7 +234,7 @@ function added(d: KbDocument) {
           <DocumentsStatusBadge :status="row.original.status" />
         </template>
         <template #chunk_count-cell="{ row }">
-          <span v-if="row.original.status === 'ready'">{{ row.original.chunk_count }}</span>
+          <span v-if="row.original.status === 'ready' || row.original.status === 'disabled'">{{ row.original.chunk_count }}</span>
           <span v-else class="text-muted">—</span>
         </template>
         <template #updated_at-cell="{ row }">

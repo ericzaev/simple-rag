@@ -9,6 +9,7 @@ export type KnowledgeBase = components['schemas']['KnowledgeBase']
 // Not `Document`: that name is the DOM's global type.
 export type KbDocument = components['schemas']['Document']
 export type Chunk = components['schemas']['Chunk']
+export type ChunkPatch = components['schemas']['ChunkPatch']
 export type App = components['schemas']['App']
 export type AppInput = components['schemas']['AppInput']
 export type RetrievedChunk = components['schemas']['RetrievedChunk']

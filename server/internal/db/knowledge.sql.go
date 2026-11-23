@@ -159,6 +159,17 @@ func (q *Queries) DeleteChunksFrom(ctx context.Context, arg DeleteChunksFromPara
 	return err
 }
 
+const deleteDocument = `-- name: DeleteDocument :one
+DELETE FROM documents WHERE id = $1 RETURNING kb_id
+`
+
+func (q *Queries) DeleteDocument(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, deleteDocument, id)
+	var kb_id uuid.UUID
+	err := row.Scan(&kb_id)
+	return kb_id, err
+}
+
 const deleteDocumentImages = `-- name: DeleteDocumentImages :exec
 DELETE FROM images WHERE document_id = $1
 `
@@ -203,12 +214,13 @@ UPDATE documents d SET
                   THEN 'ready' ELSE 'needs_metadata' END,
     error = NULL, updated_at = now()
 WHERE d.id = $1 AND d.status = 'indexing'
-RETURNING d.status, d.metadata <> $2::jsonb AS changed
+RETURNING d.status, (d.metadata <> $2::jsonb OR d.enabled <> $3::boolean)::boolean AS changed
 `
 
 type FinishIndexedParams struct {
 	ID              uuid.UUID
 	IndexedMetadata []byte
+	IndexedEnabled  bool
 }
 
 type FinishIndexedRow struct {
@@ -217,9 +229,9 @@ type FinishIndexedRow struct {
 }
 
 // An indexed Document becomes ready, or needs_metadata when a required field was added while
-// it was indexed. changed: its Metadata is no longer what its vectors were written with.
+// it was indexed. changed: its Metadata, or enabled, is no longer what its vectors were written with.
 func (q *Queries) FinishIndexed(ctx context.Context, arg FinishIndexedParams) (FinishIndexedRow, error) {
-	row := q.db.QueryRow(ctx, finishIndexed, arg.ID, arg.IndexedMetadata)
+	row := q.db.QueryRow(ctx, finishIndexed, arg.ID, arg.IndexedMetadata, arg.IndexedEnabled)
 	var i FinishIndexedRow
 	err := row.Scan(&i.Status, &i.Changed)
 	return i, err
@@ -241,9 +253,44 @@ func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) 
 	return err
 }
 
+const getChunkPayload = `-- name: GetChunkPayload :one
+SELECT c.text, c.text_hash, c.document_id, (c.enabled AND d.enabled)::boolean AS enabled,
+       d.kb_id, d.status, d.metadata, kb.embedding_model_id
+FROM chunks c JOIN documents d ON d.id = c.document_id JOIN knowledge_bases kb ON kb.id = d.kb_id
+WHERE c.id = $1
+`
+
+type GetChunkPayloadRow struct {
+	Text             string
+	TextHash         []byte
+	DocumentID       uuid.UUID
+	Enabled          bool
+	KbID             uuid.UUID
+	Status           string
+	Metadata         []byte
+	EmbeddingModelID uuid.UUID
+}
+
+// What re-embedding a Chunk needs, or no row when it is gone. enabled is the Chunk's AND its Document's.
+func (q *Queries) GetChunkPayload(ctx context.Context, id uuid.UUID) (GetChunkPayloadRow, error) {
+	row := q.db.QueryRow(ctx, getChunkPayload, id)
+	var i GetChunkPayloadRow
+	err := row.Scan(
+		&i.Text,
+		&i.TextHash,
+		&i.DocumentID,
+		&i.Enabled,
+		&i.KbID,
+		&i.Status,
+		&i.Metadata,
+		&i.EmbeddingModelID,
+	)
+	return i, err
+}
+
 const getDocument = `-- name: GetDocument :one
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
-       d.external_id, d.metadata,
+       d.external_id, d.metadata, d.enabled,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.id = $1
@@ -262,6 +309,7 @@ type GetDocumentRow struct {
 	UpdatedAt   time.Time
 	ExternalID  *string
 	Metadata    []byte
+	Enabled     bool
 	ChunkCount  int64
 }
 
@@ -281,6 +329,7 @@ func (q *Queries) GetDocument(ctx context.Context, id uuid.UUID) (GetDocumentRow
 		&i.UpdatedAt,
 		&i.ExternalID,
 		&i.Metadata,
+		&i.Enabled,
 		&i.ChunkCount,
 	)
 	return i, err
@@ -303,20 +352,26 @@ func (q *Queries) GetDocumentByContentHash(ctx context.Context, arg GetDocumentB
 }
 
 const getDocumentPayload = `-- name: GetDocumentPayload :one
-SELECT kb_id, status, metadata FROM documents WHERE id = $1
+SELECT kb_id, status, metadata, enabled FROM documents WHERE id = $1
 `
 
 type GetDocumentPayloadRow struct {
 	KbID     uuid.UUID
 	Status   string
 	Metadata []byte
+	Enabled  bool
 }
 
 // What the payload sync needs, or no row when the Document is gone.
 func (q *Queries) GetDocumentPayload(ctx context.Context, id uuid.UUID) (GetDocumentPayloadRow, error) {
 	row := q.db.QueryRow(ctx, getDocumentPayload, id)
 	var i GetDocumentPayloadRow
-	err := row.Scan(&i.KbID, &i.Status, &i.Metadata)
+	err := row.Scan(
+		&i.KbID,
+		&i.Status,
+		&i.Metadata,
+		&i.Enabled,
+	)
 	return i, err
 }
 
@@ -494,7 +549,7 @@ func (q *Queries) ListCategoryFilterUsages(ctx context.Context, arg ListCategory
 }
 
 const listChunks = `-- name: ListChunks :many
-SELECT id, position, text, text_hash, token_count FROM chunks
+SELECT id, position, text, text_hash, token_count, enabled FROM chunks
 WHERE document_id = $1
   AND ($2::int IS NULL OR position > $2::int)
 ORDER BY position
@@ -513,6 +568,7 @@ type ListChunksRow struct {
 	Text       string
 	TextHash   []byte
 	TokenCount int32
+	Enabled    bool
 }
 
 func (q *Queries) ListChunks(ctx context.Context, arg ListChunksParams) ([]ListChunksRow, error) {
@@ -530,6 +586,7 @@ func (q *Queries) ListChunks(ctx context.Context, arg ListChunksParams) ([]ListC
 			&i.Text,
 			&i.TextHash,
 			&i.TokenCount,
+			&i.Enabled,
 		); err != nil {
 			return nil, err
 		}
@@ -541,9 +598,57 @@ func (q *Queries) ListChunks(ctx context.Context, arg ListChunksParams) ([]ListC
 	return items, nil
 }
 
+const listDisabledChunkIDs = `-- name: ListDisabledChunkIDs :many
+SELECT id FROM chunks WHERE document_id = $1 AND NOT enabled
+`
+
+func (q *Queries) ListDisabledChunkIDs(ctx context.Context, documentID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDisabledChunkIDs, documentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDocumentImageIDs = `-- name: ListDocumentImageIDs :many
+SELECT id FROM images WHERE document_id = $1
+`
+
+func (q *Queries) ListDocumentImageIDs(ctx context.Context, documentID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDocumentImageIDs, documentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDocumentsByID = `-- name: ListDocumentsByID :many
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
-       d.external_id, d.metadata,
+       d.external_id, d.metadata, d.enabled,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.kb_id = $1 AND d.id = ANY ($2::uuid[])
@@ -567,6 +672,7 @@ type ListDocumentsByIDRow struct {
 	UpdatedAt   time.Time
 	ExternalID  *string
 	Metadata    []byte
+	Enabled     bool
 	ChunkCount  int64
 }
 
@@ -592,11 +698,37 @@ func (q *Queries) ListDocumentsByID(ctx context.Context, arg ListDocumentsByIDPa
 			&i.UpdatedAt,
 			&i.ExternalID,
 			&i.Metadata,
+			&i.Enabled,
 			&i.ChunkCount,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExistingChunkIDs = `-- name: ListExistingChunkIDs :many
+SELECT id FROM chunks WHERE id = ANY ($1::uuid[])
+`
+
+// The given ids that are Chunks, for the reconcile.
+func (q *Queries) ListExistingChunkIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listExistingChunkIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -690,7 +822,7 @@ const listReadyChunks = `-- name: ListReadyChunks :many
 SELECT c.id, c.text, c.text_hash, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
        ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
-WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready'
+WHERE c.id = ANY ($1::uuid[]) AND d.status = 'ready' AND d.enabled AND c.enabled
 `
 
 type ListReadyChunksRow struct {
@@ -704,9 +836,9 @@ type ListReadyChunksRow struct {
 	ImageIds      []uuid.UUID
 }
 
-// The given Chunks that still exist and belong to a ready Document: a search hit whose
-// Chunk was deleted, or whose Document is not ready (disabled included), is dropped. This is the
-// only query that checks search hits against Postgres: ticket 16 adds the Chunk-enabled check here.
+// The given enabled Chunks that still exist and belong to a ready, enabled Document: a search hit
+// whose Chunk was deleted or disabled, or whose Document is not ready or disabled, is dropped. This
+// is the only query that checks search hits against Postgres.
 // image_ids are the Document's Images named in the text: a marker-shaped string without one is
 // not an Image of the Chunk.
 func (q *Queries) ListReadyChunks(ctx context.Context, ids []uuid.UUID) ([]ListReadyChunksRow, error) {
@@ -769,6 +901,34 @@ func (q *Queries) ListSearchSettings(ctx context.Context, ids []uuid.UUID) ([]Li
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockChunkDocument = `-- name: LockChunkDocument :one
+SELECT d.status, kb.chunk_size, m.max_input_tokens
+FROM chunks c JOIN documents d ON d.id = c.document_id
+JOIN knowledge_bases kb ON kb.id = d.kb_id JOIN models m ON m.id = kb.embedding_model_id
+WHERE c.id = $1 AND c.document_id = $2
+FOR SHARE OF d
+`
+
+type LockChunkDocumentParams struct {
+	ChunkID    uuid.UUID
+	DocumentID uuid.UUID
+}
+
+type LockChunkDocumentRow struct {
+	Status         string
+	ChunkSize      int32
+	MaxInputTokens *int32
+}
+
+// The Chunk's Document, locked against indexing (which updates its row) until the edit commits,
+// with what bounds an edited text; no row when the Chunk is not one of the Document's.
+func (q *Queries) LockChunkDocument(ctx context.Context, arg LockChunkDocumentParams) (LockChunkDocumentRow, error) {
+	row := q.db.QueryRow(ctx, lockChunkDocument, arg.ChunkID, arg.DocumentID)
+	var i LockChunkDocumentRow
+	err := row.Scan(&i.Status, &i.ChunkSize, &i.MaxInputTokens)
+	return i, err
 }
 
 const lockKnowledgeBaseForMetadata = `-- name: LockKnowledgeBaseForMetadata :one
@@ -994,6 +1154,23 @@ func (q *Queries) RequireMetadataValue(ctx context.Context, arg RequireMetadataV
 	return items, nil
 }
 
+const setDocumentEnabled = `-- name: SetDocumentEnabled :execrows
+UPDATE documents SET enabled = $2, updated_at = now() WHERE id = $1
+`
+
+type SetDocumentEnabledParams struct {
+	ID      uuid.UUID
+	Enabled bool
+}
+
+func (q *Queries) SetDocumentEnabled(ctx context.Context, arg SetDocumentEnabledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setDocumentEnabled, arg.ID, arg.Enabled)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setDocumentImages = `-- name: SetDocumentImages :exec
 WITH gone AS (
     DELETE FROM images WHERE document_id = $2 AND id <> ALL ($1::uuid[])
@@ -1126,6 +1303,55 @@ func (q *Queries) StartTranscribing(ctx context.Context, id uuid.UUID) (StartTra
 	return i, err
 }
 
+const updateChunk = `-- name: UpdateChunk :one
+UPDATE chunks SET
+    text = coalesce($1, text),
+    text_hash = coalesce($2, text_hash),
+    token_count = coalesce($3, token_count),
+    enabled = coalesce($4, enabled),
+    updated_at = now()
+WHERE id = $5
+RETURNING id, position, text, text_hash, token_count, enabled
+`
+
+type UpdateChunkParams struct {
+	Text       *string
+	TextHash   []byte
+	TokenCount *int32
+	Enabled    *bool
+	ID         uuid.UUID
+}
+
+type UpdateChunkRow struct {
+	ID         uuid.UUID
+	Position   int32
+	Text       string
+	TextHash   []byte
+	TokenCount int32
+	Enabled    bool
+}
+
+// A NULL argument leaves that column alone; text, text_hash and token_count change together.
+func (q *Queries) UpdateChunk(ctx context.Context, arg UpdateChunkParams) (UpdateChunkRow, error) {
+	row := q.db.QueryRow(ctx, updateChunk,
+		arg.Text,
+		arg.TextHash,
+		arg.TokenCount,
+		arg.Enabled,
+		arg.ID,
+	)
+	var i UpdateChunkRow
+	err := row.Scan(
+		&i.ID,
+		&i.Position,
+		&i.Text,
+		&i.TextHash,
+		&i.TokenCount,
+		&i.Enabled,
+	)
+	return i, err
+}
+
 const updateKnowledgeBase = `-- name: UpdateKnowledgeBase :execrows
 UPDATE knowledge_bases SET
     name = $2, description = $3, chunk_size = $4, chunk_overlap = $5, separator = $6, score_threshold = $7,
@@ -1203,8 +1429,9 @@ INSERT INTO chunks (document_id, position, text, text_hash, token_count)
 SELECT $1::uuid, unnest($2::int[]), unnest($3::text[]),
        unnest($4::bytea[]), unnest($5::int[])
 ON CONFLICT (document_id, position) DO UPDATE SET
-    text = excluded.text, text_hash = excluded.text_hash, token_count = excluded.token_count, updated_at = now()
-RETURNING id, position
+    text = excluded.text, text_hash = excluded.text_hash, token_count = excluded.token_count, updated_at = now(),
+    enabled = chunks.enabled OR chunks.text_hash <> excluded.text_hash
+RETURNING id, position, enabled
 `
 
 type UpsertChunksParams struct {
@@ -1218,9 +1445,11 @@ type UpsertChunksParams struct {
 type UpsertChunksRow struct {
 	ID       uuid.UUID
 	Position int32
+	Enabled  bool
 }
 
 // Re-indexing keeps each position's id, so its vector is overwritten rather than duplicated.
+// A Chunk the Admin disabled stays disabled only while its position keeps the same text.
 // Set-returning functions in one SELECT list advance together, zipping the arrays.
 func (q *Queries) UpsertChunks(ctx context.Context, arg UpsertChunksParams) ([]UpsertChunksRow, error) {
 	rows, err := q.db.Query(ctx, upsertChunks,
@@ -1237,7 +1466,7 @@ func (q *Queries) UpsertChunks(ctx context.Context, arg UpsertChunksParams) ([]U
 	var items []UpsertChunksRow
 	for rows.Next() {
 		var i UpsertChunksRow
-		if err := rows.Scan(&i.ID, &i.Position); err != nil {
+		if err := rows.Scan(&i.ID, &i.Position, &i.Enabled); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

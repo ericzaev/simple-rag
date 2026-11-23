@@ -251,11 +251,34 @@ func (s *server) GetDocument(ctx context.Context, req GetDocumentRequestObject) 
 }
 
 func (s *server) UpdateDocument(ctx context.Context, req UpdateDocumentRequestObject) (UpdateDocumentResponseObject, error) {
-	d, err := s.knowledge.UpdateDocumentMetadata(ctx, req.Id, req.Body.Metadata)
+	var patch map[string]any
+	if req.Body.Metadata != nil {
+		patch = *req.Body.Metadata
+	}
+	d, err := s.knowledge.UpdateDocument(ctx, req.Id, patch, req.Body.Enabled)
 	if err != nil {
 		return nil, err
 	}
 	return UpdateDocument200JSONResponse(toDocument(d)), nil
+}
+
+func (s *server) DeleteDocument(ctx context.Context, req DeleteDocumentRequestObject) (DeleteDocumentResponseObject, error) {
+	if err := s.knowledge.DeleteDocument(ctx, req.Id); err != nil {
+		return nil, err
+	}
+	return DeleteDocument204Response{}, nil
+}
+
+func (s *server) UpdateChunk(ctx context.Context, req UpdateChunkRequestObject) (UpdateChunkResponseObject, error) {
+	c, err := s.knowledge.UpdateChunk(ctx, req.Id, req.ChunkId, req.Body.Text, req.Body.Enabled)
+	if err != nil {
+		return nil, err
+	}
+	return UpdateChunk200JSONResponse(toChunk(c)), nil
+}
+
+func toChunk(c knowledge.Chunk) Chunk {
+	return Chunk{Id: c.ID, Position: c.Position, Text: c.Text, TokenCount: c.TokenCount, TextHash: c.TextHash, Enabled: c.Enabled}
 }
 
 func (s *server) UpdateDocumentsMetadata(ctx context.Context, req UpdateDocumentsMetadataRequestObject) (UpdateDocumentsMetadataResponseObject, error) {
@@ -334,7 +357,7 @@ func (s *server) ListChunks(ctx context.Context, req ListChunksRequestObject) (L
 	}
 	page := ChunkPage{Items: make([]Chunk, len(cs)), NextCursor: next}
 	for i, c := range cs {
-		page.Items[i] = Chunk{Id: c.ID, Position: c.Position, Text: c.Text, TokenCount: c.TokenCount, TextHash: c.TextHash}
+		page.Items[i] = toChunk(c)
 	}
 	return ListChunks200JSONResponse(page), nil
 }
@@ -353,7 +376,7 @@ func toKnowledgeBase(kb knowledge.KnowledgeBase) KnowledgeBase {
 
 func toDocument(d knowledge.Document) Document {
 	return Document{
-		Id: d.ID, KnowledgeBaseId: d.KnowledgeBaseID, Title: d.Title, Status: DocumentStatus(d.Status), Error: d.Error,
+		Id: d.ID, KnowledgeBaseId: d.KnowledgeBaseID, Title: d.Title, Status: DocumentStatus(d.Status), Enabled: d.Enabled, Error: d.Error,
 		ChunkCount: d.ChunkCount, ContentHash: d.ContentHash, FileName: d.FileName, FileSize: d.FileSize,
 		ExternalId: d.ExternalID, Metadata: d.Metadata, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}

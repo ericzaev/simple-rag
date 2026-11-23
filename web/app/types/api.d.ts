@@ -587,7 +587,7 @@ export interface paths {
          *
          *     Access: an Admin gets any Image. A Member gets the Images of Knowledge Bases attached to a
          *     Published App, which are the only ones their answers and citations can show. Only Images of
-         *     `ready` Documents are served. Anything else, including an id that does not exist, is 404.
+         *     indexed Documents are served (`ready`, and `disabled`, so old answers keep their pictures). Anything else, including an id that does not exist, is 404.
          */
         get: operations["getImage"];
         put?: never;
@@ -609,12 +609,27 @@ export interface paths {
         get: operations["getDocument"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a Document
+         * @description Returns as soon as the Document, its Chunks and its Images' rows are deleted: it is gone from
+         *     lists, answers and Image URLs at once. A background job then removes its vectors, its
+         *     original file and its Image files. An indexing job still running for it stops without
+         *     leaving anything behind.
+         */
+        delete: operations["deleteDocument"];
         options?: never;
         head?: never;
         /**
-         * Merge-patch a Document's Metadata
-         * @description `metadata` is a JSON merge patch over the Document's Metadata: a key sets that field's value,
+         * Merge-patch a Document's Metadata, or enable or disable it
+         * @description Send `metadata`, `enabled` or both; they are applied in one transaction.
+         *
+         *     `enabled: false` takes the Document out of answers without deleting it: a `ready` one shows
+         *     status `disabled`, and its Chunks and vectors are kept. `enabled: true` puts it back. The flag
+         *     is independent of indexing: a Document disabled while `queued` or `indexing` goes on being
+         *     indexed and shows `disabled` instead of `ready` when that finishes. Only the vector payload
+         *     changes, in a background job; nothing is re-embedded.
+         *
+         *     `metadata` is a JSON merge patch over the Document's Metadata: a key sets that field's value,
          *     `null` removes it, and keys not sent are left alone. Values by field type: text a string
          *     (trimmed; blank removes the value; at most 1000 characters), number a JSON number, date a
          *     `YYYY-MM-DD` string, select an option key, multi_select an array of option keys (empty removes
@@ -646,6 +661,45 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{id}/chunks/{chunk_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit a Chunk's text, or enable or disable it
+         * @description Send `text`, `enabled` or both. The answer is the Chunk as stored; search follows in a
+         *     background job.
+         *
+         *     A new `text` replaces the Chunk's text (trimmed), with a new `token_count` and `text_hash`, and is
+         *     re-embedded (its Image markers left out). Image markers (`![](image:<id>)`) may be kept,
+         *     moved or removed, but each one left must name an Image of this Document: any other is 422
+         *     `text` `unknown_image`. A text that is blank, or only markers, is 422 `text` `required`. A text
+         *     over what the embedding Model takes (its `max_input_tokens`, or twice the Knowledge Base's
+         *     `chunk_size` when the Model has none; counted as `token_count` is) is 422 `text` `too_long`.
+         *     The edit lasts until the Document is indexed again (its content replaced): that re-splits
+         *     the original text.
+         *
+         *     `enabled: false` takes the Chunk out of answers without deleting it; `enabled: true` puts it
+         *     back. Nothing is re-embedded. A re-index keeps a disabled Chunk disabled only where its
+         *     position still has the same text.
+         *
+         *     Only an indexed Document's Chunks can be edited: status `ready`, `needs_metadata` or
+         *     `disabled`. Any other status (`queued`, `transcribing`, `indexing`, `failed`) is 409
+         *     `not_indexed`, since indexing is about to rewrite the Chunks, or may still retry; try again
+         *     once it is done.
+         */
+        patch: operations["updateChunk"];
         trace?: never;
     };
     "/api/apps": {
@@ -1145,7 +1199,8 @@ export interface components {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     name_taken, duplicate, in_use, upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
+                 *     name_taken, duplicate, in_use, not_indexed (409: a Document's Chunks can be edited only while it
+                 *     is ready, needs_metadata or disabled), upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
                  *     audio_too_large (413: audio over its speech-to-text Model's max file size), internal,
                  *     canceled (the client left mid-request, so it never sees this).
                  */
@@ -1249,7 +1304,9 @@ export interface components {
          *     speech-to-text Model. indexing: being split and embedded. ready: searchable.
          *     failed: indexing gave up; `error` says why. needs_metadata: a required Metadata Field has no
          *     value, so the Document is not searchable (any Chunks it has are kept) until it is filled.
-         *     disabled comes with a later feature.
+         *     disabled: indexed, but an Admin took it out of answers (`enabled` is false); enabling it
+         *     makes it `ready` again. A Document disabled in any other status keeps showing that status,
+         *     with `enabled` false. As a list filter, `ready` and `disabled` are exclusive.
          * @enum {string}
          */
         DocumentStatus: "queued" | "transcribing" | "indexing" | "ready" | "failed" | "needs_metadata" | "disabled";
@@ -1302,7 +1359,12 @@ export interface components {
             [key: string]: unknown;
         };
         DocumentPatch: {
-            metadata: components["schemas"]["Metadata"];
+            metadata?: components["schemas"]["Metadata"];
+            enabled?: boolean;
+        };
+        ChunkPatch: {
+            text?: string;
+            enabled?: boolean;
         };
         DocumentsMetadataPatch: {
             document_ids: string[];
@@ -1323,6 +1385,8 @@ export interface components {
             knowledge_base_id: string;
             title: string;
             status: components["schemas"]["DocumentStatus"];
+            /** @description False when an Admin took the Document out of answers; see `updateDocument`. */
+            enabled: boolean;
             /** @description Why indexing failed, in words an Admin can act on. Set only when status is `failed`. */
             error: string | null;
             chunk_count: number;
@@ -1370,6 +1434,8 @@ export interface components {
             token_count: number;
             /** @description Hex sha256 of the normalized text (NFKC, lower case, whitespace collapsed). */
             text_hash: string;
+            /** @description False when an Admin took the Chunk out of answers; see `updateChunk`. */
+            enabled: boolean;
         };
         ChunkPage: {
             items: components["schemas"]["Chunk"][];
@@ -2930,6 +2996,28 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    deleteDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
     updateDocument: {
         parameters: {
             query?: never;
@@ -2984,6 +3072,37 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateChunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                chunk_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChunkPatch"];
+            };
+        };
+        responses: {
+            /** @description The updated Chunk */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Chunk"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
             default: components["responses"]["Error"];
         };

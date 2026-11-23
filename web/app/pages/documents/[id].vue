@@ -2,7 +2,7 @@
 import { z } from 'zod'
 
 // A Document: status, error, its Chunks in text order, its Metadata (a form built from the Knowledge
-// Base's schema) and System Fields. Editing and disabling Chunks come later.
+// Base's schema) and System Fields. An Admin can disable or delete it, and edit or disable single Chunks.
 definePageMeta({ layout: 'admin' })
 
 const { t, locale } = useI18n()
@@ -14,6 +14,8 @@ const showError = useApiErrors()
 const when = useWhen()
 
 const doc = ref<KbDocument>()
+// Chunks can be edited or toggled only once indexed (the server's 409 not_indexed otherwise).
+const editable = computed(() => !!doc.value && ['ready', 'needs_metadata', 'disabled'].includes(doc.value.status))
 const kbName = ref<string>()
 const failure = ref<'not_found' | 'failed'>()
 async function load() {
@@ -86,6 +88,42 @@ async function saveMeta() {
   toast.add({ color: 'success', title: t('metadata.saved') })
 }
 
+// Drive the toggle from `enabled`: a Document disabled mid-indexing keeps its status.
+async function setEnabled(enabled: boolean) {
+  const { data, error } = await api.PATCH('/api/documents/{id}', { params: { path: { id } }, body: { enabled } })
+  if (!data) return showError(error)
+  doc.value = data
+  toast.add({ color: 'success', title: t(enabled ? 'documents.enabledToast' : 'documents.disabledToast') })
+}
+
+const deleting = ref(false)
+function deleted() {
+  toast.add({ color: 'success', title: t('documents.deleted', { title: doc.value!.title }) })
+  return navigateTo(`/knowledge-bases/${doc.value!.knowledge_base_id}`)
+}
+
+// One Chunk edited at a time, as raw text: Image markers stay as they are.
+const editing = ref<string>()
+const draft = reactive({ text: '' })
+// Mirrors ChunkPatch.text: 1..100000, and not blank or nothing but markers.
+const draftSchema = computed(() => z.object({
+  text: z.string().max(100000, t('validation.too_long')).refine(s => splitImages(s).some(p => p.text?.trim()), t('validation.required')),
+}))
+// In a v-for, so an array; only the edited Chunk renders one.
+const chunkForm = useTemplateRef<{ setErrors: (errors: { name: string, message: string }[]) => void }[]>('chunkForm')
+const draftImages = computed(() => splitImages(draft.text).flatMap(p => p.image ?? []))
+function edit(c: Chunk) {
+  editing.value = c.id
+  draft.text = c.text
+}
+// A 409 `not_indexed` and other errors are toasts; a 422 on `text` goes under the editor.
+async function patchChunk(c: Chunk, body: ChunkPatch) {
+  const { data, error } = await api.PATCH('/api/documents/{id}/chunks/{chunk_id}', { params: { path: { id, chunk_id: c.id } }, body })
+  if (!data) return showError(error, body.text !== undefined ? chunkForm.value?.[0] : undefined)
+  chunks.value = chunks.value.map(x => (x.id === data.id ? data : x))
+  if (body.text !== undefined) editing.value = undefined
+}
+
 await load()
 if (doc.value) {
   meta.metadata = { ...doc.value.metadata }
@@ -105,9 +143,9 @@ useHead({ title: () => doc.value?.title ?? t('documents.title') })
 usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
   const { data } = await api.GET('/api/documents/{id}', { params: { path: { id } } })
   if (!data) return
-  const wasReady = doc.value?.status === 'ready'
   doc.value = data
-  if (data.status === 'ready' && !wasReady) await loadChunks()
+  // Done, whichever way (ready, disabled, failed, needs_metadata): its Chunks may have changed.
+  if (!inProgress(data.status)) await loadChunks()
 })
 </script>
 
@@ -140,11 +178,26 @@ usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
       <div class="mt-2 flex flex-wrap items-center gap-4">
         <h1 class="text-[32px] font-light leading-[1.3] text-highlighted">{{ doc.title }}</h1>
         <DocumentsStatusBadge :status="doc.status" />
-        <!-- A plain link: same origin, so the session cookie goes along, and the server sends it as an attachment. -->
-        <UButton v-if="doc.file_name" :to="`/api/documents/${doc.id}/file`" external download variant="outline" icon="i-lucide-download" class="ms-auto">
-          {{ t('documents.original') }}
-        </UButton>
+        <!-- Disabled while queued, indexing, needs_metadata or failed: the status stays, so say it too. -->
+        <UBadge v-if="!doc.enabled && doc.status !== 'disabled'" v-bind="documentStatusBadge.disabled">{{ t('documents.status.disabled') }}</UBadge>
+        <div class="ms-auto flex flex-wrap gap-3">
+          <!-- A plain link: same origin, so the session cookie goes along, and the server sends it as an attachment. -->
+          <UButton v-if="doc.file_name" :to="`/api/documents/${doc.id}/file`" external download variant="outline" icon="i-lucide-download">
+            {{ t('documents.original') }}
+          </UButton>
+          <UButton variant="outline" :icon="doc.enabled ? 'i-lucide-eye-off' : 'i-lucide-eye'" loading-auto @click="setEnabled(!doc.enabled)">
+            {{ t(doc.enabled ? 'documents.disable' : 'documents.enable') }}
+          </UButton>
+          <UButton color="error" variant="outline" icon="i-lucide-trash-2" @click="deleting = true">{{ t('common.delete') }}</UButton>
+        </div>
       </div>
+      <ProvidersDeleteConfirm
+        v-model:open="deleting"
+        :title="t('documents.deleteConfirm.title', { title: doc.title })"
+        :description="t('documents.deleteConfirm.description')"
+        :remove="() => api.DELETE('/api/documents/{id}', { params: { path: { id } } })"
+        @deleted="deleted"
+      />
       <p class="mt-2 text-[13px] text-muted">
         {{ t('documents.chunkCount', { n: doc.chunk_count }) }}<template v-if="doc.file_size !== null"> · <span class="tabular-nums">{{ formatSize(doc.file_size, locale) }}</span></template>
       </p>
@@ -193,12 +246,34 @@ usePoll(() => !!doc.value && inProgress(doc.value.status), async () => {
             {{ inProgress(doc.status) ? t(audio ? 'chunks.pendingAudio' : 'chunks.pending') : doc.status === 'needs_metadata' ? t('chunks.waitingMetadata') : t('chunks.empty') }}
           </p>
           <div v-else class="flex flex-col gap-3">
-            <article v-for="c in chunks" :key="c.id" class="rounded-md border border-default bg-card">
-              <div class="flex flex-wrap items-center gap-2.5 border-b border-default px-3.5 py-2 text-xs text-toned">
-                <span class="font-semibold">{{ t('chunks.n', { n: c.position + 1 }) }}</span>
-                <span class="tabular-nums">{{ t('chunks.tokens', { n: c.token_count }) }}</span>
+            <article v-for="c in chunks" :key="c.id" class="rounded-md border" :class="editing === c.id ? 'border-2 border-primary bg-card' : c.enabled ? 'border-default bg-card' : 'border-default bg-default'">
+              <div class="flex min-h-10 flex-wrap items-center gap-2.5 border-b border-default py-1 ps-3.5 pe-2 text-xs text-toned">
+                <span class="font-semibold">{{ t('chunks.n', { n: c.position + 1 }) }}<template v-if="editing === c.id"> · {{ t('chunks.editing') }}</template></span>
+                <template v-if="editing !== c.id">
+                  <span class="tabular-nums">{{ t('chunks.tokens', { n: c.token_count }) }}</span>
+                  <UBadge v-if="!c.enabled" v-bind="documentStatusBadge.disabled">{{ t('chunks.disabled') }}</UBadge>
+                  <span class="ms-auto flex">
+                    <!-- The server takes Chunk edits only once the Document is indexed (409 not_indexed otherwise). -->
+                    <UButton variant="ghost" size="sm" icon="i-lucide-pencil" :disabled="!editable" @click="edit(c)">{{ t('chunks.edit') }}</UButton>
+                    <UButton variant="ghost" size="sm" :icon="c.enabled ? 'i-lucide-eye-off' : 'i-lucide-eye'" :disabled="!editable" loading-auto @click="patchChunk(c, { enabled: !c.enabled })">
+                      {{ t(c.enabled ? 'chunks.disable' : 'chunks.enable') }}
+                    </UButton>
+                  </span>
+                </template>
               </div>
-              <p class="whitespace-pre-wrap break-words px-3.5 py-3 text-[13px]"><ContentChunkText :text="c.text" images /></p>
+              <UForm v-if="editing === c.id" ref="chunkForm" novalidate :schema="draftSchema" :state="draft" class="flex flex-col gap-2 px-3.5 py-3" @submit="patchChunk(c, { text: draft.text })">
+                <UFormField name="text" :label="t('chunks.textLabel', { n: c.position + 1 })" :help="t('chunks.editHint')" :ui="{ label: 'sr-only' }">
+                  <UTextarea v-model="draft.text" autoresize :rows="3" :maxrows="20" class="w-full" :ui="{ base: 'font-mono text-xs' }" />
+                </UFormField>
+                <div v-if="draftImages.length" class="flex flex-wrap gap-2">
+                  <ContentImage v-for="img in draftImages" :id="img" :key="img" :alt="t('images.alt')" class="h-14 min-w-14 p-1" />
+                </div>
+                <div class="flex gap-2">
+                  <UButton type="submit" size="sm" loading-auto>{{ t('chunks.save') }}</UButton>
+                  <UButton variant="ghost" size="sm" @click="editing = undefined">{{ t('common.cancel') }}</UButton>
+                </div>
+              </UForm>
+              <p v-else class="whitespace-pre-wrap break-words px-3.5 py-3 text-[13px]" :class="{ 'text-muted': !c.enabled }"><ContentChunkText :text="c.text" images /></p>
             </article>
             <div v-if="nextCursor !== undefined">
               <UButton variant="ghost" loading-auto @click="loadChunks(nextCursor)">{{ t('common.loadMore') }}</UButton>

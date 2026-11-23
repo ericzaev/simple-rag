@@ -30,7 +30,7 @@ DELETE FROM knowledge_bases WHERE id = $1;
 
 -- name: GetDocument :one
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
-       d.external_id, d.metadata,
+       d.external_id, d.metadata, d.enabled,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.id = $1;
@@ -80,30 +80,32 @@ UPDATE documents SET status = sqlc.arg(status), error = sqlc.narg(error), update
 WHERE id = sqlc.arg(id);
 
 -- An indexed Document becomes ready, or needs_metadata when a required field was added while
--- it was indexed. changed: its Metadata is no longer what its vectors were written with.
+-- it was indexed. changed: its Metadata, or enabled, is no longer what its vectors were written with.
 -- name: FinishIndexed :one
 UPDATE documents d SET
     status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
                   THEN 'ready' ELSE 'needs_metadata' END,
     error = NULL, updated_at = now()
 WHERE d.id = sqlc.arg(id) AND d.status = 'indexing'
-RETURNING d.status, d.metadata <> sqlc.arg(indexed_metadata)::jsonb AS changed;
+RETURNING d.status, (d.metadata <> sqlc.arg(indexed_metadata)::jsonb OR d.enabled <> sqlc.arg(indexed_enabled)::boolean)::boolean AS changed;
 
 -- Re-indexing keeps each position's id, so its vector is overwritten rather than duplicated.
+-- A Chunk the Admin disabled stays disabled only while its position keeps the same text.
 -- name: UpsertChunks :many
 INSERT INTO chunks (document_id, position, text, text_hash, token_count)
 -- Set-returning functions in one SELECT list advance together, zipping the arrays.
 SELECT sqlc.arg(document_id)::uuid, unnest(sqlc.arg(positions)::int[]), unnest(sqlc.arg(texts)::text[]),
        unnest(sqlc.arg(text_hashes)::bytea[]), unnest(sqlc.arg(token_counts)::int[])
 ON CONFLICT (document_id, position) DO UPDATE SET
-    text = excluded.text, text_hash = excluded.text_hash, token_count = excluded.token_count, updated_at = now()
-RETURNING id, position;
+    text = excluded.text, text_hash = excluded.text_hash, token_count = excluded.token_count, updated_at = now(),
+    enabled = chunks.enabled OR chunks.text_hash <> excluded.text_hash
+RETURNING id, position, enabled;
 
 -- name: DeleteChunksFrom :exec
 DELETE FROM chunks WHERE document_id = $1 AND position >= $2;
 
 -- name: ListChunks :many
-SELECT id, position, text, text_hash, token_count FROM chunks
+SELECT id, position, text, text_hash, token_count, enabled FROM chunks
 WHERE document_id = sqlc.arg(document_id)
   AND (sqlc.narg(cursor)::int IS NULL OR position > sqlc.narg(cursor)::int)
 ORDER BY position
@@ -115,16 +117,16 @@ SELECT id, embedding_model_id, score_threshold FROM knowledge_bases
 WHERE id = ANY (sqlc.arg(ids)::uuid[])
 ORDER BY created_at, id;
 
--- The given Chunks that still exist and belong to a ready Document: a search hit whose
--- Chunk was deleted, or whose Document is not ready (disabled included), is dropped. This is the
--- only query that checks search hits against Postgres: ticket 16 adds the Chunk-enabled check here.
+-- The given enabled Chunks that still exist and belong to a ready, enabled Document: a search hit
+-- whose Chunk was deleted or disabled, or whose Document is not ready or disabled, is dropped. This
+-- is the only query that checks search hits against Postgres.
 -- image_ids are the Document's Images named in the text: a marker-shaped string without one is
 -- not an Image of the Chunk.
 -- name: ListReadyChunks :many
 SELECT c.id, c.text, c.text_hash, c.document_id, d.title AS document_title, d.kb_id, d.metadata,
        ARRAY(SELECT i.id FROM images i WHERE i.document_id = c.document_id AND strpos(c.text, i.id::text) > 0)::uuid[] AS image_ids
 FROM chunks c JOIN documents d ON d.id = c.document_id
-WHERE c.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready';
+WHERE c.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready' AND d.enabled AND c.enabled;
 
 -- A re-index keeps the rows of unchanged Images and drops those no longer in the text.
 -- name: SetDocumentImages :exec
@@ -226,14 +228,57 @@ WHERE d.kb_id = $1 AND d.id = ANY (sqlc.arg(ids)::uuid[]) AND d.status = 'ready'
 
 -- name: ListDocumentsByID :many
 SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
-       d.external_id, d.metadata,
+       d.external_id, d.metadata, d.enabled,
        (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d
 WHERE d.kb_id = $1 AND d.id = ANY (sqlc.arg(ids)::uuid[]);
 
 -- What the payload sync needs, or no row when the Document is gone.
 -- name: GetDocumentPayload :one
-SELECT kb_id, status, metadata FROM documents WHERE id = $1;
+SELECT kb_id, status, metadata, enabled FROM documents WHERE id = $1;
+
+-- name: ListDisabledChunkIDs :many
+SELECT id FROM chunks WHERE document_id = $1 AND NOT enabled;
+
+-- name: SetDocumentEnabled :execrows
+UPDATE documents SET enabled = $2, updated_at = now() WHERE id = $1;
+
+-- The Chunk's Document, locked against indexing (which updates its row) until the edit commits,
+-- with what bounds an edited text; no row when the Chunk is not one of the Document's.
+-- name: LockChunkDocument :one
+SELECT d.status, kb.chunk_size, m.max_input_tokens
+FROM chunks c JOIN documents d ON d.id = c.document_id
+JOIN knowledge_bases kb ON kb.id = d.kb_id JOIN models m ON m.id = kb.embedding_model_id
+WHERE c.id = sqlc.arg(chunk_id) AND c.document_id = sqlc.arg(document_id)
+FOR SHARE OF d;
+
+-- name: ListDocumentImageIDs :many
+SELECT id FROM images WHERE document_id = $1;
+
+-- A NULL argument leaves that column alone; text, text_hash and token_count change together.
+-- name: UpdateChunk :one
+UPDATE chunks SET
+    text = coalesce(sqlc.narg(text), text),
+    text_hash = coalesce(sqlc.narg(text_hash), text_hash),
+    token_count = coalesce(sqlc.narg(token_count), token_count),
+    enabled = coalesce(sqlc.narg(enabled), enabled),
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+RETURNING id, position, text, text_hash, token_count, enabled;
+
+-- What re-embedding a Chunk needs, or no row when it is gone. enabled is the Chunk's AND its Document's.
+-- name: GetChunkPayload :one
+SELECT c.text, c.text_hash, c.document_id, (c.enabled AND d.enabled)::boolean AS enabled,
+       d.kb_id, d.status, d.metadata, kb.embedding_model_id
+FROM chunks c JOIN documents d ON d.id = c.document_id JOIN knowledge_bases kb ON kb.id = d.kb_id
+WHERE c.id = $1;
+
+-- name: DeleteDocument :one
+DELETE FROM documents WHERE id = $1 RETURNING kb_id;
+
+-- The given ids that are Chunks, for the reconcile.
+-- name: ListExistingChunkIDs :many
+SELECT id FROM chunks WHERE id = ANY (sqlc.arg(ids)::uuid[]);
 
 -- Every Metadata Field, for re-creating their payload indexes at startup.
 -- name: ListAllMetadataFields :many

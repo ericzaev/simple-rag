@@ -265,46 +265,12 @@ func (e ErrNotInKnowledgeBase) Error() string {
 // A ready Document left without a required value is held back as needs_metadata; one that now
 // has them all is released. Every one's payload is synced in a job.
 func (s *Service) UpdateMetadata(ctx context.Context, kbID uuid.UUID, ids []uuid.UUID, patch map[string]any) ([]Document, error) {
-	unique := slices.Compact(slices.SortedFunc(slices.Values(ids), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }))
 	byID := map[uuid.UUID]Document{}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		q := s.q.WithTx(tx)
-		fields, err := lockedFields(ctx, q, kbID)
-		if err != nil {
+		if err := s.patchMetadata(ctx, tx, kbID, ids, patch); err != nil {
 			return err
 		}
-		clean, errs := checkMetadata(fields, patch)
-		if len(errs) > 0 {
-			return ValidationError{errs}
-		}
-		b, err := json.Marshal(clean) // a removed value is null, which the query strips
-		if err != nil {
-			return err
-		}
-		got, err := q.PatchMetadata(ctx, db.PatchMetadataParams{KbID: kbID, Patch: b, Ids: unique})
-		if err != nil {
-			return fmt.Errorf("patching metadata: %w", err)
-		}
-		if len(got) < len(unique) {
-			var missing ErrNotInKnowledgeBase
-			for i, id := range ids {
-				if !slices.Contains(got, id) {
-					missing.Indexes = append(missing.Indexes, i)
-				}
-			}
-			return missing
-		}
-		if err := q.HoldIncompleteDocuments(ctx, db.HoldIncompleteDocumentsParams{KbID: kbID, Ids: got}); err != nil {
-			return fmt.Errorf("holding back documents: %w", err)
-		}
-		released, err := q.ReleaseCompleteDocuments(ctx, db.ReleaseCompleteDocumentsParams{KbID: kbID, Ids: got})
-		if err != nil {
-			return fmt.Errorf("releasing documents: %w", err)
-		}
-		if err := s.enqueue(ctx, tx, got, queuedOf(released)); err != nil {
-			return err
-		}
-		rows, err := q.ListDocumentsByID(ctx, db.ListDocumentsByIDParams{KbID: kbID, Ids: unique})
+		rows, err := s.q.WithTx(tx).ListDocumentsByID(ctx, db.ListDocumentsByIDParams{KbID: kbID, Ids: ids})
 		if err != nil {
 			return fmt.Errorf("loading documents: %w", err)
 		}
@@ -327,20 +293,43 @@ func (s *Service) UpdateMetadata(ctx context.Context, kbID uuid.UUID, ids []uuid
 	return out, nil
 }
 
-// UpdateDocumentMetadata is UpdateMetadata for one Document.
-func (s *Service) UpdateDocumentMetadata(ctx context.Context, id uuid.UUID, patch map[string]any) (Document, error) {
-	d, err := s.GetDocument(ctx, id)
+// patchMetadata is the work of UpdateMetadata in tx.
+func (s *Service) patchMetadata(ctx context.Context, tx pgx.Tx, kbID uuid.UUID, ids []uuid.UUID, patch map[string]any) error {
+	unique := slices.Compact(slices.SortedFunc(slices.Values(ids), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }))
+	q := s.q.WithTx(tx)
+	fields, err := lockedFields(ctx, q, kbID)
 	if err != nil {
-		return Document{}, err
+		return err
 	}
-	docs, err := s.UpdateMetadata(ctx, d.KnowledgeBaseID, []uuid.UUID{id}, patch)
-	if errors.As(err, new(ErrNotInKnowledgeBase)) {
-		return Document{}, ErrNotFound // deleted meanwhile
+	clean, errs := checkMetadata(fields, patch)
+	if len(errs) > 0 {
+		return ValidationError{errs}
 	}
+	b, err := json.Marshal(clean) // a removed value is null, which the query strips
 	if err != nil {
-		return Document{}, err
+		return err
 	}
-	return docs[0], nil
+	got, err := q.PatchMetadata(ctx, db.PatchMetadataParams{KbID: kbID, Patch: b, Ids: unique})
+	if err != nil {
+		return fmt.Errorf("patching metadata: %w", err)
+	}
+	if len(got) < len(unique) {
+		var missing ErrNotInKnowledgeBase
+		for i, id := range ids {
+			if !slices.Contains(got, id) {
+				missing.Indexes = append(missing.Indexes, i)
+			}
+		}
+		return missing
+	}
+	if err := q.HoldIncompleteDocuments(ctx, db.HoldIncompleteDocumentsParams{KbID: kbID, Ids: got}); err != nil {
+		return fmt.Errorf("holding back documents: %w", err)
+	}
+	released, err := q.ReleaseCompleteDocuments(ctx, db.ReleaseCompleteDocumentsParams{KbID: kbID, Ids: got})
+	if err != nil {
+		return fmt.Errorf("releasing documents: %w", err)
+	}
+	return s.enqueue(ctx, tx, got, queuedOf(released))
 }
 
 // releaseKnowledgeBase makes every needs_metadata Document of the Knowledge Base that now has
@@ -401,10 +390,10 @@ func (s *Service) enqueue(ctx context.Context, tx pgx.Tx, sync, index []uuid.UUI
 	return nil
 }
 
-// SyncPayload is the work of a SyncPayloadArgs job: it copies the Document's Metadata, and
-// whether it is held back for Metadata (needs_metadata), into its vectors' payload. One that runs
-// while the Document is indexed may be overwritten by the index job's vectors, which then
-// enqueues another.
+// SyncPayload is the work of a SyncPayloadArgs job: it copies the Document's Metadata, whether
+// it is held back for Metadata (needs_metadata), and whether it and each Chunk are enabled into
+// its vectors' payload. One that runs while the Document is indexed may be overwritten by the
+// index job's vectors, which then enqueues another.
 func (s *Service) SyncPayload(ctx context.Context, id uuid.UUID) error {
 	d, err := s.q.GetDocumentPayload(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -417,7 +406,11 @@ func (s *Service) SyncPayload(ctx context.Context, id uuid.UUID) error {
 	if err := json.Unmarshal(d.Metadata, &m); err != nil {
 		return fmt.Errorf("decoding metadata: %w", err)
 	}
-	return s.vectors.SetPayload(ctx, d.KbID, id, m, d.Status == "needs_metadata")
+	disabled, err := s.q.ListDisabledChunkIDs(ctx, id)
+	if err != nil {
+		return fmt.Errorf("loading disabled chunks: %w", err)
+	}
+	return s.vectors.SetPayload(ctx, d.KbID, id, m, d.Status == "needs_metadata", d.Enabled, disabled)
 }
 
 // checkMetadata checks the values in, a merge patch where nil removes a value, against fields.

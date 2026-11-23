@@ -61,6 +61,7 @@ type Chunk struct {
 	TokenCount int32
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	Enabled    bool
 }
 
 type Conversation struct {
@@ -86,6 +87,7 @@ type Document struct {
 	FileName    *string
 	FileSize    *int64
 	Metadata    []byte
+	Enabled     bool
 }
 
 type Image struct {

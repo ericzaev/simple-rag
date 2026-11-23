@@ -69,7 +69,8 @@ type Document struct {
 	ID              uuid.UUID
 	KnowledgeBaseID uuid.UUID
 	Title           string
-	Status          string
+	Status          string // "disabled" for a ready Document that is not Enabled
+	Enabled         bool   // false when an Admin took it out of answers
 	Error           *string
 	ChunkCount      int
 	ContentHash     string // hex sha256 of the uploaded file's bytes, or of the raw text
@@ -87,6 +88,7 @@ type Chunk struct {
 	Text       string
 	TokenCount int
 	TextHash   string // hex
+	Enabled    bool   // false when an Admin took it out of answers
 }
 
 // Hit is a Chunk retrieval found, with its similarity to the query. The json names are
@@ -365,7 +367,13 @@ func (s *Service) ListDocuments(ctx context.Context, kbID uuid.UUID, q DocumentQ
 	args := []any{kbID}
 	arg := func(v any) string { args = append(args, v); return "$" + strconv.Itoa(len(args)) }
 	conds := []string{"d.kb_id = $1"}
-	if q.Status != nil {
+	switch {
+	case q.Status == nil:
+	case *q.Status == "disabled": // shown for a ready Document that is not enabled, never stored
+		conds = append(conds, "d.status = 'ready' AND NOT d.enabled")
+	case *q.Status == "ready":
+		conds = append(conds, "d.status = 'ready' AND d.enabled")
+	default:
 		conds = append(conds, "d.status = "+arg(*q.Status))
 	}
 	if q.Cursor != nil {
@@ -395,7 +403,7 @@ func (s *Service) ListDocuments(ctx context.Context, kbID uuid.UUID, q DocumentQ
 	}
 	limit := min(max(q.Limit, 1), 200)
 	sql := `SELECT d.id, d.kb_id, d.title, d.content_hash, d.file_name, d.file_size, d.status, d.error, d.created_at, d.updated_at,
-       d.external_id, d.metadata, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
+       d.external_id, d.metadata, d.enabled, (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count
 FROM documents d WHERE ` + strings.Join(conds, " AND ") + " ORDER BY d.id LIMIT " + arg(limit+1)
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
@@ -433,6 +441,7 @@ type documentRow struct {
 	UpdatedAt   time.Time `db:"updated_at"`
 	ExternalID  *string   `db:"external_id"`
 	Metadata    []byte    `db:"metadata"`
+	Enabled     bool      `db:"enabled"`
 	ChunkCount  int64     `db:"chunk_count"`
 }
 
@@ -551,9 +560,13 @@ func (s *Service) ListChunks(ctx context.Context, documentID uuid.UUID, cursor *
 	}
 	out := make([]Chunk, len(rows))
 	for i, r := range rows {
-		out[i] = Chunk{r.ID, int(r.Position), r.Text, int(r.TokenCount), hex.EncodeToString(r.TextHash)}
+		out[i] = toChunk(r)
 	}
 	return out, next, nil
+}
+
+func toChunk(r db.ListChunksRow) Chunk {
+	return Chunk{r.ID, int(r.Position), r.Text, int(r.TokenCount), hex.EncodeToString(r.TextHash), r.Enabled}
 }
 
 // rrfK damps reciprocal rank fusion: a Chunk at rank r in its Knowledge Base scores 1/(rrfK+r).
@@ -874,7 +887,7 @@ func (s *Service) startIndexing(ctx context.Context, id uuid.UUID) (doc db.Start
 }
 
 // index indexes the Document id, setting *kbID to its Knowledge Base once it has started.
-func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) error {
+func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) (err error) {
 	doc, err := s.startIndexing(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) || err == nil && doc.Status == "needs_metadata" {
 		return nil // deleted since the job was enqueued, or it waits for required Metadata
@@ -901,6 +914,22 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	if len(chunks) == 0 {
 		return errPermanent{"the text has nothing to index"}
 	}
+	// Before any file or vector is written: A Document deleted meanwhile, whose delete job
+	// may have run before they were, leaves none of them behind, however this run ends; the job's
+	// own error no longer matters then.
+	// ponytail: a crash before this check leaves the files until the Knowledge Base is deleted;
+	// sweep docs/ dirs without a row in the reconcile if that ever matters.
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_, gerr := s.q.GetDocumentPayload(cctx, id)
+		switch {
+		case errors.Is(gerr, pgx.ErrNoRows):
+			err = s.RemoveDocument(cctx, doc.KbID, id)
+		case gerr != nil && err == nil:
+			err = fmt.Errorf("checking the document still exists: %w", gerr)
+		}
+	}()
 	// Files before rows: a row never points at a missing file, and a file left by a failure
 	// is reused or removed by the next run.
 	if err := s.writeImages(doc.KbID, id, images); err != nil {
@@ -952,17 +981,12 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 			return fmt.Errorf("storing chunks: %w", err)
 		}
 		for _, r := range rows {
-			points[r.Position] = vector.Point{ChunkID: r.ID, DocumentID: id, Vector: vecs[r.Position]}
+			points[r.Position] = vector.Point{ChunkID: r.ID, DocumentID: id, Vector: vecs[r.Position], Enabled: r.Enabled}
 		}
 		return q.DeleteChunksFrom(ctx, db.DeleteChunksFromParams{DocumentID: id, Position: int32(len(chunks))})
 	})
 	if isViolation(err, "23503") {
-		// The Document, or its Knowledge Base, was deleted mid-way, perhaps after its files were
-		// removed: take away what writeImages may have put back.
-		if err := os.RemoveAll(s.documentDir(doc.KbID, id)); err != nil {
-			return fmt.Errorf("removing the deleted Document's files: %w", err)
-		}
-		return nil
+		return nil // the Document, or its Knowledge Base, was deleted mid-way: the deferred cleanup runs
 	}
 	if err != nil {
 		return err
@@ -971,10 +995,10 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 		return err
 	}
 
-	// The vectors carry the Metadata as of now; finishing re-syncs it if it changes meanwhile.
+	// The vectors carry the Metadata and enabled as of now; finishing re-syncs them if they change meanwhile.
 	cur, err := s.q.GetDocumentPayload(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // deleted meanwhile
+		return nil // deleted meanwhile: the deferred cleanup runs
 	}
 	if err != nil {
 		return fmt.Errorf("loading metadata: %w", err)
@@ -986,6 +1010,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	keep := make([]uuid.UUID, len(points))
 	for i := range points {
 		points[i].Metadata = metadata
+		points[i].Enabled = points[i].Enabled && cur.Enabled
 		keep[i] = points[i].ChunkID
 	}
 	err = s.vectors.Upsert(ctx, doc.KbID, points)
@@ -998,13 +1023,14 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) erro
 	if err != nil {
 		return err
 	}
-	return s.finishIndexed(ctx, doc.KbID, id, cur.Metadata)
+	return s.finishIndexed(ctx, doc.KbID, id, cur.Metadata, cur.Enabled)
 }
 
 // finishIndexed makes the indexed Document ready, or needs_metadata when a required field was
-// added meanwhile, under the schema lock. If its Metadata changed since its vectors were written
-// with indexed, a payload sync follows: a sync that ran meanwhile may have been overwritten.
-func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, indexed []byte) error {
+// added meanwhile, under the schema lock. If its Metadata or enabled changed since its vectors
+// were written with indexed and enabled, a payload sync follows: a sync that ran meanwhile may
+// have been overwritten.
+func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, indexed []byte, enabled bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		if _, err := lockedFields(ctx, q, kbID); errors.Is(err, ErrNotFound) {
@@ -1012,7 +1038,7 @@ func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, indexed
 		} else if err != nil {
 			return err
 		}
-		r, err := q.FinishIndexed(ctx, db.FinishIndexedParams{ID: id, IndexedMetadata: indexed})
+		r, err := q.FinishIndexed(ctx, db.FinishIndexedParams{ID: id, IndexedMetadata: indexed, IndexedEnabled: enabled})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted, or failed by the interrupted-work sweep
 		}
@@ -1136,12 +1162,15 @@ func toKnowledgeBase(r db.KnowledgeBase, maxInputTokens *int32, docs int64) Know
 
 func toDocument(r db.GetDocumentRow) (Document, error) {
 	d := Document{
-		ID: r.ID, KnowledgeBaseID: r.KbID, Title: r.Title, Status: r.Status, Error: r.Error,
+		ID: r.ID, KnowledgeBaseID: r.KbID, Title: r.Title, Status: r.Status, Enabled: r.Enabled, Error: r.Error,
 		ChunkCount: int(r.ChunkCount), ContentHash: hex.EncodeToString(r.ContentHash), FileName: r.FileName, FileSize: r.FileSize,
 		ExternalID: r.ExternalID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 	if err := json.Unmarshal(r.Metadata, &d.Metadata); err != nil {
 		return Document{}, fmt.Errorf("decoding metadata of %s: %w", r.ID, err)
+	}
+	if d.Status == "ready" && !d.Enabled {
+		d.Status = "disabled"
 	}
 	return d, nil
 }

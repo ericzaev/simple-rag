@@ -214,6 +214,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		}
 	case errors.Is(err, knowledge.ErrNotFound):
 		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
+	case errors.Is(err, knowledge.ErrNotIndexed):
+		he = &httpError{http.StatusConflict, "not_indexed", err.Error()}
 	case errors.As(err, &kbTaken):
 		he = &httpError{http.StatusConflict, "name_taken", err.Error()}
 		if kbTaken.ExistingID != uuid.Nil {

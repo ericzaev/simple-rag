@@ -30,6 +30,9 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 	river.AddWorker(workers, &payloadIndexWorker{kn: kn})
 	river.AddWorker(workers, &payloadIndexesWorker{kn: kn})
 	river.AddWorker(workers, &failInterruptedWorker{kn: kn})
+	river.AddWorker(workers, &deleteDocumentWorker{kn: kn})
+	river.AddWorker(workers, &embedChunkWorker{kn: kn})
+	river.AddWorker(workers, &reconcileWorker{kn: kn})
 	c, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger:               logger,
 		SoftStopTimeout:      SoftStopTimeout,
@@ -46,6 +49,9 @@ func New(pool *pgxpool.Pool, logger *slog.Logger, authSvc *auth.Service, kn *kno
 			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
 				return EnsurePayloadIndexesArgs{}, nil
 			}, &river.PeriodicJobOpts{RunOnStart: true}),
+			river.NewPeriodicJob(nightly{}, func() (river.JobArgs, *river.InsertOpts) {
+				return ReconcileVectorsArgs{}, nil
+			}, nil),
 		},
 	})
 	if err != nil {
@@ -191,4 +197,61 @@ func (w *failInterruptedWorker) Timeout(*river.Job[FailInterruptedWorkArgs]) tim
 func (w *failInterruptedWorker) Work(ctx context.Context, _ *river.Job[FailInterruptedWorkArgs]) error {
 	_, err := w.kn.FailInterruptedWork(ctx)
 	return err
+}
+
+type deleteDocumentWorker struct {
+	river.WorkerDefaults[knowledge.DeleteDocumentArgs]
+	kn *knowledge.Service
+}
+
+func (w *deleteDocumentWorker) Timeout(*river.Job[knowledge.DeleteDocumentArgs]) time.Duration {
+	return time.Minute
+}
+
+func (w *deleteDocumentWorker) Work(ctx context.Context, job *river.Job[knowledge.DeleteDocumentArgs]) error {
+	return w.kn.RemoveDocument(ctx, job.Args.KnowledgeBaseID, job.Args.DocumentID)
+}
+
+type embedChunkWorker struct {
+	river.WorkerDefaults[knowledge.EmbedChunkArgs]
+	kn *knowledge.Service
+}
+
+func (w *embedChunkWorker) Timeout(*river.Job[knowledge.EmbedChunkArgs]) time.Duration {
+	return 2 * time.Minute
+}
+
+func (w *embedChunkWorker) Work(ctx context.Context, job *river.Job[knowledge.EmbedChunkArgs]) error {
+	return w.kn.EmbedChunk(ctx, job.Args.ChunkID)
+}
+
+// ReconcileVectorsArgs deletes vectors whose Chunk is gone from Postgres. It runs nightly.
+type ReconcileVectorsArgs struct{}
+
+func (ReconcileVectorsArgs) Kind() string { return "reconcile_vectors" }
+
+type reconcileWorker struct {
+	river.WorkerDefaults[ReconcileVectorsArgs]
+	kn *knowledge.Service
+}
+
+// Timeout: about 50k vectors take seconds; this leaves room for far more.
+func (w *reconcileWorker) Timeout(*river.Job[ReconcileVectorsArgs]) time.Duration {
+	return 30 * time.Minute
+}
+
+func (w *reconcileWorker) Work(ctx context.Context, _ *river.Job[ReconcileVectorsArgs]) error {
+	_, err := w.kn.ReconcileVectors(ctx)
+	return err
+}
+
+// nightly is a River schedule for 03:00 every day, in the server's time zone.
+type nightly struct{}
+
+func (nightly) Next(now time.Time) time.Time {
+	next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+	if !next.After(now) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next
 }

@@ -38,6 +38,7 @@ type FakeOpenAI struct {
 	chatRequests       []json.RawMessage
 	jsonRequests       []json.RawMessage
 	held               chan struct{} // embeddings wait until it is closed
+	embedError         int           // when set, embeddings answer this status once released
 	streamError        string        // sent mid-stream when set
 	streamCut          bool
 	pieceRunes         int                // when set, replies stream in pieces of this many runes instead of word by word
@@ -117,6 +118,14 @@ func (f *FakeOpenAI) FailTranscriptions(status int, message string) {
 		status  int
 		message string
 	}{status, message}
+}
+
+// FailEmbeddings makes every later embeddings request, once HoldEmbeddings releases it, answer
+// status, as a provider that is down (5xx) or refuses (4xx) does; 0 makes them succeed again.
+func (f *FakeOpenAI) FailEmbeddings(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.embedError = status
 }
 
 // Transcriptions returns every transcription request so far, in order.
@@ -334,6 +343,13 @@ func (f *FakeOpenAI) embeddings(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		}
+	}
+	f.mu.Lock()
+	status := f.embedError
+	f.mu.Unlock()
+	if status != 0 {
+		openAIError(w, status, "fake: embeddings fail")
+		return
 	}
 	if req.Dimensions > 0 {
 		dim = req.Dimensions
