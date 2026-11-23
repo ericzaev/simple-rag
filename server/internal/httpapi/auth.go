@@ -58,6 +58,14 @@ func (s *server) cookie(token string, maxAge int) *string {
 	return &c
 }
 
+func (s *server) AcceptInvite(ctx context.Context, req AcceptInviteRequestObject) (AcceptInviteResponseObject, error) {
+	u, token, err := s.auth.AcceptInvite(ctx, req.Body.Token, req.Body.Password)
+	if err != nil {
+		return nil, err
+	}
+	return AcceptInvite200JSONResponse{Body: toUser(u), Headers: AcceptInvite200ResponseHeaders{SetCookie: s.cookie(token, int(auth.SessionTTL.Seconds()))}}, nil
+}
+
 func toUser(u auth.User) User {
-	return User{Id: u.ID, Email: u.Email, Role: Role(u.Role), CreatedAt: u.CreatedAt}
+	return User{Id: u.ID, Email: u.Email, Role: Role(u.Role), Status: UserStatus(u.Status), CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt}
 }

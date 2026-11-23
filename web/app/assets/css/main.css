@@ -30,6 +30,18 @@
   --color-line: #B3B3B3;
   --color-invalid: #C92100;
   --shadow-card: 0 3px 0 0 #DDDDDD;
+
+  /* Status badges (uiux skill, Status colors): line / background / text. info uses the clarity scale. */
+  --color-ok-line: #60B515;
+  --color-ok-bg: #DFF0D0;
+  --color-ok-text: #266900;
+  --color-warn-line: #EFC006;
+  --color-warn-bg: #FEF3B5;
+  --color-warn-text: #5C3600;
+  --color-bad-line: #F54F47;
+  --color-bad-bg: #F5DBD9;
+  --color-bad-text: #A32100;
+  --color-quiet-bg: #F2F2F2;
 }
 
 :root {

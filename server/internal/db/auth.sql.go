@@ -12,6 +12,47 @@ import (
 	"github.com/google/uuid"
 )
 
+const acceptInvite = `-- name: AcceptInvite :one
+UPDATE users SET password_hash = $2, status = 'active', updated_at = now()
+WHERE invite_token_hash = $1 AND status = 'invited' AND invite_expires_at > now()
+RETURNING id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at
+`
+
+type AcceptInviteParams struct {
+	InviteTokenHash []byte
+	PasswordHash    *string
+}
+
+// Activates an invited User; no row means the token is unknown, used, expired or revoked.
+func (q *Queries) AcceptInvite(ctx context.Context, arg AcceptInviteParams) (User, error) {
+	row := q.db.QueryRow(ctx, acceptInvite, arg.InviteTokenHash, arg.PasswordHash)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
+}
+
+const countActiveAdmins = `-- name: CountActiveAdmins :one
+SELECT count(*) FROM users WHERE role = 'admin' AND status = 'active'
+`
+
+func (q *Queries) CountActiveAdmins(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveAdmins)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countUsers = `-- name: CountUsers :one
 SELECT count(*) FROM users
 `
@@ -40,19 +81,30 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (email, password_hash, role)
-VALUES ($1, $2, $3)
-RETURNING id, email, password_hash, role, created_at, updated_at
+INSERT INTO users (email, password_hash, role, status, invite_token_hash, invite_expires_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (email) DO NOTHING
+RETURNING id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at
 `
 
 type CreateUserParams struct {
-	Email        string
-	PasswordHash string
-	Role         string
+	Email           string
+	PasswordHash    *string
+	Role            string
+	Status          string
+	InviteTokenHash []byte
+	InviteExpiresAt *time.Time
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
-	row := q.db.QueryRow(ctx, createUser, arg.Email, arg.PasswordHash, arg.Role)
+	row := q.db.QueryRow(ctx, createUser,
+		arg.Email,
+		arg.PasswordHash,
+		arg.Role,
+		arg.Status,
+		arg.InviteTokenHash,
+		arg.InviteExpiresAt,
+	)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -61,6 +113,10 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Role,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
 	)
 	return i, err
 }
@@ -86,11 +142,20 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
+const deleteUserSessions = `-- name: DeleteUserSessions :exec
+DELETE FROM sessions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserSessions(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserSessions, userID)
+	return err
+}
+
 const getSessionUser = `-- name: GetSessionUser :one
-SELECT users.id, users.email, users.password_hash, users.role, users.created_at, users.updated_at
+SELECT users.id, users.email, users.password_hash, users.role, users.created_at, users.updated_at, users.status, users.last_login_at, users.invite_token_hash, users.invite_expires_at
 FROM sessions
 JOIN users ON users.id = sessions.user_id
-WHERE sessions.token_hash = $1 AND sessions.expires_at > now()
+WHERE sessions.token_hash = $1 AND sessions.expires_at > now() AND users.status = 'active'
 `
 
 func (q *Queries) GetSessionUser(ctx context.Context, tokenHash []byte) (User, error) {
@@ -103,12 +168,38 @@ func (q *Queries) GetSessionUser(ctx context.Context, tokenHash []byte) (User, e
 		&i.Role,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
+}
+
+const getUser = `-- name: GetUser :one
+SELECT id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at FROM users WHERE id = $1
+`
+
+func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getUser, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, password_hash, role, created_at, updated_at FROM users WHERE email = $1
+SELECT id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at FROM users WHERE email = $1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -121,8 +212,109 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.Role,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
 	)
 	return i, err
+}
+
+const getUserByInvite = `-- name: GetUserByInvite :one
+SELECT id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at FROM users WHERE invite_token_hash = $1
+`
+
+func (q *Queries) GetUserByInvite(ctx context.Context, inviteTokenHash []byte) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByInvite, inviteTokenHash)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
+}
+
+const getUserForUpdate = `-- name: GetUserForUpdate :one
+SELECT id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at FROM users WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetUserForUpdate(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getUserForUpdate, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
+}
+
+const listUsers = `-- name: ListUsers :many
+SELECT id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at FROM users
+WHERE $1::uuid IS NULL OR id > $1::uuid
+ORDER BY id
+LIMIT $2
+`
+
+type ListUsersParams struct {
+	Cursor *uuid.UUID
+	Lim    int32
+}
+
+func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error) {
+	rows, err := q.db.Query(ctx, listUsers, arg.Cursor, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []User
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.PasswordHash,
+			&i.Role,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Status,
+			&i.LastLoginAt,
+			&i.InviteTokenHash,
+			&i.InviteExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAdmins = `-- name: LockAdmins :exec
+SELECT pg_advisory_xact_lock(hashtext('active_admins'))
+`
+
+// Serializes every change that could leave the instance without an active Admin.
+func (q *Queries) LockAdmins(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockAdmins)
+	return err
 }
 
 const lockBootstrap = `-- name: LockBootstrap :exec
@@ -132,4 +324,88 @@ SELECT pg_advisory_xact_lock(hashtext('bootstrap_admin'))
 func (q *Queries) LockBootstrap(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockBootstrap)
 	return err
+}
+
+const replaceInvite = `-- name: ReplaceInvite :one
+UPDATE users SET invite_token_hash = $2, invite_expires_at = $3, updated_at = now()
+WHERE id = $1 AND status = 'invited'
+RETURNING id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at
+`
+
+type ReplaceInviteParams struct {
+	ID              uuid.UUID
+	InviteTokenHash []byte
+	InviteExpiresAt *time.Time
+}
+
+// Replaces the invite token, so the old link stops working.
+func (q *Queries) ReplaceInvite(ctx context.Context, arg ReplaceInviteParams) (User, error) {
+	row := q.db.QueryRow(ctx, replaceInvite, arg.ID, arg.InviteTokenHash, arg.InviteExpiresAt)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
+}
+
+const touchLastLogin = `-- name: TouchLastLogin :one
+UPDATE users SET last_login_at = now(), updated_at = now() WHERE id = $1
+RETURNING id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at
+`
+
+func (q *Queries) TouchLastLogin(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, touchLastLogin, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
+}
+
+const updateUser = `-- name: UpdateUser :one
+UPDATE users SET role = $2, status = $3, updated_at = now()
+WHERE id = $1
+RETURNING id, email, password_hash, role, created_at, updated_at, status, last_login_at, invite_token_hash, invite_expires_at
+`
+
+type UpdateUserParams struct {
+	ID     uuid.UUID
+	Role   string
+	Status string
+}
+
+func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUser, arg.ID, arg.Role, arg.Status)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.InviteTokenHash,
+		&i.InviteExpiresAt,
+	)
+	return i, err
 }

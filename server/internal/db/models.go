@@ -19,10 +19,14 @@ type Session struct {
 }
 
 type User struct {
-	ID           uuid.UUID
-	Email        string
-	PasswordHash string
-	Role         string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID              uuid.UUID
+	Email           string
+	PasswordHash    *string
+	Role            string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Status          string
+	LastLoginAt     *time.Time
+	InviteTokenHash []byte
+	InviteExpiresAt *time.Time
 }

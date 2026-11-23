@@ -120,7 +120,9 @@ func routeFrom(ctx context.Context) matchedRoute {
 }
 
 // requireSession authenticates every operation the spec secures with cookieAuth
-// (the document-wide default unless an operation says `security: []`).
+// (the document-wide default unless an operation says `security: []`) and refuses
+// Members unless the operation says `x-access: any-session`, so a new operation is
+// admin-only unless it opts out.
 func requireSession(spec *openapi3.T, authenticate authenticateFunc) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +142,10 @@ func requireSession(spec *openapi3.T, authenticate authenticateFunc) func(http.H
 			u, err := authenticate(r.Context(), token)
 			if err != nil {
 				writeError(w, r, err)
+				return
+			}
+			if op.Extensions["x-access"] != "any-session" && u.Role != auth.RoleAdmin {
+				writeError(w, r, &httpError{http.StatusForbidden, "forbidden", "only an Admin can do this"})
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))

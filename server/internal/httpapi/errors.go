@@ -10,6 +10,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
+	"github.com/google/uuid"
 
 	"rag-assistant/server/internal/auth"
 )
@@ -114,8 +115,10 @@ func schemaFieldError(e *openapi3.SchemaError, field string) FieldError {
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	rid := requestID(r.Context())
 	var (
-		he  *httpError
-		fes fieldErrors
+		he         *httpError
+		fes        fieldErrors
+		taken      auth.ErrEmailTaken
+		existingID *uuid.UUID
 	)
 	switch {
 	case errors.As(err, &fes):
@@ -128,12 +131,26 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		he = &httpError{http.StatusUnauthorized, "invalid_credentials", err.Error()}
 	case errors.Is(err, auth.ErrAlreadySetUp):
 		he = &httpError{http.StatusConflict, "already_set_up", err.Error()}
+	case errors.Is(err, auth.ErrNotFound):
+		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
+	case errors.Is(err, auth.ErrLastAdmin):
+		he = &httpError{http.StatusConflict, "last_admin", err.Error()}
+	case errors.Is(err, auth.ErrNotInvited):
+		he = &httpError{http.StatusConflict, "not_invited", err.Error()}
+	case errors.Is(err, auth.ErrInviteInvalid):
+		he = &httpError{http.StatusNotFound, "invite_invalid", err.Error()}
+	case errors.Is(err, auth.ErrInviteUsed):
+		he = &httpError{http.StatusConflict, "invite_used", err.Error()}
+	case errors.Is(err, auth.ErrInviteExpired):
+		he = &httpError{http.StatusGone, "invite_expired", err.Error()}
+	case errors.As(err, &taken):
+		he, existingID = &httpError{http.StatusConflict, "email_taken", err.Error()}, &taken.ExistingID
 	default:
 		logger(r.Context()).Error("request failed", "err", err)
 		he = &httpError{http.StatusInternalServerError, "internal", "internal error; quote the request id when reporting it"}
 	}
 	var body Error
-	body.Error.Code, body.Error.Message, body.Error.RequestId = he.code, he.message, rid
+	body.Error.Code, body.Error.Message, body.Error.RequestId, body.Error.ExistingId = he.code, he.message, rid, existingID
 	writeJSON(w, he.status, body)
 }
 

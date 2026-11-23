@@ -12,8 +12,8 @@ import (
 	"rag-assistant/server/internal/auth"
 )
 
-// No protected operation takes a body yet, so this drives the real apiChain over a
-// one-operation spec: cookie-secured by default, with a required JSON body.
+// This drives the real apiChain over a one-operation spec: cookie-secured by
+// default, admin-only for lack of `x-access`, with a required JSON body.
 const protectedSpec = `
 openapi: 3.0.3
 info: {title: t, version: "1"}
@@ -32,14 +32,17 @@ components:
     cookieAuth: {type: apiKey, in: cookie, name: rag_session}
 `
 
-func TestAPIChain_AuthenticatesBeforeValidatingTheBody(t *testing.T) {
+func TestAPIChain_AuthenticatesAndAuthorizesBeforeValidatingTheBody(t *testing.T) {
 	spec, err := openapi3.NewLoader().LoadFromData([]byte(protectedSpec))
 	if err != nil {
 		t.Fatal(err)
 	}
 	authenticate := func(_ context.Context, token string) (auth.User, error) {
-		if token == "good" {
-			return auth.User{Email: "a@example.com"}, nil
+		switch token {
+		case "good":
+			return auth.User{Email: "a@example.com", Role: auth.RoleAdmin}, nil
+		case "member":
+			return auth.User{Email: "m@example.com", Role: auth.RoleMember}, nil
 		}
 		return auth.User{}, auth.ErrUnauthenticated
 	}
@@ -56,6 +59,7 @@ func TestAPIChain_AuthenticatesBeforeValidatingTheBody(t *testing.T) {
 	}{
 		{"no session, invalid body", "", `{"name": 42}`, 401, `"unauthenticated"`},
 		{"bad session, invalid body", "forged", `{}`, 401, `"unauthenticated"`},
+		{"member session, invalid body", "member", `{"name": 42}`, 403, `"forbidden"`},
 		{"session, invalid body", "good", `{"name": 42}`, 422, `"invalid_type"`},
 		{"session, valid body", "good", `{"name": "x"}`, 204, ""},
 	} {

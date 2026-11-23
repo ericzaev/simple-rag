@@ -13,7 +13,8 @@
     "apps": "Apps",
     "knowledgeBases": "Knowledge Bases",
     "providers": "Model Providers",
-    "users": "Users"
+    "users": "Users",
+    "chat": "Chat"
   },
   "auth": {
     "title": "Log in",
@@ -60,9 +61,100 @@
     "internal": "Internal server error.",
     "network": "The server is unreachable. Check your connection.",
     "unknown": "Something went wrong.",
-    "requestId": "Request ID: {id}"
+    "requestId": "Request ID: {id}",
+    "forbidden": "No access: this section is for Admins only.",
+    "not_found": "Not found.",
+    "email_taken": "A User with this email already exists.",
+    "last_admin": "This is the last active Admin",
+    "not_invited": "This User is no longer invited: no link is needed.",
+    "invite_invalid": "This invite link is not valid",
+    "invite_used": "This invite has already been used",
+    "invite_expired": "This invite link has expired"
   },
   "common": {
-    "retry": "Retry"
+    "retry": "Retry",
+    "cancel": "Cancel",
+    "loadMore": "Show more",
+    "today": "today, {time}",
+    "yesterday": "yesterday, {time}"
+  },
+  "chat": {
+    "title": "Chat",
+    "placeholder": {
+      "title": "Chat is coming soon",
+      "description": "Published Apps you can talk to will appear here."
+    }
+  },
+  "users": {
+    "title": "Users",
+    "loadFailed": "Could not load Users.",
+    "empty": "No Users yet",
+    "shown": "Shown: {n}",
+    "rules": "There is no self-registration. The last active Admin cannot be demoted or deactivated.",
+    "fields": {
+      "role": "Role",
+      "status": "Status",
+      "lastLogin": "Last login",
+      "actions": "Actions",
+      "initialPassword": "Initial password"
+    },
+    "role": {
+      "admin": "Admin",
+      "member": "Member"
+    },
+    "roleHint": {
+      "admin": "Models, Knowledge Bases, Apps, Users",
+      "member": "chat with published Apps"
+    },
+    "status": {
+      "active": "Active",
+      "invited": "Invited",
+      "deactivated": "Deactivated"
+    },
+    "edit": {
+      "action": "Edit {email}",
+      "description": "Role and status of the User",
+      "saveRole": "Save role",
+      "activate": "Activate",
+      "deactivate": "Deactivate",
+      "deactivateHint": "A deactivated User cannot log in, and their sessions end at once. This can be undone.",
+      "deactivatedHint": "This User cannot log in. Activating restores access; if they never set a password, they stay invited.",
+      "lastAdminHint": "Make another User an Admin first."
+    },
+    "deactivate": {
+      "title": "Deactivate {email}?",
+      "body": "All of this User's sessions end at once and they can no longer log in. You can activate them again.",
+      "self": "You are deactivating yourself — your session ends at once. You can log in again only after another Admin activates you."
+    },
+    "invite": {
+      "title": "Invite",
+      "once": "This link is shown only once",
+      "expires": "Copy it now and pass it to {email}. Valid until {date}.",
+      "link": "Invite link",
+      "readonly": "For copying only",
+      "copy": "Copy",
+      "copied": "Link copied",
+      "copyManually": "Could not copy. The text is selected: press Ctrl+C.",
+      "regenerate": "New link",
+      "regenerateHint": "The old link stops working; the new one is valid for 7 days."
+    },
+    "create": {
+      "title": "Invite",
+      "passwordHint": "Optional, at least 12 characters. Leave empty to get an invite link.",
+      "submitInvite": "Create invite",
+      "submitCreate": "Create User",
+      "created": "User {email} created",
+      "showExisting": "Show"
+    },
+    "emptyAction": "Invite a User"
+  },
+  "invite": {
+    "title": "Invitation",
+    "notice": "Set a password to log in to RAG Assistant.",
+    "submit": "Set password and log in",
+    "toLogin": "Go to login",
+    "invite_invalid": "Ask an Admin for a new link.",
+    "invite_used": "The password is already set. Log in with it.",
+    "invite_expired": "Links are valid for 7 days. Ask an Admin for a new one."
   }
 }

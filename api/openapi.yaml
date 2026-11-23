@@ -9,7 +9,10 @@ info:
     Errors: 422 is `{"errors":[{"field","code","message"}]}` listing every field error at once.
     Every other error is `{"error":{"code","message","request_id"}}`.
 
-# Every operation needs a session unless it says `security: []`.
+# Every operation needs a session unless it says `security: []`, and a session
+# operation is admin-only unless it says `x-access: any-session` (open to Admins
+# and Members). Any other or missing `x-access` value means admin-only. A Member
+# calling an admin operation gets 403 `forbidden`.
 security:
   - cookieAuth: []
 
@@ -105,10 +108,172 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/auth/accept-invite:
+    post:
+      operationId: acceptInvite
+      summary: Set the password of an invited User, activate them and log them in
+      description: |
+        The token comes from the invite link `/invite#<token>` that `createUser` returned.
+        Errors: 404 `invite_invalid` (unknown token, or the User was deactivated),
+        409 `invite_used`, 410 `invite_expired`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptInvite'
+      responses:
+        '200':
+          description: Password set, User active and logged in
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/users:
+    get:
+      operationId: listUsers
+      summary: List Users, oldest first
+      parameters:
+        - in: query
+          name: cursor
+          required: false
+          description: The `next_cursor` of the previous page.
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of Users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPage'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createUser
+      summary: Create a User with a password, or invite them
+      description: |
+        With `password` the User is created `active`. Without it the User is `invited`
+        and the response carries `invite`, shown this once: the Admin copies the link
+        and hands it over (no email is sent). 409 `email_taken` with `existing_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewUser'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedUser'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/users/{id}:
+    patch:
+      operationId: updateUser
+      summary: Change a User's role, or deactivate or reactivate them
+      description: |
+        Deactivating ends all of the User's sessions at once, and they can no longer log in.
+        `status: active` reactivates; a User who never accepted their invite goes back to
+        `invited`. The last active Admin cannot be demoted or deactivated (409 `last_admin`),
+        not even by themselves.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserPatch'
+      responses:
+        '200':
+          description: The updated User
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/users/{id}/invite:
+    post:
+      operationId: regenerateInvite
+      summary: Issue a new invite link for an invited User
+      description: |
+        Replaces the User's invite token with a new one, valid for 7 days, so the old link
+        stops working (404 `invite_invalid`). The new link is returned this once.
+        409 `not_invited` unless the User's status is `invited`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The new invite link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/auth/me:
     get:
       operationId: getMe
       summary: The User behind the current session
+      x-access: any-session
       responses:
         '200':
           description: Current User
@@ -175,9 +340,14 @@ components:
       type: string
       enum: [admin, member]
 
+    UserStatus:
+      type: string
+      enum: [active, invited, deactivated]
+      description: invited means the User has not yet set a password through their invite link.
+
     User:
       type: object
-      required: [id, email, role, created_at]
+      required: [id, email, role, status, created_at, last_login_at]
       properties:
         id:
           type: string
@@ -186,9 +356,95 @@ components:
           type: string
         role:
           $ref: '#/components/schemas/Role'
+        status:
+          $ref: '#/components/schemas/UserStatus'
         created_at:
           type: string
           format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    UserPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        next_cursor:
+          type: string
+          format: uuid
+          description: Absent on the last page.
+
+    NewUser:
+      type: object
+      additionalProperties: false
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          pattern: '^[^@\s]+@[^@\s]+$'
+          maxLength: 254
+        role:
+          $ref: '#/components/schemas/Role'
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+          description: Omit to invite the User instead.
+
+    CreatedUser:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        invite:
+          $ref: '#/components/schemas/Invite'
+
+    Invite:
+      type: object
+      required: [path, expires_at]
+      description: Returned once, when an invited User is created or their invite is regenerated. Only a hash of the token is stored.
+      properties:
+        path:
+          type: string
+          description: |
+            `/invite#<token>`, relative to the instance origin. The token sits in the
+            fragment so it never reaches server logs.
+          example: /invite#K3T5VXQ2N7HB4WQZ6R1MJP8DFE
+        expires_at:
+          type: string
+          format: date-time
+          description: 7 days after creation.
+
+    AcceptInvite:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 256
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+
+    UserPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+        status:
+          type: string
+          enum: [active, deactivated]
 
     Error:
       type: object
@@ -201,7 +457,8 @@ components:
             code:
               type: string
               description: |
-                Stable machine code: unauthenticated, invalid_credentials, already_set_up,
+                Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
+                email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
                 bad_request, not_found, method_not_allowed, payload_too_large, internal.
             message:
               type: string

@@ -10,6 +10,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -40,6 +41,58 @@ func (e Role) Valid() bool {
 	}
 }
 
+// Defines values for UserPatchStatus.
+const (
+	UserPatchStatusActive      UserPatchStatus = "active"
+	UserPatchStatusDeactivated UserPatchStatus = "deactivated"
+)
+
+// Valid indicates whether the value is a known member of the UserPatchStatus enum.
+func (e UserPatchStatus) Valid() bool {
+	switch e {
+	case UserPatchStatusActive:
+		return true
+	case UserPatchStatusDeactivated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UserStatus.
+const (
+	UserStatusActive      UserStatus = "active"
+	UserStatusDeactivated UserStatus = "deactivated"
+	UserStatusInvited     UserStatus = "invited"
+)
+
+// Valid indicates whether the value is a known member of the UserStatus enum.
+func (e UserStatus) Valid() bool {
+	switch e {
+	case UserStatusActive:
+		return true
+	case UserStatusDeactivated:
+		return true
+	case UserStatusInvited:
+		return true
+	default:
+		return false
+	}
+}
+
+// AcceptInvite defines model for AcceptInvite.
+type AcceptInvite struct {
+	Password string `json:"password"`
+	Token    string `json:"token"`
+}
+
+// CreatedUser defines model for CreatedUser.
+type CreatedUser struct {
+	// Invite Returned once, when an invited User is created or their invite is regenerated. Only a hash of the token is stored.
+	Invite *Invite `json:"invite,omitempty"`
+	User   User    `json:"user"`
+}
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email    string `json:"email"`
@@ -49,7 +102,8 @@ type Credentials struct {
 // Error defines model for Error.
 type Error struct {
 	Error struct {
-		// Code Stable machine code: unauthenticated, invalid_credentials, already_set_up,
+		// Code Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
+		// email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
 		// bad_request, not_found, method_not_allowed, payload_too_large, internal.
 		Code string `json:"code"`
 
@@ -70,6 +124,28 @@ type FieldError struct {
 	Message string `json:"message"`
 }
 
+// Invite Returned once, when an invited User is created or their invite is regenerated. Only a hash of the token is stored.
+type Invite struct {
+	// ExpiresAt 7 days after creation.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Path `/invite#<token>`, relative to the instance origin. The token sits in the
+	// fragment so it never reaches server logs.
+	//
+	//
+	// Example: /invite#K3T5VXQ2N7HB4WQZ6R1MJP8DFE
+	Path string `json:"path"`
+}
+
+// NewUser defines model for NewUser.
+type NewUser struct {
+	Email string `json:"email"`
+
+	// Password Omit to invite the User instead.
+	Password *string `json:"password,omitempty"`
+	Role     Role    `json:"role"`
+}
+
 // Role defines model for Role.
 type Role string
 
@@ -81,11 +157,35 @@ type SetupStatus struct {
 
 // User defines model for User.
 type User struct {
-	CreatedAt time.Time          `json:"created_at"`
-	Email     string             `json:"email"`
-	Id        openapi_types.UUID `json:"id"`
-	Role      Role               `json:"role"`
+	CreatedAt   time.Time          `json:"created_at"`
+	Email       string             `json:"email"`
+	Id          openapi_types.UUID `json:"id"`
+	LastLoginAt *time.Time         `json:"last_login_at"`
+	Role        Role               `json:"role"`
+
+	// Status invited means the User has not yet set a password through their invite link.
+	Status UserStatus `json:"status"`
 }
+
+// UserPage defines model for UserPage.
+type UserPage struct {
+	Items []User `json:"items"`
+
+	// NextCursor Absent on the last page.
+	NextCursor *openapi_types.UUID `json:"next_cursor,omitempty"`
+}
+
+// UserPatch defines model for UserPatch.
+type UserPatch struct {
+	Role   *Role            `json:"role,omitempty"`
+	Status *UserPatchStatus `json:"status,omitempty"`
+}
+
+// UserPatchStatus defines model for UserPatch.Status.
+type UserPatchStatus string
+
+// UserStatus invited means the User has not yet set a password through their invite link.
+type UserStatus string
 
 // ValidationErrors defines model for ValidationErrors.
 type ValidationErrors struct {
@@ -100,14 +200,33 @@ type LogoutParams struct {
 	RagSession *string `form:"rag_session,omitempty" json:"rag_session,omitempty"`
 }
 
+// ListUsersParams defines parameters for ListUsers.
+type ListUsersParams struct {
+	// Cursor The `next_cursor` of the previous page.
+	Cursor *openapi_types.UUID `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int                `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// AcceptInviteJSONRequestBody defines body for AcceptInvite for application/json ContentType.
+type AcceptInviteJSONRequestBody = AcceptInvite
+
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = Credentials
 
 // SetupJSONRequestBody defines body for Setup for application/json ContentType.
 type SetupJSONRequestBody = Credentials
 
+// CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
+type CreateUserJSONRequestBody = NewUser
+
+// UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
+type UpdateUserJSONRequestBody = UserPatch
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// AcceptInvite Set the password of an invited User, activate them and log them in
+	// (POST /api/auth/accept-invite)
+	AcceptInvite(w http.ResponseWriter, r *http.Request)
 	// Login Log in with email and password
 	// (POST /api/auth/login)
 	Login(w http.ResponseWriter, r *http.Request)
@@ -123,6 +242,18 @@ type ServerInterface interface {
 	// Setup Create the first User as Admin and log them in
 	// (POST /api/setup)
 	Setup(w http.ResponseWriter, r *http.Request)
+	// ListUsers List Users, oldest first
+	// (GET /api/users)
+	ListUsers(w http.ResponseWriter, r *http.Request, params ListUsersParams)
+	// CreateUser Create a User with a password, or invite them
+	// (POST /api/users)
+	CreateUser(w http.ResponseWriter, r *http.Request)
+	// UpdateUser Change a User's role, or deactivate or reactivate them
+	// (PATCH /api/users/{id})
+	UpdateUser(w http.ResponseWriter, r *http.Request, id openapi_types.UUID)
+	// RegenerateInvite Issue a new invite link for an invited User
+	// (POST /api/users/{id}/invite)
+	RegenerateInvite(w http.ResponseWriter, r *http.Request, id openapi_types.UUID)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -133,6 +264,20 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// AcceptInvite operation middleware
+func (siw *ServerInterfaceWrapper) AcceptInvite(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AcceptInvite(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // Login operation middleware
 func (siw *ServerInterfaceWrapper) Login(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +361,118 @@ func (siw *ServerInterfaceWrapper) Setup(w http.ResponseWriter, r *http.Request)
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.Setup(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListUsers operation middleware
+func (siw *ServerInterfaceWrapper) ListUsers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListUsersParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListUsers(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateUser operation middleware
+func (siw *ServerInterfaceWrapper) CreateUser(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateUser(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateUser operation middleware
+func (siw *ServerInterfaceWrapper) UpdateUser(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateUser(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RegenerateInvite operation middleware
+func (siw *ServerInterfaceWrapper) RegenerateInvite(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RegenerateInvite(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -349,6 +606,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/setup", wrapper.Setup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/auth/login", wrapper.Login)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/auth/logout", wrapper.Logout)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/auth/accept-invite", wrapper.AcceptInvite)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/users", wrapper.ListUsers)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/users", wrapper.CreateUser)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/api/users/{id}", wrapper.UpdateUser)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/users/{id}/invite", wrapper.RegenerateInvite)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/auth/me", wrapper.GetMe)
 
 	return m
@@ -357,6 +619,117 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 type ErrorJSONResponse Error
 
 type ValidationFailedJSONResponse ValidationErrors
+
+type AcceptInviteRequestObject struct {
+	Body *AcceptInviteJSONRequestBody
+}
+
+type AcceptInviteResponseObject interface {
+	VisitAcceptInviteResponse(w http.ResponseWriter) error
+}
+
+type AcceptInvite200ResponseHeaders struct {
+	SetCookie *string
+}
+
+type AcceptInvite200JSONResponse struct {
+	Body    User
+	Headers AcceptInvite200ResponseHeaders
+}
+
+func (response AcceptInvite200JSONResponse) VisitAcceptInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvite404JSONResponse struct{ ErrorJSONResponse }
+
+func (response AcceptInvite404JSONResponse) VisitAcceptInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvite409JSONResponse Error
+
+func (response AcceptInvite409JSONResponse) VisitAcceptInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvite410JSONResponse Error
+
+func (response AcceptInvite410JSONResponse) VisitAcceptInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvite422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response AcceptInvite422JSONResponse) VisitAcceptInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AcceptInvitedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AcceptInvitedefaultJSONResponse) VisitAcceptInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type LoginRequestObject struct {
 	Body *LoginJSONRequestBody
@@ -661,8 +1034,280 @@ func (response SetupdefaultJSONResponse) VisitSetupResponse(w http.ResponseWrite
 	return err
 }
 
+type ListUsersRequestObject struct {
+	Params ListUsersParams
+}
+
+type ListUsersResponseObject interface {
+	VisitListUsersResponse(w http.ResponseWriter) error
+}
+
+type ListUsers200JSONResponse UserPage
+
+func (response ListUsers200JSONResponse) VisitListUsersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListUsers422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response ListUsers422JSONResponse) VisitListUsersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListUsersdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListUsersdefaultJSONResponse) VisitListUsersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateUserRequestObject struct {
+	Body *CreateUserJSONRequestBody
+}
+
+type CreateUserResponseObject interface {
+	VisitCreateUserResponse(w http.ResponseWriter) error
+}
+
+type CreateUser201JSONResponse CreatedUser
+
+func (response CreateUser201JSONResponse) VisitCreateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateUser409JSONResponse struct{ ErrorJSONResponse }
+
+func (response CreateUser409JSONResponse) VisitCreateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateUser422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response CreateUser422JSONResponse) VisitCreateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateUserdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateUserdefaultJSONResponse) VisitCreateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateUserRequestObject struct {
+	Id   openapi_types.UUID `json:"id"`
+	Body *UpdateUserJSONRequestBody
+}
+
+type UpdateUserResponseObject interface {
+	VisitUpdateUserResponse(w http.ResponseWriter) error
+}
+
+type UpdateUser200JSONResponse User
+
+func (response UpdateUser200JSONResponse) VisitUpdateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateUser404JSONResponse struct{ ErrorJSONResponse }
+
+func (response UpdateUser404JSONResponse) VisitUpdateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateUser409JSONResponse Error
+
+func (response UpdateUser409JSONResponse) VisitUpdateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateUser422JSONResponse struct{ ValidationFailedJSONResponse }
+
+func (response UpdateUser422JSONResponse) VisitUpdateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationFailedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateUserdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response UpdateUserdefaultJSONResponse) VisitUpdateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateInviteRequestObject struct {
+	Id openapi_types.UUID `json:"id"`
+}
+
+type RegenerateInviteResponseObject interface {
+	VisitRegenerateInviteResponse(w http.ResponseWriter) error
+}
+
+type RegenerateInvite200JSONResponse Invite
+
+func (response RegenerateInvite200JSONResponse) VisitRegenerateInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateInvite404JSONResponse struct{ ErrorJSONResponse }
+
+func (response RegenerateInvite404JSONResponse) VisitRegenerateInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateInvite409JSONResponse Error
+
+func (response RegenerateInvite409JSONResponse) VisitRegenerateInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegenerateInvitedefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response RegenerateInvitedefaultJSONResponse) VisitRegenerateInviteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// AcceptInvite Set the password of an invited User, activate them and log them in
+	// (POST /api/auth/accept-invite)
+	AcceptInvite(ctx context.Context, request AcceptInviteRequestObject) (AcceptInviteResponseObject, error)
 	// Login Log in with email and password
 	// (POST /api/auth/login)
 	Login(ctx context.Context, request LoginRequestObject) (LoginResponseObject, error)
@@ -678,6 +1323,18 @@ type StrictServerInterface interface {
 	// Setup Create the first User as Admin and log them in
 	// (POST /api/setup)
 	Setup(ctx context.Context, request SetupRequestObject) (SetupResponseObject, error)
+	// ListUsers List Users, oldest first
+	// (GET /api/users)
+	ListUsers(ctx context.Context, request ListUsersRequestObject) (ListUsersResponseObject, error)
+	// CreateUser Create a User with a password, or invite them
+	// (POST /api/users)
+	CreateUser(ctx context.Context, request CreateUserRequestObject) (CreateUserResponseObject, error)
+	// UpdateUser Change a User's role, or deactivate or reactivate them
+	// (PATCH /api/users/{id})
+	UpdateUser(ctx context.Context, request UpdateUserRequestObject) (UpdateUserResponseObject, error)
+	// RegenerateInvite Issue a new invite link for an invited User
+	// (POST /api/users/{id}/invite)
+	RegenerateInvite(ctx context.Context, request RegenerateInviteRequestObject) (RegenerateInviteResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -720,6 +1377,37 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// AcceptInvite operation middleware
+func (sh *strictHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
+	var request AcceptInviteRequestObject
+
+	var body AcceptInviteJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AcceptInvite(ctx, request.(AcceptInviteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AcceptInvite")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AcceptInviteResponseObject); ok {
+		if err := validResponse.VisitAcceptInviteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // Login operation middleware
@@ -858,36 +1546,173 @@ func (sh *strictHandler) Setup(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ListUsers operation middleware
+func (sh *strictHandler) ListUsers(w http.ResponseWriter, r *http.Request, params ListUsersParams) {
+	var request ListUsersRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListUsers(ctx, request.(ListUsersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListUsers")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListUsersResponseObject); ok {
+		if err := validResponse.VisitListUsersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateUser operation middleware
+func (sh *strictHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
+	var request CreateUserRequestObject
+
+	var body CreateUserJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateUser(ctx, request.(CreateUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateUser")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateUserResponseObject); ok {
+		if err := validResponse.VisitCreateUserResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateUser operation middleware
+func (sh *strictHandler) UpdateUser(w http.ResponseWriter, r *http.Request, id openapi_types.UUID) {
+	var request UpdateUserRequestObject
+
+	request.Id = id
+
+	var body UpdateUserJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateUser(ctx, request.(UpdateUserRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateUser")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateUserResponseObject); ok {
+		if err := validResponse.VisitUpdateUserResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RegenerateInvite operation middleware
+func (sh *strictHandler) RegenerateInvite(w http.ResponseWriter, r *http.Request, id openapi_types.UUID) {
+	var request RegenerateInviteRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RegenerateInvite(ctx, request.(RegenerateInviteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RegenerateInvite")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RegenerateInviteResponseObject); ok {
+		if err := validResponse.VisitRegenerateInviteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

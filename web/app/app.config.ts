@@ -7,15 +7,38 @@ export default defineAppConfig({
     },
     input: {
       slots: {
-        base: 'h-7 px-0 rounded-none bg-transparent border-b border-line focus:border-primary aria-invalid:border-b-2 aria-invalid:border-invalid',
+        base: 'h-7 px-0 rounded-none bg-transparent border-b border-line read-only:border-dashed focus:border-primary aria-invalid:border-b-2 aria-invalid:border-invalid',
       },
       variants: { size: { md: { base: 'px-0 py-1 text-[13px] md:text-[13px]' } } },
       // Clarity marks an invalid field with its underline only (aria-invalid above), not a ring.
       compoundVariants: [{ highlight: true, class: 'ring-0' }],
       defaultVariants: { variant: 'none' },
     },
+    // Same underline as input; used read-only for values too long for one line (invite links).
+    textarea: {
+      slots: { base: 'rounded-none bg-transparent border-b border-line read-only:border-dashed focus:border-primary resize-none break-all' },
+      variants: { size: { md: { base: 'px-0 py-1 text-[13px]' } } },
+      compoundVariants: [{ highlight: true, class: 'ring-0' }],
+      defaultVariants: { variant: 'none' },
+    },
     alert: {
-      compoundVariants: [{ color: 'info', variant: 'subtle', class: { root: 'bg-clarity-50 text-clarity-900 ring-clarity-400' } }],
+      compoundVariants: [
+        { color: 'info', variant: 'subtle', class: { root: 'bg-clarity-50 text-clarity-900 ring-clarity-400' } },
+        { color: 'warning', variant: 'subtle', class: { root: 'bg-warn-bg text-warn-text ring-warn-line' } },
+        { color: 'error', variant: 'subtle', class: { root: 'bg-bad-bg text-bad-text ring-bad-line' } },
+      ],
+    },
+    // One badge kind per status (uiux skill, Status colors); "off" is neutral outline. See utils/badges.ts.
+    badge: {
+      variants: { size: { md: { base: 'h-[22px] px-2.5 gap-1.5 text-[11px] whitespace-nowrap rounded-full' } } },
+      compoundVariants: [
+        { color: 'success', variant: 'subtle', class: 'bg-ok-bg text-ok-text ring-ok-line' },
+        { color: 'info', variant: 'subtle', class: 'bg-clarity-50 text-clarity-700 ring-clarity-400' },
+        { color: 'warning', variant: 'subtle', class: 'bg-warn-bg text-warn-text ring-warn-line' },
+        { color: 'error', variant: 'subtle', class: 'bg-bad-bg text-bad-text ring-bad-line' },
+        { color: 'neutral', variant: 'subtle', class: 'bg-quiet-bg text-toned ring-line' },
+        { color: 'neutral', variant: 'outline', class: 'bg-card text-muted ring-line' },
+      ],
     },
     formField: {
       slots: { label: 'text-xs font-semibold text-toned', help: 'mt-0.5 text-[11px]', error: 'mt-0.5 text-xs' },

@@ -62,6 +62,96 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/accept-invite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set the password of an invited User, activate them and log them in
+         * @description The token comes from the invite link `/invite#<token>` that `createUser` returned.
+         *     Errors: 404 `invite_invalid` (unknown token, or the User was deactivated),
+         *     409 `invite_used`, 410 `invite_expired`.
+         */
+        post: operations["acceptInvite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Users, oldest first */
+        get: operations["listUsers"];
+        put?: never;
+        /**
+         * Create a User with a password, or invite them
+         * @description With `password` the User is created `active`. Without it the User is `invited`
+         *     and the response carries `invite`, shown this once: the Admin copies the link
+         *     and hands it over (no email is sent). 409 `email_taken` with `existing_id`.
+         */
+        post: operations["createUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change a User's role, or deactivate or reactivate them
+         * @description Deactivating ends all of the User's sessions at once, and they can no longer log in.
+         *     `status: active` reactivates; a User who never accepted their invite goes back to
+         *     `invited`. The last active Admin cannot be demoted or deactivated (409 `last_admin`),
+         *     not even by themselves.
+         */
+        patch: operations["updateUser"];
+        trace?: never;
+    };
+    "/api/users/{id}/invite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a new invite link for an invited User
+         * @description Replaces the User's invite token with a new one, valid for 7 days, so the old link
+         *     stops working (404 `invite_invalid`). The new link is returned this once.
+         *     409 `not_invited` unless the User's status is `invited`.
+         */
+        post: operations["regenerateInvite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/me": {
         parameters: {
             query?: never;
@@ -93,18 +183,68 @@ export interface components {
         };
         /** @enum {string} */
         Role: "admin" | "member";
+        /**
+         * @description invited means the User has not yet set a password through their invite link.
+         * @enum {string}
+         */
+        UserStatus: "active" | "invited" | "deactivated";
         User: {
             /** Format: uuid */
             id: string;
             email: string;
             role: components["schemas"]["Role"];
+            status: components["schemas"]["UserStatus"];
             /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
+            last_login_at: string | null;
+        };
+        UserPage: {
+            items: components["schemas"]["User"][];
+            /**
+             * Format: uuid
+             * @description Absent on the last page.
+             */
+            next_cursor?: string;
+        };
+        NewUser: {
+            email: string;
+            role: components["schemas"]["Role"];
+            /** @description Omit to invite the User instead. */
+            password?: string;
+        };
+        CreatedUser: {
+            user: components["schemas"]["User"];
+            invite?: components["schemas"]["Invite"];
+        };
+        /** @description Returned once, when an invited User is created or their invite is regenerated. Only a hash of the token is stored. */
+        Invite: {
+            /**
+             * @description `/invite#<token>`, relative to the instance origin. The token sits in the
+             *     fragment so it never reaches server logs.
+             * @example /invite#K3T5VXQ2N7HB4WQZ6R1MJP8DFE
+             */
+            path: string;
+            /**
+             * Format: date-time
+             * @description 7 days after creation.
+             */
+            expires_at: string;
+        };
+        AcceptInvite: {
+            token: string;
+            password: string;
+        };
+        UserPatch: {
+            role?: components["schemas"]["Role"];
+            /** @enum {string} */
+            status?: "active" | "deactivated";
         };
         Error: {
             error: {
                 /**
-                 * @description Stable machine code: unauthenticated, invalid_credentials, already_set_up,
+                 * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
+                 *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
                  *     bad_request, not_found, method_not_allowed, payload_too_large, internal.
                  */
                 code: string;
@@ -254,6 +394,144 @@ export interface operations {
                 };
                 content?: never;
             };
+            default: components["responses"]["Error"];
+        };
+    };
+    acceptInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptInvite"];
+            };
+        };
+        responses: {
+            /** @description Password set, User active and logged in */
+            200: {
+                headers: {
+                    "Set-Cookie": components["headers"]["SetSessionCookie"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            410: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listUsers: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Users */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPage"];
+                };
+            };
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewUser"];
+            };
+        };
+        responses: {
+            /** @description User created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedUser"];
+                };
+            };
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    updateUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPatch"];
+            };
+        };
+        responses: {
+            /** @description The updated User */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    regenerateInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The new invite link */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Invite"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

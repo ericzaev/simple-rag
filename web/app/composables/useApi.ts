@@ -30,6 +30,7 @@ export function useApiErrors() {
       return
     }
     const body = errorBody(error)
+    if (body?.code === 'forbidden') return // the api plugin already showed it and re-read the role
     toast.add({
       color: 'error',
       title: body?.code && te(`errors.${body.code}`) ? t(`errors.${body.code}`) : (body?.message ?? t('errors.unknown')),

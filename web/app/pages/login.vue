@@ -52,7 +52,7 @@ async function login(e: FormSubmitEvent<{ email: string, password: string }>) {
     return
   }
   user.value = data
-  await navigateTo('/apps')
+  await navigateTo('/')
 }
 
 async function setup(e: FormSubmitEvent<{ email: string, password: string }>) {
@@ -64,7 +64,7 @@ async function setup(e: FormSubmitEvent<{ email: string, password: string }>) {
     return
   }
   user.value = data
-  await navigateTo('/apps')
+  await navigateTo('/')
 }
 </script>
 
