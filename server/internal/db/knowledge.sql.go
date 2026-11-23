@@ -46,9 +46,9 @@ func (q *Queries) CountDocumentsWithMetadata(ctx context.Context, arg CountDocum
 }
 
 const createDocument = `-- name: CreateDocument :one
-INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size, status, metadata)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-ON CONFLICT (kb_id, content_hash) WHERE external_id IS NULL AND status <> 'failed' DO NOTHING
+INSERT INTO documents (id, kb_id, title, text, content_hash, file_name, file_size, status, metadata, external_id, original)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT DO NOTHING
 RETURNING id
 `
 
@@ -62,9 +62,13 @@ type CreateDocumentParams struct {
 	FileSize    *int64
 	Status      string
 	Metadata    []byte
+	ExternalID  *string
+	Original    *string
 }
 
-// No row when a Document without External ID, and not failed, has the same content_hash in the Knowledge Base.
+// No row when the Knowledge Base has the External ID already or, for a Document without one, a
+// Document without one (and not failed) with the same content_hash: only those unique indexes
+// can apply to a new row, so the conflict is one of them.
 func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, createDocument,
 		arg.ID,
@@ -76,6 +80,8 @@ func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) 
 		arg.FileSize,
 		arg.Status,
 		arg.Metadata,
+		arg.ExternalID,
+		arg.Original,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -175,14 +181,47 @@ func (q *Queries) DeleteChunksFrom(ctx context.Context, arg DeleteChunksFromPara
 }
 
 const deleteDocument = `-- name: DeleteDocument :one
-DELETE FROM documents WHERE id = $1 RETURNING kb_id
+DELETE FROM documents WHERE id = $1 AND ($2::uuid IS NULL OR kb_id = $2)
+RETURNING id, kb_id
 `
 
-func (q *Queries) DeleteDocument(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, deleteDocument, id)
-	var kb_id uuid.UUID
-	err := row.Scan(&kb_id)
-	return kb_id, err
+type DeleteDocumentParams struct {
+	ID   uuid.UUID
+	KbID *uuid.UUID
+}
+
+type DeleteDocumentRow struct {
+	ID   uuid.UUID
+	KbID uuid.UUID
+}
+
+// kb_id NULL deletes the Document of any Knowledge Base.
+func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) (DeleteDocumentRow, error) {
+	row := q.db.QueryRow(ctx, deleteDocument, arg.ID, arg.KbID)
+	var i DeleteDocumentRow
+	err := row.Scan(&i.ID, &i.KbID)
+	return i, err
+}
+
+const deleteDocumentByExternalID = `-- name: DeleteDocumentByExternalID :one
+DELETE FROM documents WHERE kb_id = $1 AND external_id = $2 RETURNING id, kb_id
+`
+
+type DeleteDocumentByExternalIDParams struct {
+	KbID       uuid.UUID
+	ExternalID *string
+}
+
+type DeleteDocumentByExternalIDRow struct {
+	ID   uuid.UUID
+	KbID uuid.UUID
+}
+
+func (q *Queries) DeleteDocumentByExternalID(ctx context.Context, arg DeleteDocumentByExternalIDParams) (DeleteDocumentByExternalIDRow, error) {
+	row := q.db.QueryRow(ctx, deleteDocumentByExternalID, arg.KbID, arg.ExternalID)
+	var i DeleteDocumentByExternalIDRow
+	err := row.Scan(&i.ID, &i.KbID)
+	return i, err
 }
 
 const deleteDocumentImages = `-- name: DeleteDocumentImages :exec
@@ -248,12 +287,13 @@ UPDATE documents d SET
     status = CASE WHEN d.metadata ?& ARRAY(SELECT f.key FROM metadata_fields f WHERE f.kb_id = d.kb_id AND f.required)
                   THEN 'ready' ELSE 'needs_metadata' END,
     error = NULL, updated_at = now()
-WHERE d.id = $1 AND d.status = 'indexing'
-RETURNING d.status, (d.metadata <> $2::jsonb OR d.enabled <> $3::boolean)::boolean AS changed
+WHERE d.id = $1 AND d.status = 'indexing' AND d.content_hash = $2
+RETURNING d.status, (d.metadata <> $3::jsonb OR d.enabled <> $4::boolean)::boolean AS changed
 `
 
 type FinishIndexedParams struct {
 	ID              uuid.UUID
+	ContentHash     []byte
 	IndexedMetadata []byte
 	IndexedEnabled  bool
 }
@@ -264,28 +304,44 @@ type FinishIndexedRow struct {
 }
 
 // An indexed Document becomes ready, or needs_metadata when a required field was added while
-// it was indexed. changed: its Metadata, or enabled, is no longer what its vectors were written with.
+// it was indexed, and only while its content is still the one indexed. changed: its Metadata, or enabled, is no longer what its vectors were written with.
 func (q *Queries) FinishIndexed(ctx context.Context, arg FinishIndexedParams) (FinishIndexedRow, error) {
-	row := q.db.QueryRow(ctx, finishIndexed, arg.ID, arg.IndexedMetadata, arg.IndexedEnabled)
+	row := q.db.QueryRow(ctx, finishIndexed,
+		arg.ID,
+		arg.ContentHash,
+		arg.IndexedMetadata,
+		arg.IndexedEnabled,
+	)
 	var i FinishIndexedRow
 	err := row.Scan(&i.Status, &i.Changed)
 	return i, err
 }
 
-const finishIndexing = `-- name: FinishIndexing :exec
+const finishIndexing = `-- name: FinishIndexing :execrows
 UPDATE documents SET status = $1, error = $2, updated_at = now()
-WHERE id = $3
+WHERE id = $3 AND ($4::bytea IS NULL OR content_hash = $4)
 `
 
 type FinishIndexingParams struct {
-	Status string
-	Error  *string
-	ID     uuid.UUID
+	Status      string
+	Error       *string
+	ID          uuid.UUID
+	ContentHash []byte
 }
 
-func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) error {
-	_, err := q.db.Exec(ctx, finishIndexing, arg.Status, arg.Error, arg.ID)
-	return err
+// No row when the Document is gone or its content is no longer content_hash (when given): a
+// job of a replaced version must not settle the new one.
+func (q *Queries) FinishIndexing(ctx context.Context, arg FinishIndexingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishIndexing,
+		arg.Status,
+		arg.Error,
+		arg.ID,
+		arg.ContentHash,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const finishReindex = `-- name: FinishReindex :execrows
@@ -432,6 +488,40 @@ func (q *Queries) GetDocumentByContentHash(ctx context.Context, arg GetDocumentB
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getDocumentByExternalID = `-- name: GetDocumentByExternalID :one
+SELECT id FROM documents WHERE kb_id = $1 AND external_id = $2
+`
+
+type GetDocumentByExternalIDParams struct {
+	KbID       uuid.UUID
+	ExternalID *string
+}
+
+func (q *Queries) GetDocumentByExternalID(ctx context.Context, arg GetDocumentByExternalIDParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getDocumentByExternalID, arg.KbID, arg.ExternalID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getDocumentOriginal = `-- name: GetDocumentOriginal :one
+SELECT kb_id, file_name, original FROM documents WHERE id = $1
+`
+
+type GetDocumentOriginalRow struct {
+	KbID     uuid.UUID
+	FileName *string
+	Original *string
+}
+
+// Where the Document's uploaded file is: original names it in the Document's folder.
+func (q *Queries) GetDocumentOriginal(ctx context.Context, id uuid.UUID) (GetDocumentOriginalRow, error) {
+	row := q.db.QueryRow(ctx, getDocumentOriginal, id)
+	var i GetDocumentOriginalRow
+	err := row.Scan(&i.KbID, &i.FileName, &i.Original)
+	return i, err
 }
 
 const getDocumentPayload = `-- name: GetDocumentPayload :one
@@ -1089,6 +1179,61 @@ func (q *Queries) LockChunkDocument(ctx context.Context, arg LockChunkDocumentPa
 	return i, err
 }
 
+const lockDocument = `-- name: LockDocument :one
+SELECT title, content_hash, status, metadata, file_name, external_id, original FROM documents
+WHERE id = $1 AND kb_id = $2 FOR UPDATE
+`
+
+type LockDocumentParams struct {
+	ID   uuid.UUID
+	KbID uuid.UUID
+}
+
+type LockDocumentRow struct {
+	Title       string
+	ContentHash []byte
+	Status      string
+	Metadata    []byte
+	FileName    *string
+	ExternalID  *string
+	Original    *string
+}
+
+// A Document of the Knowledge Base, locked until a new version of it commits.
+func (q *Queries) LockDocument(ctx context.Context, arg LockDocumentParams) (LockDocumentRow, error) {
+	row := q.db.QueryRow(ctx, lockDocument, arg.ID, arg.KbID)
+	var i LockDocumentRow
+	err := row.Scan(
+		&i.Title,
+		&i.ContentHash,
+		&i.Status,
+		&i.Metadata,
+		&i.FileName,
+		&i.ExternalID,
+		&i.Original,
+	)
+	return i, err
+}
+
+const lockDocumentContent = `-- name: LockDocumentContent :one
+SELECT content_hash, file_name, text = '' AS no_text FROM documents WHERE id = $1 FOR UPDATE
+`
+
+type LockDocumentContentRow struct {
+	ContentHash []byte
+	FileName    *string
+	NoText      bool
+}
+
+// The Document's current content, locked until the transaction ends. no_text: not extracted or
+// transcribed yet (or a raw text, which is never empty).
+func (q *Queries) LockDocumentContent(ctx context.Context, id uuid.UUID) (LockDocumentContentRow, error) {
+	row := q.db.QueryRow(ctx, lockDocumentContent, id)
+	var i LockDocumentContentRow
+	err := row.Scan(&i.ContentHash, &i.FileName, &i.NoText)
+	return i, err
+}
+
 const lockKnowledgeBaseForMetadata = `-- name: LockKnowledgeBaseForMetadata :one
 SELECT id FROM knowledge_bases WHERE id = $1 FOR SHARE
 `
@@ -1279,6 +1424,53 @@ func (q *Queries) RemoveMetadataValue(ctx context.Context, arg RemoveMetadataVal
 	return items, nil
 }
 
+const renameDocument = `-- name: RenameDocument :exec
+UPDATE documents SET title = $2, file_name = $3, updated_at = now() WHERE id = $1
+`
+
+type RenameDocumentParams struct {
+	ID       uuid.UUID
+	Title    string
+	FileName *string
+}
+
+func (q *Queries) RenameDocument(ctx context.Context, arg RenameDocumentParams) error {
+	_, err := q.db.Exec(ctx, renameDocument, arg.ID, arg.Title, arg.FileName)
+	return err
+}
+
+const replaceDocumentContent = `-- name: ReplaceDocumentContent :exec
+UPDATE documents SET title = $2, text = $3, content_hash = $4, file_name = $5, file_size = $6, original = $7,
+    status = 'queued', error = NULL, metadata = coalesce($8, metadata), updated_at = now()
+WHERE id = $1
+`
+
+type ReplaceDocumentContentParams struct {
+	ID          uuid.UUID
+	Title       string
+	Text        string
+	ContentHash []byte
+	FileName    *string
+	FileSize    *int64
+	Original    *string
+	Metadata    []byte
+}
+
+// A new version's content, queued for indexing (or transcription, with text ”).
+func (q *Queries) ReplaceDocumentContent(ctx context.Context, arg ReplaceDocumentContentParams) error {
+	_, err := q.db.Exec(ctx, replaceDocumentContent,
+		arg.ID,
+		arg.Title,
+		arg.Text,
+		arg.ContentHash,
+		arg.FileName,
+		arg.FileSize,
+		arg.Original,
+		arg.Metadata,
+	)
+	return err
+}
+
 const requireMetadataValue = `-- name: RequireMetadataValue :many
 UPDATE documents SET status = 'needs_metadata', updated_at = now()
 WHERE kb_id = $1 AND status = 'ready' AND NOT metadata ? $2::text
@@ -1390,17 +1582,19 @@ func (q *Queries) SetReindexTotal(ctx context.Context, kbID uuid.UUID) error {
 }
 
 const setTranscript = `-- name: SetTranscript :execrows
-UPDATE documents SET text = $2, status = 'queued', updated_at = now() WHERE id = $1
+UPDATE documents SET text = $2, status = 'queued', updated_at = now() WHERE id = $1 AND content_hash = $3
 `
 
 type SetTranscriptParams struct {
-	ID   uuid.UUID
-	Text string
+	ID          uuid.UUID
+	Text        string
+	ContentHash []byte
 }
 
-// The Transcript becomes the Document's text, which waits for the index job.
+// The Transcript becomes the Document's text, which waits for the index job; no row when the
+// Document is gone or its content was replaced since transcription started.
 func (q *Queries) SetTranscript(ctx context.Context, arg SetTranscriptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setTranscript, arg.ID, arg.Text)
+	result, err := q.db.Exec(ctx, setTranscript, arg.ID, arg.Text, arg.ContentHash)
 	if err != nil {
 		return 0, err
 	}
@@ -1415,7 +1609,7 @@ UPDATE documents d SET
     error = NULL, updated_at = now()
 FROM knowledge_bases kb
 WHERE d.id = $1 AND kb.id = d.kb_id AND d.status <> 'needs_metadata'
-RETURNING d.status, d.text, d.kb_id, d.file_name, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator
+RETURNING d.status, d.text, d.kb_id, d.file_name, d.original, d.content_hash, kb.embedding_model_id, kb.chunk_size, kb.chunk_overlap, kb.separator
 `
 
 type StartIndexingRow struct {
@@ -1423,6 +1617,8 @@ type StartIndexingRow struct {
 	Text             string
 	KbID             uuid.UUID
 	FileName         *string
+	Original         *string
+	ContentHash      []byte
 	EmbeddingModelID uuid.UUID
 	ChunkSize        int32
 	ChunkOverlap     int32
@@ -1441,6 +1637,8 @@ func (q *Queries) StartIndexing(ctx context.Context, id uuid.UUID) (StartIndexin
 		&i.Text,
 		&i.KbID,
 		&i.FileName,
+		&i.Original,
+		&i.ContentHash,
 		&i.EmbeddingModelID,
 		&i.ChunkSize,
 		&i.ChunkOverlap,
@@ -1475,12 +1673,14 @@ const startTranscribing = `-- name: StartTranscribing :one
 UPDATE documents d SET status = 'transcribing', error = NULL, updated_at = now()
 FROM knowledge_bases kb
 WHERE d.id = $1 AND kb.id = d.kb_id AND d.status IN ('queued', 'transcribing') AND d.text = ''
-RETURNING d.kb_id, d.file_name, kb.speech_to_text_model_id
+RETURNING d.kb_id, d.file_name, d.original, d.content_hash, kb.speech_to_text_model_id
 `
 
 type StartTranscribingRow struct {
 	KbID                uuid.UUID
 	FileName            *string
+	Original            *string
+	ContentHash         []byte
 	SpeechToTextModelID *uuid.UUID
 }
 
@@ -1490,7 +1690,13 @@ type StartTranscribingRow struct {
 func (q *Queries) StartTranscribing(ctx context.Context, id uuid.UUID) (StartTranscribingRow, error) {
 	row := q.db.QueryRow(ctx, startTranscribing, id)
 	var i StartTranscribingRow
-	err := row.Scan(&i.KbID, &i.FileName, &i.SpeechToTextModelID)
+	err := row.Scan(
+		&i.KbID,
+		&i.FileName,
+		&i.Original,
+		&i.ContentHash,
+		&i.SpeechToTextModelID,
+	)
 	return i, err
 }
 

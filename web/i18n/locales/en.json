@@ -549,8 +549,7 @@
       "documents": "Documents",
       "metadataFields": "Metadata Fields",
       "settings": "Chunking and model",
-      "apiKeys": "API Keys",
-      "soon": "Coming soon"
+      "apiKeys": "API Keys"
     },
     "form": {
       "newTitle": "New Knowledge Base",
@@ -835,5 +834,35 @@
     "removesRequired": "Without the required fields ({fields}) the Document gets the status “Needs metadata” and leaves search until they are filled.",
     "optionInUse": "Cannot remove the option: a static filter uses it",
     "inUseUnknown": "The field is in use, but the server did not say where. Reload the page and check the Apps’ Categories."
+  },
+  "apiKeys": {
+    "new": "New key",
+    "create": "Create key",
+    "namePlaceholder": "For example, “CRM sync”",
+    "fields": {
+      "name": "Name",
+      "mask": "Key",
+      "created": "Created"
+    },
+    "empty": "No API Keys yet",
+    "loadFailed": "Couldn't load API Keys.",
+    "created": "Key “{name}” created",
+    "once": "Copy it now — it won't be shown again. Only its hash is stored.",
+    "secret": "New key",
+    "copy": "Copy",
+    "copied": "Key copied",
+    "copyManually": "Couldn't copy. The text is selected — press Ctrl+C.",
+    "revoke": "Revoke",
+    "revokeTitle": "Revoke key “{name}”?",
+    "revokeDescription": "Integrations using this key stop working at once: their next request gets 401. This can't be undone.",
+    "revoked": "Key “{name}” revoked",
+    "example": "Request example",
+    "kb": {
+      "hint": "The key gives access to this Knowledge Base only: its Metadata schema and Documents through /v1/knowledge-bases/{id}/….",
+      "exampleTitle": "Contract No. 15",
+      "exampleNote": "Send the key in the Authorization: Bearer header. A repeated PUT with the same External ID updates the Document instead of creating a new one.",
+      "otherScope": "Chat keys are created in an App — they have a different scope."
+    },
+    "revokedBadge": "Revoked"
   }
 }

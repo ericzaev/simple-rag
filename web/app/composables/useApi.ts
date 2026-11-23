@@ -22,6 +22,10 @@ export type ChatMessageEndEvent = components['schemas']['ChatMessageEndEvent']
 export type ChatErrorEvent = components['schemas']['ChatErrorEvent']
 type ErrorBody = components['schemas']['Error']['error']
 export type FieldError = components['schemas']['FieldError']
+export type ApiKey = components['schemas']['ApiKey']
+export type ApiKeyList = components['schemas']['ApiKeyList']
+export type NewApiKey = components['schemas']['NewApiKey']
+export type CreatedApiKey = components['schemas']['CreatedApiKey']
 
 export const useApi = () => useNuxtApp().$api
 

@@ -10,6 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
+type ApiKey struct {
+	ID         uuid.UUID
+	Name       string
+	KbID       *uuid.UUID
+	SecretHash []byte
+	Mask       string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	RevokedAt  *time.Time
+}
+
 type App struct {
 	ID                    uuid.UUID
 	Name                  string
@@ -88,6 +99,7 @@ type Document struct {
 	FileSize    *int64
 	Metadata    []byte
 	Enabled     bool
+	Original    *string
 }
 
 type Image struct {

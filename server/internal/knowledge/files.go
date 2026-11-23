@@ -25,16 +25,12 @@ import (
 // job; audio is first transcribed by the transcribe job, with the Knowledge Base's
 // speech-to-text Model, within that Model's max file size.
 // metadata is checked before r is read; without a required value a file Document is
-// needs_metadata and waits, while audio is transcribed first.
+// needs_metadata and waits (unless opts.Complete refuses it), while audio is transcribed first.
 // r's errors are returned wrapped, so a size limit it enforces reaches the caller.
-func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name string, metadata map[string]any, r io.Reader) (Document, error) {
+func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name string, metadata map[string]any, r io.Reader, opts DocumentOptions) (Document, error) {
 	name = strings.TrimSpace(name)
-	audio := provider.IsAudio(name)
-	switch {
-	case name == "":
-		return Document{}, ValidationError{[]FieldError{{"file", "required", "send the file as a multipart part named file, with a filename"}}}
-	case !extract.Supported(name) && !audio:
-		return Document{}, ValidationError{[]FieldError{{"file", "unsupported_file_type", "only .txt, .md, .html, .csv, .docx and .pdf files, and .mp3, .wav, .m4a, .ogg and .webm audio, can be uploaded"}}}
+	if err := checkFileName(name); err != nil {
+		return Document{}, err
 	}
 	kb, err := s.Get(ctx, kbID)
 	if err != nil {
@@ -44,41 +40,26 @@ func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name strin
 	if err != nil {
 		return Document{}, err
 	}
-	if _, errs := checkMetadata(fields, metadata); len(errs) > 0 {
+	_, errs := checkDocumentMetadata(fields, metadata, opts.Complete)
+	if errs = append(checkExternalID(opts.ExternalID), errs...); len(errs) > 0 {
 		return Document{}, ValidationError{errs}
 	}
-	var stt provider.Model // the speech-to-text Model when the file is audio
-	if audio {
-		noModel := ValidationError{[]FieldError{{"file", "speech_to_text_model_required", "the Knowledge Base has no speech-to-text Model to transcribe audio; pick one in its settings"}}}
-		if kb.SpeechToTextModelID == nil {
-			return Document{}, noModel
-		}
-		if stt, err = s.providers.Model(ctx, *kb.SpeechToTextModelID); err != nil {
-			return Document{}, fmt.Errorf("loading the speech-to-text model: %w", err)
-		}
-		if stt.Type != provider.TypeSpeechToText {
-			return Document{}, noModel
-		}
+	stt, err := s.speechModel(ctx, kb, name)
+	if err != nil {
+		return Document{}, err
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Document{}, fmt.Errorf("generating the document id: %w", err)
 	}
-	dir := filepath.Dir(s.originalPath(kbID, id))
+	dir := s.documentDir(kbID, id)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return Document{}, fmt.Errorf("storing the file: %w", err)
 	}
-	hash, size, err := writeFile(s.originalPath(kbID, id), r)
-	if err == nil && size == 0 {
-		err = ValidationError{[]FieldError{{"file", "required", "the file is empty"}}}
-	}
-	// ponytail: the whole file is stored before its size is checked, so the client gets the
-	// answer instead of a reset connection; cap the read at the Model's limit if disk churn matters.
-	if err == nil && audio && stt.MaxFileSizeBytes != nil && size > *stt.MaxFileSizeBytes {
-		err = provider.FileTooLargeError{Model: stt.Name, Size: size, Limit: *stt.MaxFileSizeBytes}
-	}
+	hash, size, err := receive(filepath.Join(dir, firstOriginal), r, stt)
 	if err == nil {
-		err = s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: name, ContentHash: hash, FileName: &name, FileSize: &size}, metadata, audio)
+		p := db.CreateDocumentParams{ID: id, KbID: kbID, Title: name, ContentHash: hash, FileName: &name, FileSize: &size, ExternalID: opts.ExternalID}
+		err = s.insertDocument(ctx, p, metadata, stt != nil, opts.Complete)
 	}
 	if err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
@@ -89,17 +70,63 @@ func (s *Service) UploadDocument(ctx context.Context, kbID uuid.UUID, name strin
 	return s.GetDocument(ctx, id)
 }
 
+// checkFileName refuses an upload without a name or of a type that cannot be indexed.
+func checkFileName(name string) error {
+	switch {
+	case name == "":
+		return ValidationError{[]FieldError{{"file", "required", "send the file as a multipart part named file, with a filename"}}}
+	case !extract.Supported(name) && !provider.IsAudio(name):
+		return ValidationError{[]FieldError{{"file", "unsupported_file_type", "only .txt, .md, .html, .csv, .docx and .pdf files, and .mp3, .wav, .m4a, .ogg and .webm audio, can be uploaded"}}}
+	}
+	return nil
+}
+
+// speechModel returns the Knowledge Base's speech-to-text Model when the file name is audio,
+// nil otherwise; audio without one is a ValidationError.
+func (s *Service) speechModel(ctx context.Context, kb KnowledgeBase, name string) (*provider.Model, error) {
+	if !provider.IsAudio(name) {
+		return nil, nil
+	}
+	noModel := ValidationError{[]FieldError{{"file", "speech_to_text_model_required", "the Knowledge Base has no speech-to-text Model to transcribe audio; pick one in its settings"}}}
+	if kb.SpeechToTextModelID == nil {
+		return nil, noModel
+	}
+	stt, err := s.providers.Model(ctx, *kb.SpeechToTextModelID)
+	if err != nil {
+		return nil, fmt.Errorf("loading the speech-to-text model: %w", err)
+	}
+	if stt.Type != provider.TypeSpeechToText {
+		return nil, noModel
+	}
+	return &stt, nil
+}
+
+// receive writes r to a new file at path and returns its sha256 and size; an empty file, or
+// audio over stt's max file size, is refused (the caller removes the file).
+func receive(path string, r io.Reader, stt *provider.Model) ([]byte, int64, error) {
+	hash, size, err := writeFile(path, r)
+	if err == nil && size == 0 {
+		err = ValidationError{[]FieldError{{"file", "required", "the file is empty"}}}
+	}
+	// ponytail: the whole file is stored before its size is checked, so the client gets the
+	// answer instead of a reset connection; cap the read at the Model's limit if disk churn matters.
+	if err == nil && stt != nil && stt.MaxFileSizeBytes != nil && size > *stt.MaxFileSizeBytes {
+		err = provider.FileTooLargeError{Model: stt.Name, Size: size, Limit: *stt.MaxFileSizeBytes}
+	}
+	return hash, size, err
+}
+
 // Original opens the uploaded file of a Document, and returns its name; ErrNotFound when the
 // Document does not exist or was added as raw text. The caller closes the file.
 func (s *Service) Original(ctx context.Context, id uuid.UUID) (string, *os.File, error) {
-	d, err := s.GetDocument(ctx, id)
-	if err != nil {
-		return "", nil, err
-	}
-	if d.FileName == nil {
+	d, err := s.q.GetDocumentOriginal(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && d.FileName == nil {
 		return "", nil, ErrNotFound
 	}
-	f, err := os.Open(s.originalPath(d.KnowledgeBaseID, id))
+	if err != nil {
+		return "", nil, fmt.Errorf("loading document: %w", err)
+	}
+	f, err := os.Open(s.originalPath(d.KbID, id, d.Original))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil, ErrNotFound // lost from the volume; the Document says so when re-indexed
 	}
@@ -111,8 +138,8 @@ func (s *Service) Original(ctx context.Context, id uuid.UUID) (string, *os.File,
 
 // extract reads a Document's original and returns its normalized text and Images. A file
 // that cannot be extracted is a permanent failure with the reason; ctx ending is not.
-func (s *Service) extract(ctx context.Context, kbID, id uuid.UUID, name string) (extract.Result, error) {
-	data, err := os.ReadFile(s.originalPath(kbID, id))
+func (s *Service) extract(ctx context.Context, path, name string) (extract.Result, error) {
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return extract.Result{}, errPermanent{"the uploaded file is missing from the files volume; upload it again"}
 	}
@@ -131,9 +158,9 @@ func (s *Service) extract(ctx context.Context, kbID, id uuid.UUID, name string) 
 
 // transcribe turns the audio Document id's original into its Transcript with the Knowledge
 // Base's speech-to-text Model, normalizes it as extracted text is, stores it as the Document's
-// text and enqueues the indexing, setting *kbID once it has started. A refusal by the provider
+// text and enqueues the indexing, recording in on what it started on. A refusal by the provider
 // and audio over the Model's limit are permanent.
-func (s *Service) transcribe(ctx context.Context, id uuid.UUID, kbID *uuid.UUID) error {
+func (s *Service) transcribe(ctx context.Context, id uuid.UUID, on *started) error {
 	doc, err := s.q.StartTranscribing(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // deleted, or transcribed already: a re-run or rescue of a finished job
@@ -141,7 +168,7 @@ func (s *Service) transcribe(ctx context.Context, id uuid.UUID, kbID *uuid.UUID)
 	if err != nil {
 		return fmt.Errorf("starting transcription: %w", err)
 	}
-	*kbID = doc.KbID
+	*on = started{kbID: doc.KbID, hash: doc.ContentHash}
 	if doc.SpeechToTextModelID == nil || doc.FileName == nil {
 		return errPermanent{"the Knowledge Base has no speech-to-text Model any more; pick one in its settings and upload the audio again"}
 	}
@@ -149,7 +176,7 @@ func (s *Service) transcribe(ctx context.Context, id uuid.UUID, kbID *uuid.UUID)
 	if err != nil {
 		return fmt.Errorf("resolving the speech-to-text model: %w", err)
 	}
-	f, err := os.Open(s.originalPath(doc.KbID, id))
+	f, err := os.Open(s.originalPath(doc.KbID, id, doc.Original))
 	if errors.Is(err, fs.ErrNotExist) {
 		return errPermanent{"the uploaded file is missing from the files volume; upload it again"}
 	}
@@ -182,12 +209,12 @@ func (s *Service) transcribe(ctx context.Context, id uuid.UUID, kbID *uuid.UUID)
 		return errPermanent{fmt.Sprintf("the Transcript is empty: %s recognized no speech", m.Name)}
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		n, err := s.q.WithTx(tx).SetTranscript(ctx, db.SetTranscriptParams{ID: id, Text: text})
+		n, err := s.q.WithTx(tx).SetTranscript(ctx, db.SetTranscriptParams{ID: id, Text: text, ContentHash: doc.ContentHash})
 		if err != nil {
 			return fmt.Errorf("storing the Transcript: %w", err)
 		}
 		if n == 0 {
-			return nil // deleted meanwhile
+			return nil // deleted meanwhile, or replaced by a new version, which its own job transcribes
 		}
 		if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{id}, nil); err != nil {
 			return fmt.Errorf("enqueueing indexing: %w", err)
@@ -302,8 +329,25 @@ func (s *Service) documentDir(kbID, id uuid.UUID) string {
 	return filepath.Join(s.knowledgeBaseDir(kbID), "docs", id.String())
 }
 
-func (s *Service) originalPath(kbID, id uuid.UUID) string {
-	return filepath.Join(s.documentDir(kbID, id), "original")
+// firstOriginal is the file name of a Document's first upload. A later version's file gets a name
+// of its own, recorded with the version (documents.original): it is never another's.
+const firstOriginal = "original"
+
+// originalPath is the Document's file named original, or the first upload's when nil.
+func (s *Service) originalPath(kbID, id uuid.UUID, original *string) string {
+	name := firstOriginal
+	if original != nil {
+		name = *original
+	}
+	return filepath.Join(s.documentDir(kbID, id), name)
+}
+
+// rmMissing removes path; one that is not there is fine.
+func rmMissing(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing %s: %w", filepath.Base(path), err)
+	}
+	return nil
 }
 
 func (s *Service) imagesDir(kbID, id uuid.UUID) string {

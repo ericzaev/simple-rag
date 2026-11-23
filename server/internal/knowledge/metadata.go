@@ -447,6 +447,30 @@ func checkMetadata(fields []Field, in map[string]any) (map[string]any, []FieldEr
 	return out, errs
 }
 
+// checkDocumentMetadata checks a Document's whole Metadata, as checkMetadata does, and returns
+// it without the removed values; with complete, a required field without a value is an error too.
+func checkDocumentMetadata(fields []Field, in map[string]any, complete bool) (map[string]any, []FieldError) {
+	clean, errs := checkMetadata(fields, in)
+	maps.DeleteFunc(clean, func(_ string, v any) bool { return v == nil })
+	if complete {
+		errs = append(errs, missingRequired(fields, clean, errs)...)
+	}
+	return clean, errs
+}
+
+// missingRequired lists the required fields without a value in metadata, skipping those errs
+// already name.
+func missingRequired(fields []Field, metadata map[string]any, errs []FieldError) []FieldError {
+	var out []FieldError
+	for _, f := range fields {
+		path := "metadata." + f.Key
+		if f.Required && metadata[f.Key] == nil && !slices.ContainsFunc(errs, func(e FieldError) bool { return e.Field == path }) {
+			out = append(out, FieldError{path, "required", f.Label + " is required"})
+		}
+	}
+	return out
+}
+
 // checkValue returns v as stored, or nil for no value; or an error code and message.
 func checkValue(f Field, v any) (_ any, code, msg string) {
 	if v == nil {

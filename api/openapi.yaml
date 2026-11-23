@@ -12,8 +12,10 @@ info:
 # Every operation needs a session unless it says `security: []`, and a session
 # operation is admin-only unless it says `x-access: any-session` (open to Admins
 # and Members). Any other or missing `x-access` value means admin-only. A Member
-# calling an admin operation gets 403 `forbidden`. Request bodies are capped at 1 MiB
-# unless the operation sets `x-max-body-bytes`.
+# calling an admin operation gets 403 `forbidden`. The `/v1` operations say
+# `security: [apiKeyAuth: []]` instead and take an API Key, scoped to the id in their path.
+# Request bodies are capped at 1 MiB unless the operation sets `x-max-body-bytes`; an
+# `x-upload-body` operation takes the upload limit for a multipart body.
 security:
   - cookieAuth: []
 
@@ -851,72 +853,12 @@ paths:
       summary: List a Knowledge Base's Documents, oldest first
       parameters:
         - $ref: '#/components/parameters/Id'
-        - in: query
-          name: status
-          required: false
-          schema:
-            $ref: '#/components/schemas/DocumentStatus'
-        - in: query
-          name: filter
-          required: false
-          description: |
-            Repeat for several conditions, which must all hold: `?filter=type:eq:supply&filter=signed_at:gte:2024-01-01`.
-            Each is `<key>:<op>:<value>`; the value is everything after the second colon (URL-encode it).
-            `key` is a Metadata Field key or a System Field key (`title`, `filename`, `created_at`,
-            `updated_at`, `external_id`). Operators by type:
-            - text, and the System Fields title, filename, external_id: `eq` (exact) and `contains`
-              (case-insensitive substring);
-            - number: `eq`, `gt`, `gte`, `lt`, `lte`;
-            - date, and the System Fields created_at, updated_at (compared by their day in `tz`): `eq`, `gt`,
-              `gte`, `lt`, `lte`, with a `YYYY-MM-DD` value;
-            - select: `eq` with an option key;
-            - multi_select: `eq` with an option key, true when the option is among the values;
-            - boolean: `eq` with `true` or `false`.
-            A Document without a value for the key never matches. An unknown key is 422 `filter`
-            `unknown_field`; an operator the type lacks, or a value that is not an option, is
-            `invalid_option`; a value of the wrong type is `invalid_type` (`invalid_date` for dates);
-            a condition without two colons is `invalid_format`. At most 20 conditions. Values are trimmed.
-          style: form
-          explode: true
-          schema:
-            type: array
-            maxItems: 20
-            items:
-              type: string
-              maxLength: 1000
-        - in: query
-          name: q
-          required: false
-          description: |
-            Search: a case-insensitive substring of the title, the filename or any text Metadata value.
-            Trimmed; blank searches nothing. Combined with `status` and `filter`.
-          schema:
-            type: string
-            maxLength: 200
-        - in: query
-          name: tz
-          required: false
-          description: |
-            The IANA time zone (e.g. `Europe/Moscow`) whose calendar days the `created_at` and `updated_at`
-            filters compare; UTC when absent. Any other name is 422 `tz` `invalid_option`.
-          schema:
-            type: string
-            maxLength: 64
-        - in: query
-          name: cursor
-          required: false
-          description: The `next_cursor` of the previous page.
-          schema:
-            type: string
-            format: uuid
-        - in: query
-          name: limit
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
+        - $ref: '#/components/parameters/DocumentStatusFilter'
+        - $ref: '#/components/parameters/DocumentFilter'
+        - $ref: '#/components/parameters/DocumentSearch'
+        - $ref: '#/components/parameters/DocumentTz'
+        - $ref: '#/components/parameters/DocumentCursor'
+        - $ref: '#/components/parameters/Limit'
       responses:
         '200':
           description: One page of Documents
@@ -1185,21 +1127,8 @@ paths:
       summary: List a Document's Chunks in text order
       parameters:
         - $ref: '#/components/parameters/Id'
-        - in: query
-          name: cursor
-          required: false
-          description: The `next_cursor` of the previous page.
-          schema:
-            type: integer
-            minimum: 0
-        - in: query
-          name: limit
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 500
-            default: 100
+        - $ref: '#/components/parameters/ChunkCursor'
+        - $ref: '#/components/parameters/ChunkLimit'
       responses:
         '200':
           description: One page of Chunks
@@ -1266,6 +1195,72 @@ paths:
           $ref: '#/components/responses/Error'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/knowledge-bases/{id}/api-keys:
+    get:
+      operationId: listKnowledgeBaseApiKeys
+      summary: List the API Keys scoped to a Knowledge Base, oldest first
+      description: Revoked keys stay listed, with `revoked_at` set. Secrets are never shown again, only `mask`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Every API Key of the Knowledge Base
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createKnowledgeBaseApiKey
+      summary: Create an API Key scoped to a Knowledge Base
+      description: |
+        The answer holds the `secret` (`kb_live_…`), shown this once: only its hash is stored, so a
+        lost secret cannot be recovered (revoke the key and create another). The key can call only
+        the `/v1/knowledge-bases/{kb_id}/…` operations of this Knowledge Base. A blank `name` is 422
+        `name` `invalid_format`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewApiKey'
+      responses:
+        '201':
+          description: The new key with its secret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedApiKey'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/api-keys/{id}:
+    delete:
+      operationId: revokeApiKey
+      summary: Revoke an API Key
+      description: |
+        The key stops working at once (401 on its next call) and stays listed with `revoked_at`.
+        Revoking a revoked key is 204 too and keeps the first `revoked_at`; 404 only for an id that
+        names no key.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Revoked
+        '404':
+          $ref: '#/components/responses/Error'
         default:
           $ref: '#/components/responses/Error'
 
@@ -1684,6 +1679,408 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  # Public API: every operation below takes an API Key (apiKeyAuth) instead of a session, and only
+  # a key scoped to the Knowledge Base in the path (403 `forbidden` for a key of another one).
+  /v1/knowledge-bases/{kb_id}/metadata-fields:
+    get:
+      operationId: v1ListMetadataFields
+      summary: Read the Knowledge Base's Metadata Field schema
+      description: |
+        Keys, labels, types, required flags and select options, oldest field first: the keys and
+        option keys are what `metadata` takes. System Fields (`title`, `filename`, `created_at`,
+        `updated_at`, `external_id`) are not listed; every Document has them, read-only, and
+        `v1ListDocuments` filters on them.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+      responses:
+        '200':
+          description: Every Metadata Field
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetadataFieldList'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/knowledge-bases/{kb_id}/documents:
+    get:
+      operationId: v1ListDocuments
+      summary: List Documents, oldest first, with filters
+      description: As the internal `listDocuments`; reconcile your system against it with `filter=external_id:eq:<id>`.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/DocumentStatusFilter'
+        - $ref: '#/components/parameters/DocumentFilter'
+        - $ref: '#/components/parameters/DocumentSearch'
+        - $ref: '#/components/parameters/DocumentTz'
+        - $ref: '#/components/parameters/DocumentCursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of Documents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentPage'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: v1CreateDocument
+      summary: Create a Document from raw text (JSON) or a file (multipart)
+      description: |
+        JSON: `title`, `text`, optional `metadata` and `external_id`. Multipart: optional parts
+        `metadata` (a JSON object) and `external_id`, then the part `file`, as the internal
+        `uploadDocument` takes it (same file types and limits). The Document is created `queued` and
+        indexed in the background (202): poll `v1GetDocument` until `ready` or `failed`.
+
+        `metadata` must hold a value for every required Metadata Field: unlike the internal API, the
+        public API never creates a `needs_metadata` Document. Every error comes in one 422, with
+        `field` `metadata.<key>`: `required`, `unknown_field`, `invalid_type`, `invalid_option`,
+        `invalid_date`, `too_long`.
+
+        Without `external_id`, content identical to a Document of the Knowledge Base that has no
+        External ID is 409 `duplicate` with `existing_id`. With one, identical content is allowed (two
+        records may carry the same attachment), and an `external_id` the Knowledge Base already has is
+        409 `external_id_taken` with `existing_id`: use `v1PutDocument` to update it.
+      # The body limit is the configured upload limit for multipart, else 8 MiB as createTextDocument.
+      x-upload-body: true
+      x-max-body-bytes: 8388608
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewApiDocument'
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                metadata:
+                  type: string
+                  description: A JSON object, as `NewApiDocument.metadata`; send it before `file`.
+                external_id:
+                  type: string
+                  description: As `NewApiDocument.external_id`; send it before `file`.
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '202':
+          description: Document created and queued for indexing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/knowledge-bases/{kb_id}/documents-by-external-id/{external_id}:
+    put:
+      operationId: v1PutDocument
+      summary: Upsert the Document with this External ID
+      description: |
+        The body is the whole new version: JSON `title`, `text`, optional `metadata`; or multipart
+        optional `metadata` then `file`. `metadata` replaces the Document's Metadata as a whole (a
+        field left out loses its value) and must hold every required value (422 as `v1CreateDocument`).
+        The answer says what happened:
+        - 201: no Document had this External ID; it is created `queued` (`unchanged` false).
+        - 202: the content changed (other text or file bytes, or the Document had `failed`); it is
+          queued and indexed again. An indexing or transcription of the previous version still running
+          is cancelled, so the newest version is what ends up indexed.
+        - 200 with `unchanged` false: only the Metadata or title (file name) changed; the vectors' payload
+          is updated without re-embedding.
+        - 200 with `unchanged` true: nothing changed and nothing is done.
+        Content identical to another Document is allowed, since this one has an External ID.
+        Concurrent upserts of one External ID make one Document: the one that comes second is an
+        update of the first's (200 or 202), and one racing a delete creates it again. Only when
+        concurrent requests keep creating and deleting it is the answer 409 `version_conflict`; send
+        the version again.
+      x-upload-body: true
+      x-max-body-bytes: 8388608
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/ExternalIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentVersion'
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                metadata:
+                  type: string
+                  description: A JSON object, as `DocumentVersion.metadata`; send it before `file`.
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Only Metadata or the title changed, or nothing (`unchanged`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpsertedDocument'
+        '201':
+          description: Created and queued for indexing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpsertedDocument'
+        '202':
+          description: The content changed; queued for indexing again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpsertedDocument'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: v1DeleteDocumentByExternalId
+      summary: Delete the Document with this External ID
+      description: As `v1DeleteDocument`. 404 when no Document of the Knowledge Base has it.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/ExternalIdPath'
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/knowledge-bases/{kb_id}/documents/{id}:
+    get:
+      operationId: v1GetDocument
+      summary: Get a Document with its status, error, Chunk count, Metadata and content hash
+      description: 404 when it is not a Document of this Knowledge Base.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The Document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: v1UpdateDocument
+      summary: Merge-patch a Document's Metadata, or enable or disable it
+      description: |
+        As the internal `updateDocument` (`null` removes a value, keys not sent are left alone,
+        `enabled` takes it out of answers or puts it back, nothing is re-embedded), except that the
+        Metadata it leaves must still hold every required value: removing one is 422 `metadata.<key>`
+        `required`, since the public API never makes a `needs_metadata` Document.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentPatch'
+      responses:
+        '200':
+          description: The updated Document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: v1DeleteDocument
+      summary: Delete a Document
+      description: As the internal `deleteDocument`.
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/knowledge-bases/{kb_id}/documents/{id}/content:
+    put:
+      operationId: v1ReplaceDocumentContent
+      summary: Replace a Document's content
+      description: |
+        JSON `text` with an optional new `title` (absent keeps it), or multipart `file` (its name
+        becomes the title). The Metadata stays. Different content is queued and indexed again (202),
+        cancelling an indexing of the previous version still running; the same content is 200 with
+        `unchanged` true (or `unchanged` false when only the title changed). For a Document without
+        External ID, content identical to another such Document is 409 `duplicate` with `existing_id`.
+      x-upload-body: true
+      x-max-body-bytes: 8388608
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentReplacement'
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: The same content (`unchanged`), or only a new title
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpsertedDocument'
+        '202':
+          description: The content changed; queued for indexing again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpsertedDocument'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /v1/knowledge-bases/{kb_id}/documents/{id}/chunks:
+    get:
+      operationId: v1ListChunks
+      summary: List a Document's Chunks in text order (read-only)
+      security:
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/KbId'
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/ChunkCursor'
+        - $ref: '#/components/parameters/ChunkLimit'
+      responses:
+        '200':
+          description: One page of Chunks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChunkPage'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        default:
+          $ref: '#/components/responses/Error'
+
 components:
   parameters:
     Id:
@@ -1693,6 +2090,23 @@ components:
       schema:
         type: string
         format: uuid
+    KbId:
+      in: path
+      name: kb_id
+      required: true
+      description: The Knowledge Base the API Key is scoped to.
+      schema:
+        type: string
+        format: uuid
+    ExternalIdPath:
+      in: path
+      name: external_id
+      required: true
+      description: |
+        The Document's External ID, URL-encoded (`/` as `%2F`). Decoded, it is checked as
+        `ExternalId`: blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
+      schema:
+        type: string
     FieldKey:
       in: path
       name: key
@@ -1702,6 +2116,86 @@ components:
         type: string
         pattern: '^[a-z][a-z0-9_]*$'
         maxLength: 64
+    DocumentStatusFilter:
+      in: query
+      name: status
+      required: false
+      schema:
+        $ref: '#/components/schemas/DocumentStatus'
+    DocumentFilter:
+      in: query
+      name: filter
+      required: false
+      description: |
+        Repeat for several conditions, which must all hold: `?filter=type:eq:supply&filter=signed_at:gte:2024-01-01`.
+        Each is `<key>:<op>:<value>`; the value is everything after the second colon (URL-encode it).
+        `key` is a Metadata Field key or a System Field key (`title`, `filename`, `created_at`,
+        `updated_at`, `external_id`). Operators by type:
+        - text, and the System Fields title, filename, external_id: `eq` (exact) and `contains`
+          (case-insensitive substring);
+        - number: `eq`, `gt`, `gte`, `lt`, `lte`;
+        - date, and the System Fields created_at, updated_at (compared by their day in `tz`): `eq`, `gt`,
+          `gte`, `lt`, `lte`, with a `YYYY-MM-DD` value;
+        - select: `eq` with an option key;
+        - multi_select: `eq` with an option key, true when the option is among the values;
+        - boolean: `eq` with `true` or `false`.
+        A Document without a value for the key never matches. An unknown key is 422 `filter`
+        `unknown_field`; an operator the type lacks, or a value that is not an option, is
+        `invalid_option`; a value of the wrong type is `invalid_type` (`invalid_date` for dates);
+        a condition without two colons is `invalid_format`. At most 20 conditions. Values are trimmed.
+      style: form
+      explode: true
+      schema:
+        type: array
+        maxItems: 20
+        items:
+          type: string
+          maxLength: 1000
+    DocumentSearch:
+      in: query
+      name: q
+      required: false
+      description: |
+        Search: a case-insensitive substring of the title, the filename or any text Metadata value.
+        Trimmed; blank searches nothing. Combined with `status` and `filter`.
+      schema:
+        type: string
+        maxLength: 200
+    DocumentTz:
+      in: query
+      name: tz
+      required: false
+      description: |
+        The IANA time zone (e.g. `Europe/Moscow`) whose calendar days the `created_at` and `updated_at`
+        filters compare; UTC when absent. Any other name is 422 `tz` `invalid_option`.
+      schema:
+        type: string
+        maxLength: 64
+    DocumentCursor:
+      in: query
+      name: cursor
+      required: false
+      description: The `next_cursor` of the previous page.
+      schema:
+        type: string
+        format: uuid
+    ChunkCursor:
+      in: query
+      name: cursor
+      required: false
+      description: The `next_cursor` of the previous page.
+      schema:
+        type: integer
+        minimum: 0
+    ChunkLimit:
+      in: query
+      name: limit
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
     PageCursor:
       in: query
       name: cursor
@@ -1725,6 +2219,15 @@ components:
       type: apiKey
       in: cookie
       name: rag_session
+      description: The internal API (`/api`), used by the built-in SPA after login.
+    apiKeyAuth:
+      type: http
+      scheme: bearer
+      description: |
+        The public API (`/v1`): `Authorization: Bearer <secret>` with an API Key's secret, created
+        by an Admin (`createKnowledgeBaseApiKey`). A missing, unknown or revoked key is 401
+        `unauthenticated`. A key works only within its scope: a Knowledge Base key only on
+        `/v1/knowledge-bases/{kb_id}/…` with its own Knowledge Base's id, else 403 `forbidden`.
 
   headers:
     SetSessionCookie:
@@ -2098,7 +2601,9 @@ components:
               description: |
                 Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                 email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                name_taken, duplicate, in_use, not_indexed (409: a Document's Chunks can be edited only while it
+                name_taken, duplicate, external_id_taken (409: the Knowledge Base already has a Document with this
+                External ID), version_conflict (409: concurrent requests kept creating and deleting the Document with
+                this External ID; send the version again), in_use, not_indexed (409: a Document's Chunks can be edited only while it
                 is ready, needs_metadata or disabled), reindex_in_progress (409: the Knowledge Base's embedding Model is
                 already being changed), upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
                 audio_too_large (413: audio over its speech-to-text Model's max file size), internal,
@@ -2110,7 +2615,7 @@ components:
             existing_id:
               type: string
               format: uuid
-              description: Set on 409 duplicates.
+              description: Set on 409 `duplicate` and `external_id_taken`.
             used_by:
               type: array
               items:
@@ -3401,6 +3906,141 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Message'
+
+    ApiKeyScope:
+      type: string
+      enum: [knowledge_base]
+      description: What an API Key may use; `scope_id` names it. knowledge_base keys call `/v1/knowledge-bases/{scope_id}/…`.
+
+    ApiKey:
+      type: object
+      required: [id, name, scope, scope_id, mask, created_at, revoked_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        scope:
+          $ref: '#/components/schemas/ApiKeyScope'
+        scope_id:
+          type: string
+          format: uuid
+          description: The Knowledge Base the key is scoped to.
+        mask:
+          type: string
+          description: The secret's prefix and last 4 characters, to tell keys apart.
+          example: kb_live_…7QZK
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the key was revoked; null while it works.
+
+    ApiKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+
+    NewApiKey:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: '\S'
+          description: Trimmed; what the key is for, e.g. the integration's name.
+
+    CreatedApiKey:
+      type: object
+      required: [api_key, secret]
+      properties:
+        api_key:
+          $ref: '#/components/schemas/ApiKey'
+        secret:
+          type: string
+          description: |
+            Shown once, here: only its hash is stored. Send it as `Authorization: Bearer <secret>`.
+            Starts with `kb_live_`.
+          example: kb_live_K3T5VXQ2N7HB4WQZ6R1MJP7QZK
+
+    NewApiDocument:
+      type: object
+      additionalProperties: false
+      required: [title, text]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000000
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        external_id:
+          $ref: '#/components/schemas/ExternalId'
+
+    ExternalId:
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '\S'
+      description: |
+        Your system's identifier for the Document, unique within the Knowledge Base; kept exactly as
+        sent (not trimmed). Blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
+
+    DocumentVersion:
+      type: object
+      additionalProperties: false
+      required: [title, text]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000000
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+
+    ContentReplacement:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Absent keeps the title.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000000
+
+    UpsertedDocument:
+      allOf:
+        - $ref: '#/components/schemas/Document'
+        - type: object
+          required: [unchanged]
+          properties:
+            unchanged:
+              type: boolean
+              description: True when the request changed nothing (200).
 
     ValidationErrors:
       type: object

@@ -46,6 +46,9 @@
   --color-purple-line: #9460B8;
   --color-purple-bg: #EBDEF6;
   --color-purple-text: #4D007A;
+  /* Request examples (ApiKeys mockup). */
+  --color-code-bg: #1B2A32;
+  --color-code-text: #E6EEF2;
 }
 
 :root {

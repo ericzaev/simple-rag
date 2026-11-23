@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/google/uuid"
+
 	"rag-assistant/server/internal/knowledge"
 	"rag-assistant/server/internal/provider"
 )
@@ -87,26 +89,35 @@ func (s *server) DeleteKnowledgeBase(ctx context.Context, req DeleteKnowledgeBas
 }
 
 func (s *server) ListDocuments(ctx context.Context, req ListDocumentsRequestObject) (ListDocumentsResponseObject, error) {
-	limit := 50
-	if req.Params.Limit != nil {
-		limit = *req.Params.Limit
-	}
-	docs, next, err := s.knowledge.ListDocuments(ctx, req.Id, knowledge.DocumentQuery{
-		Status: (*string)(req.Params.Status), Filters: deref(req.Params.Filter), Search: deref(req.Params.Q),
-		TimeZone: deref(req.Params.Tz), Cursor: req.Params.Cursor, Limit: limit,
-	})
+	page, err := s.documentPage(ctx, req.Id, req.Params)
 	if err != nil {
 		return nil, err
+	}
+	return ListDocuments200JSONResponse(page), nil
+}
+
+// documentPage lists a Knowledge Base's Documents, for the internal and the public API.
+func (s *server) documentPage(ctx context.Context, kbID uuid.UUID, p ListDocumentsParams) (DocumentPage, error) {
+	limit := 50
+	if p.Limit != nil {
+		limit = *p.Limit
+	}
+	docs, next, err := s.knowledge.ListDocuments(ctx, kbID, knowledge.DocumentQuery{
+		Status: (*string)(p.Status), Filters: deref(p.Filter), Search: deref(p.Q),
+		TimeZone: deref(p.Tz), Cursor: p.Cursor, Limit: limit,
+	})
+	if err != nil {
+		return DocumentPage{}, err
 	}
 	page := DocumentPage{Items: make([]Document, len(docs)), NextCursor: next}
 	for i, d := range docs {
 		page.Items[i] = toDocument(d)
 	}
-	return ListDocuments200JSONResponse(page), nil
+	return page, nil
 }
 
 func (s *server) CreateTextDocument(ctx context.Context, req CreateTextDocumentRequestObject) (CreateTextDocumentResponseObject, error) {
-	d, err := s.knowledge.CreateTextDocument(ctx, req.Id, req.Body.Title, req.Body.Text, deref(req.Body.Metadata))
+	d, err := s.knowledge.CreateTextDocument(ctx, req.Id, req.Body.Title, req.Body.Text, deref(req.Body.Metadata), knowledge.DocumentOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -117,11 +128,11 @@ func (s *server) CreateTextDocument(ctx context.Context, req CreateTextDocumentR
 // in api/openapi.yaml.
 func (s *server) UploadDocument(ctx context.Context, req UploadDocumentRequestObject) (UploadDocumentResponseObject, error) {
 	defer drainBody(ctx)
-	metadata, name, file, err := s.uploadParts(req.Body)
+	up, err := s.uploadParts(req.Body, false)
 	if err != nil {
 		return nil, err
 	}
-	d, err := s.knowledge.UploadDocument(ctx, req.Id, name, metadata, file)
+	d, err := s.knowledge.UploadDocument(ctx, req.Id, up.name, up.metadata, up.file, knowledge.DocumentOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -153,37 +164,65 @@ func (s *server) filePart(mr *multipart.Reader) (string, io.Reader, error) {
 	return p.FileName(), http.MaxBytesReader(nil, p, s.maxUpload), nil
 }
 
-// uploadParts reads the optional metadata part, a JSON object, and up to the part named file,
-// an upload, and returns its filename and its bytes capped at the upload limit.
-func (s *server) uploadParts(mr *multipart.Reader) (map[string]any, string, io.Reader, error) {
-	var metadata map[string]any
+// upload is a multipart Document upload: the file, and what came before it.
+type upload struct {
+	metadata   map[string]any
+	externalID *string
+	name       string
+	file       io.Reader
+}
+
+// uploadParts reads the optional metadata part, a JSON object, the optional external_id part when
+// withExternalID, and up to the part named file, an upload, and returns its filename and its bytes
+// capped at the upload limit.
+func (s *server) uploadParts(mr *multipart.Reader, withExternalID bool) (upload, error) {
+	var up upload
+	parts := "the parts are metadata (optional) and file"
+	if withExternalID {
+		parts = "the parts are metadata and external_id (both optional), then file"
+	}
 	for {
 		p, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
-			return nil, "", nil, fieldErrors{{Field: "file", Code: "required", Message: "send the file as a multipart part named file"}}
+			return upload{}, fieldErrors{{Field: "file", Code: "required", Message: "send the file as a multipart part named file"}}
 		}
 		if err != nil {
-			return nil, "", nil, requestError(err)
+			return upload{}, requestError(err)
 		}
-		switch p.FormName() {
-		case "file":
-			return metadata, p.FileName(), &lastPart{http.MaxBytesReader(nil, p, s.maxUpload), mr}, nil
-		case "metadata":
-			if metadata != nil {
-				return nil, "", nil, fieldErrors{{Field: "metadata", Code: "invalid", Message: "send one metadata part"}}
+		switch name := p.FormName(); {
+		case name == "file":
+			up.name, up.file = p.FileName(), &lastPart{http.MaxBytesReader(nil, p, s.maxUpload), mr}
+			return up, nil
+		case name == "metadata":
+			if up.metadata != nil {
+				return upload{}, fieldErrors{{Field: "metadata", Code: "invalid", Message: "send one metadata part"}}
 			}
 			raw, err := io.ReadAll(io.LimitReader(p, maxJSONBody))
 			if err != nil {
-				return nil, "", nil, requestError(err)
+				return upload{}, requestError(err)
 			}
-			if err := json.Unmarshal(raw, &metadata); err != nil || metadata == nil { // one object, nothing after it
-				return nil, "", nil, fieldErrors{{Field: "metadata", Code: "invalid_format", Message: "metadata must be a JSON object"}}
+			if err := json.Unmarshal(raw, &up.metadata); err != nil || up.metadata == nil { // one object, nothing after it
+				return upload{}, fieldErrors{{Field: "metadata", Code: "invalid_format", Message: "metadata must be a JSON object"}}
 			}
+		case name == "external_id" && withExternalID:
+			if up.externalID != nil {
+				return upload{}, fieldErrors{{Field: "external_id", Code: "invalid", Message: "send one external_id part"}}
+			}
+			raw, err := io.ReadAll(io.LimitReader(p, maxExternalIDBytes))
+			if err != nil {
+				return upload{}, requestError(err)
+			}
+			id := string(raw) // checked by the knowledge module, which says too_long past 255 characters
+			up.externalID = &id
 		default:
-			return nil, "", nil, fieldErrors{{Field: p.FormName(), Code: "unknown_field", Message: "the parts are metadata (optional) and file"}}
+			return upload{}, fieldErrors{{Field: name, Code: "unknown_field", Message: parts}}
 		}
 	}
 }
+
+// maxExternalIDBytes bounds reading an external_id part: past 255 characters of up to 4 bytes
+// it is too long anyway.
+const maxExternalIDBytes = 4*255 + 1
 
 // lastPart reads the file part and, at its end, makes sure no part follows: a metadata part
 // sent after the file would otherwise be dropped. The failure ends the file's read, so nothing
@@ -263,7 +302,7 @@ func (s *server) UpdateDocument(ctx context.Context, req UpdateDocumentRequestOb
 	if req.Body.Metadata != nil {
 		patch = *req.Body.Metadata
 	}
-	d, err := s.knowledge.UpdateDocument(ctx, req.Id, patch, req.Body.Enabled)
+	d, err := s.knowledge.UpdateDocument(ctx, knowledge.AnyKnowledgeBase, req.Id, patch, req.Body.Enabled, knowledge.DocumentOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +310,7 @@ func (s *server) UpdateDocument(ctx context.Context, req UpdateDocumentRequestOb
 }
 
 func (s *server) DeleteDocument(ctx context.Context, req DeleteDocumentRequestObject) (DeleteDocumentResponseObject, error) {
-	if err := s.knowledge.DeleteDocument(ctx, req.Id); err != nil {
+	if err := s.knowledge.DeleteDocument(ctx, knowledge.AnyKnowledgeBase, req.Id); err != nil {
 		return nil, err
 	}
 	return DeleteDocument204Response{}, nil
@@ -306,11 +345,15 @@ func (s *server) ListMetadataFields(ctx context.Context, req ListMetadataFieldsR
 	if err != nil {
 		return nil, err
 	}
+	return ListMetadataFields200JSONResponse(toMetadataFieldList(fs)), nil
+}
+
+func toMetadataFieldList(fs []knowledge.Field) MetadataFieldList {
 	out := MetadataFieldList{Items: make([]MetadataField, len(fs))}
 	for i, f := range fs {
 		out.Items[i] = toMetadataField(f)
 	}
-	return ListMetadataFields200JSONResponse(out), nil
+	return out
 }
 
 func (s *server) CreateMetadataField(ctx context.Context, req CreateMetadataFieldRequestObject) (CreateMetadataFieldResponseObject, error) {
@@ -355,19 +398,28 @@ func toMetadataField(f knowledge.Field) MetadataField {
 }
 
 func (s *server) ListChunks(ctx context.Context, req ListChunksRequestObject) (ListChunksResponseObject, error) {
-	limit := 100
-	if req.Params.Limit != nil {
-		limit = *req.Params.Limit
-	}
-	cs, next, err := s.knowledge.ListChunks(ctx, req.Id, req.Params.Cursor, limit)
+	page, err := s.chunkPage(ctx, knowledge.AnyKnowledgeBase, req.Id, req.Params)
 	if err != nil {
 		return nil, err
+	}
+	return ListChunks200JSONResponse(page), nil
+}
+
+// chunkPage lists a Document's Chunks, for the internal and the public API.
+func (s *server) chunkPage(ctx context.Context, kbID, id uuid.UUID, p ListChunksParams) (ChunkPage, error) {
+	limit := 100
+	if p.Limit != nil {
+		limit = *p.Limit
+	}
+	cs, next, err := s.knowledge.ListChunks(ctx, kbID, id, p.Cursor, limit)
+	if err != nil {
+		return ChunkPage{}, err
 	}
 	page := ChunkPage{Items: make([]Chunk, len(cs)), NextCursor: next}
 	for i, c := range cs {
 		page.Items[i] = toChunk(c)
 	}
-	return ListChunks200JSONResponse(page), nil
+	return page, nil
 }
 
 func toKnowledgeBase(kb knowledge.KnowledgeBase) KnowledgeBase {

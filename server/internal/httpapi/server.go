@@ -9,12 +9,15 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
+	"github.com/google/uuid"
 
+	"rag-assistant/server/internal/apikey"
 	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/chat"
@@ -30,6 +33,7 @@ const (
 type Deps struct {
 	Logger       *slog.Logger
 	Auth         *auth.Service
+	APIKeys      *apikey.Service
 	Providers    *provider.Service
 	Knowledge    *knowledge.Service
 	Apps         *apps.Service
@@ -51,7 +55,7 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 
-	s := &server{auth: d.Auth, providers: d.Providers, knowledge: d.Knowledge, apps: d.Apps, chat: d.Chat, cookieSecure: d.CookieSecure, maxUpload: d.MaxUploadBytes}
+	s := &server{auth: d.Auth, apiKeys: d.APIKeys, providers: d.Providers, knowledge: d.Knowledge, apps: d.Apps, chat: d.Chat, cookieSecure: d.CookieSecure, maxUpload: d.MaxUploadBytes}
 	strict := NewStrictHandlerWithOptions(s, []StrictMiddlewareFunc{withRequest}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 		ResponseErrorHandlerFunc: writeError,
@@ -60,7 +64,7 @@ func New(d Deps) (http.Handler, error) {
 		BaseRouter:       http.NewServeMux(),
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) { writeError(w, r, badRequest(err)) },
 	})
-	api, err := apiChain(spec, d.Auth.Authenticate, d.MaxUploadBytes, handlers)
+	api, err := apiChain(spec, d.Auth.Authenticate, d.APIKeys.Authenticate, d.MaxUploadBytes, handlers)
 	if err != nil {
 		return nil, err
 	}
@@ -73,15 +77,15 @@ func New(d Deps) (http.Handler, error) {
 }
 
 // apiChain puts the OpenAPI-driven links in front of the generated handlers, in
-// this order: route lookup (404/405), session check (401), body limit, validation (422).
+// this order: route lookup (404/405), session or API Key check (401/403), body limit, validation (422).
 // Authentication comes before validation so an anonymous caller learns nothing about the body.
-func apiChain(spec *openapi3.T, authenticate authenticateFunc, maxUpload int64, handlers http.Handler) (http.Handler, error) {
+func apiChain(spec *openapi3.T, authenticate authenticateFunc, authenticateKey authenticateKeyFunc, maxUpload int64, handlers http.Handler) (http.Handler, error) {
 	spec.Servers = nil
 	router, err := gorillamux.NewRouter(spec)
 	if err != nil {
 		return nil, fmt.Errorf("building openapi router: %w", err)
 	}
-	return chain(handlers, findRoute(router), requireSession(spec, authenticate), limitBody(maxUpload), validate), nil
+	return chain(handlers, findRoute(router), requireSession(spec, authenticate), requireAPIKey(authenticateKey), limitBody(maxUpload), validate), nil
 }
 
 // chain wraps h so that links[0] is the outermost.
@@ -94,6 +98,7 @@ func chain(h http.Handler, links ...func(http.Handler) http.Handler) http.Handle
 
 type server struct {
 	auth         *auth.Service
+	apiKeys      *apikey.Service
 	providers    *provider.Service
 	knowledge    *knowledge.Service
 	apps         *apps.Service
@@ -105,10 +110,11 @@ type server struct {
 var _ StrictServerInterface = (*server)(nil)
 
 type (
-	routeKey         struct{}
-	userKey          struct{}
-	requestKey       struct{}
-	authenticateFunc func(ctx context.Context, token string) (auth.User, error)
+	routeKey            struct{}
+	userKey             struct{}
+	requestKey          struct{}
+	authenticateFunc    func(ctx context.Context, token string) (auth.User, error)
+	authenticateKeyFunc func(ctx context.Context, secret string) (apikey.Scope, error)
 )
 
 type matchedRoute struct {
@@ -169,6 +175,37 @@ func requireSession(spec *openapi3.T, authenticate authenticateFunc) func(http.H
 	}
 }
 
+// scopeParams names, by an API Key's scope, the path parameter that must hold its id.
+var scopeParams = map[apikey.Kind]string{apikey.KnowledgeBase: "kb_id"}
+
+// requireAPIKey authenticates every operation the spec secures with apiKeyAuth (the /v1 API) by
+// its `Authorization: Bearer <secret>`, and refuses a key whose scope is not the one in the path.
+func requireAPIKey(authenticate authenticateKeyFunc) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m := routeFrom(r.Context())
+			if m.route.Operation.Security == nil || !slices.ContainsFunc(*m.route.Operation.Security, func(req openapi3.SecurityRequirement) bool { _, ok := req["apiKeyAuth"]; return ok }) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var secret string
+			if scheme, value, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "bearer") {
+				secret = strings.TrimSpace(value)
+			}
+			scope, err := authenticate(r.Context(), secret)
+			if err != nil {
+				writeError(w, r, err)
+				return
+			}
+			if id, err := uuid.Parse(m.params[scopeParams[scope.Kind]]); err != nil || id != scope.ID {
+				writeError(w, r, apikey.ErrWrongScope)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func currentUser(ctx context.Context) auth.User {
 	u, _ := ctx.Value(userKey{}).(auth.User)
 	return u
@@ -180,14 +217,14 @@ var (
 )
 
 // validate checks the request against its OpenAPI operation. Security is already
-// checked by requireSession, so the validator's own check is a no-op.
+// checked by requireSession and requireAPIKey, so the validator's own check is a no-op.
 // An upload body is streamed to disk by its handler, so the validator gets the request
 // without it: its security check would read any body into memory, even when excluded.
 func validate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m := routeFrom(r.Context())
 		req, opts := r, validateOpts
-		if isUpload(m.route.Operation) {
+		if isUpload(m.route.Operation, r) {
 			req, opts = r.WithContext(r.Context()), validateUploadOpts
 			req.Body = http.NoBody
 		}
@@ -201,8 +238,8 @@ func validate(next http.Handler) http.Handler {
 }
 
 // limitBody caps the request body at maxJSONBody, at the operation's `x-max-body-bytes`
-// when the spec sets one, or for an `x-upload-body` operation at maxUpload plus room for
-// the multipart framing (its handler caps the file itself at maxUpload).
+// when the spec sets one, or for a multipart body of an `x-upload-body` operation at maxUpload
+// plus room for the multipart framing (its handler caps the file itself at maxUpload).
 func limitBody(maxUpload int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +248,7 @@ func limitBody(maxUpload int64) func(http.Handler) http.Handler {
 			if v, ok := op.Extensions["x-max-body-bytes"].(float64); ok {
 				limit = int64(v)
 			}
-			if isUpload(op) {
+			if isUpload(op, r) {
 				limit = maxUpload + maxJSONBody
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -220,7 +257,11 @@ func limitBody(maxUpload int64) func(http.Handler) http.Handler {
 	}
 }
 
-func isUpload(op *openapi3.Operation) bool { return op.Extensions["x-upload-body"] == true }
+// isUpload reports whether r is a file upload: a multipart body of an `x-upload-body` operation
+// (which may also take JSON).
+func isUpload(op *openapi3.Operation, r *http.Request) bool {
+	return op.Extensions["x-upload-body"] == true && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/")
+}
 
 // withRequest puts the request in the handler's context, for responses that need it
 // (http.ServeContent reads Range and conditional headers).

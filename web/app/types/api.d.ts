@@ -734,6 +734,55 @@ export interface paths {
         patch: operations["updateChunk"];
         trace?: never;
     };
+    "/api/knowledge-bases/{id}/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the API Keys scoped to a Knowledge Base, oldest first
+         * @description Revoked keys stay listed, with `revoked_at` set. Secrets are never shown again, only `mask`.
+         */
+        get: operations["listKnowledgeBaseApiKeys"];
+        put?: never;
+        /**
+         * Create an API Key scoped to a Knowledge Base
+         * @description The answer holds the `secret` (`kb_live_…`), shown this once: only its hash is stored, so a
+         *     lost secret cannot be recovered (revoke the key and create another). The key can call only
+         *     the `/v1/knowledge-bases/{kb_id}/…` operations of this Knowledge Base. A blank `name` is 422
+         *     `name` `invalid_format`.
+         */
+        post: operations["createKnowledgeBaseApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/api-keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an API Key
+         * @description The key stops working at once (401 on its next call) and stays listed with `revoked_at`.
+         *     Revoking a revoked key is 204 too and keeps the first `revoked_at`; 404 only for an id that
+         *     names no key.
+         */
+        delete: operations["revokeApiKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apps": {
         parameters: {
             query?: never;
@@ -1044,6 +1093,177 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/knowledge-bases/{kb_id}/metadata-fields": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the Knowledge Base's Metadata Field schema
+         * @description Keys, labels, types, required flags and select options, oldest field first: the keys and
+         *     option keys are what `metadata` takes. System Fields (`title`, `filename`, `created_at`,
+         *     `updated_at`, `external_id`) are not listed; every Document has them, read-only, and
+         *     `v1ListDocuments` filters on them.
+         */
+        get: operations["v1ListMetadataFields"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge-bases/{kb_id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Documents, oldest first, with filters
+         * @description As the internal `listDocuments`; reconcile your system against it with `filter=external_id:eq:<id>`.
+         */
+        get: operations["v1ListDocuments"];
+        put?: never;
+        /**
+         * Create a Document from raw text (JSON) or a file (multipart)
+         * @description JSON: `title`, `text`, optional `metadata` and `external_id`. Multipart: optional parts
+         *     `metadata` (a JSON object) and `external_id`, then the part `file`, as the internal
+         *     `uploadDocument` takes it (same file types and limits). The Document is created `queued` and
+         *     indexed in the background (202): poll `v1GetDocument` until `ready` or `failed`.
+         *
+         *     `metadata` must hold a value for every required Metadata Field: unlike the internal API, the
+         *     public API never creates a `needs_metadata` Document. Every error comes in one 422, with
+         *     `field` `metadata.<key>`: `required`, `unknown_field`, `invalid_type`, `invalid_option`,
+         *     `invalid_date`, `too_long`.
+         *
+         *     Without `external_id`, content identical to a Document of the Knowledge Base that has no
+         *     External ID is 409 `duplicate` with `existing_id`. With one, identical content is allowed (two
+         *     records may carry the same attachment), and an `external_id` the Knowledge Base already has is
+         *     409 `external_id_taken` with `existing_id`: use `v1PutDocument` to update it.
+         */
+        post: operations["v1CreateDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge-bases/{kb_id}/documents-by-external-id/{external_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upsert the Document with this External ID
+         * @description The body is the whole new version: JSON `title`, `text`, optional `metadata`; or multipart
+         *     optional `metadata` then `file`. `metadata` replaces the Document's Metadata as a whole (a
+         *     field left out loses its value) and must hold every required value (422 as `v1CreateDocument`).
+         *     The answer says what happened:
+         *     - 201: no Document had this External ID; it is created `queued` (`unchanged` false).
+         *     - 202: the content changed (other text or file bytes, or the Document had `failed`); it is
+         *       queued and indexed again. An indexing or transcription of the previous version still running
+         *       is cancelled, so the newest version is what ends up indexed.
+         *     - 200 with `unchanged` false: only the Metadata or title (file name) changed; the vectors' payload
+         *       is updated without re-embedding.
+         *     - 200 with `unchanged` true: nothing changed and nothing is done.
+         *     Content identical to another Document is allowed, since this one has an External ID.
+         *     Concurrent upserts of one External ID make one Document: the one that comes second is an
+         *     update of the first's (200 or 202), and one racing a delete creates it again. Only when
+         *     concurrent requests keep creating and deleting it is the answer 409 `version_conflict`; send
+         *     the version again.
+         */
+        put: operations["v1PutDocument"];
+        post?: never;
+        /**
+         * Delete the Document with this External ID
+         * @description As `v1DeleteDocument`. 404 when no Document of the Knowledge Base has it.
+         */
+        delete: operations["v1DeleteDocumentByExternalId"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge-bases/{kb_id}/documents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a Document with its status, error, Chunk count, Metadata and content hash
+         * @description 404 when it is not a Document of this Knowledge Base.
+         */
+        get: operations["v1GetDocument"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a Document
+         * @description As the internal `deleteDocument`.
+         */
+        delete: operations["v1DeleteDocument"];
+        options?: never;
+        head?: never;
+        /**
+         * Merge-patch a Document's Metadata, or enable or disable it
+         * @description As the internal `updateDocument` (`null` removes a value, keys not sent are left alone,
+         *     `enabled` takes it out of answers or puts it back, nothing is re-embedded), except that the
+         *     Metadata it leaves must still hold every required value: removing one is 422 `metadata.<key>`
+         *     `required`, since the public API never makes a `needs_metadata` Document.
+         */
+        patch: operations["v1UpdateDocument"];
+        trace?: never;
+    };
+    "/v1/knowledge-bases/{kb_id}/documents/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace a Document's content
+         * @description JSON `text` with an optional new `title` (absent keeps it), or multipart `file` (its name
+         *     becomes the title). The Metadata stays. Different content is queued and indexed again (202),
+         *     cancelling an indexing of the previous version still running; the same content is 200 with
+         *     `unchanged` true (or `unchanged` false when only the title changed). For a Document without
+         *     External ID, content identical to another such Document is 409 `duplicate` with `existing_id`.
+         */
+        put: operations["v1ReplaceDocumentContent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge-bases/{kb_id}/documents/{id}/chunks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a Document's Chunks in text order (read-only) */
+        get: operations["v1ListChunks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1231,7 +1451,9 @@ export interface components {
                 /**
                  * @description Stable machine code: unauthenticated, forbidden, invalid_credentials, already_set_up,
                  *     email_taken, last_admin, not_invited, invite_invalid, invite_used, invite_expired,
-                 *     name_taken, duplicate, in_use, not_indexed (409: a Document's Chunks can be edited only while it
+                 *     name_taken, duplicate, external_id_taken (409: the Knowledge Base already has a Document with this
+                 *     External ID), version_conflict (409: concurrent requests kept creating and deleting the Document with
+                 *     this External ID; send the version again), in_use, not_indexed (409: a Document's Chunks can be edited only while it
                  *     is ready, needs_metadata or disabled), reindex_in_progress (409: the Knowledge Base's embedding Model is
                  *     already being changed), upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
                  *     audio_too_large (413: audio over its speech-to-text Model's max file size), internal,
@@ -1242,7 +1464,7 @@ export interface components {
                 request_id: string;
                 /**
                  * Format: uuid
-                 * @description Set on 409 duplicates.
+                 * @description Set on 409 `duplicate` and `external_id_taken`.
                  */
                 existing_id?: string;
                 /** @description Set on 409 `in_use`. It can be empty when the database refused the delete before the list could name the user. */
@@ -1997,6 +2219,75 @@ export interface components {
             created_at: string;
             messages: components["schemas"]["Message"][];
         };
+        /**
+         * @description What an API Key may use; `scope_id` names it. knowledge_base keys call `/v1/knowledge-bases/{scope_id}/…`.
+         * @enum {string}
+         */
+        ApiKeyScope: "knowledge_base";
+        ApiKey: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            scope: components["schemas"]["ApiKeyScope"];
+            /**
+             * Format: uuid
+             * @description The Knowledge Base the key is scoped to.
+             */
+            scope_id: string;
+            /**
+             * @description The secret's prefix and last 4 characters, to tell keys apart.
+             * @example kb_live_…7QZK
+             */
+            mask: string;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the key was revoked; null while it works.
+             */
+            revoked_at: string | null;
+        };
+        ApiKeyList: {
+            items: components["schemas"]["ApiKey"][];
+        };
+        NewApiKey: {
+            /** @description Trimmed; what the key is for, e.g. the integration's name. */
+            name: string;
+        };
+        CreatedApiKey: {
+            api_key: components["schemas"]["ApiKey"];
+            /**
+             * @description Shown once, here: only its hash is stored. Send it as `Authorization: Bearer <secret>`.
+             *     Starts with `kb_live_`.
+             * @example kb_live_K3T5VXQ2N7HB4WQZ6R1MJP7QZK
+             */
+            secret: string;
+        };
+        NewApiDocument: {
+            title: string;
+            text: string;
+            metadata?: components["schemas"]["Metadata"];
+            external_id?: components["schemas"]["ExternalId"];
+        };
+        /**
+         * @description Your system's identifier for the Document, unique within the Knowledge Base; kept exactly as
+         *     sent (not trimmed). Blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
+         */
+        ExternalId: string;
+        DocumentVersion: {
+            title: string;
+            text: string;
+            metadata?: components["schemas"]["Metadata"];
+        };
+        ContentReplacement: {
+            /** @description Absent keeps the title. */
+            title?: string;
+            text: string;
+        };
+        UpsertedDocument: components["schemas"]["Document"] & {
+            /** @description True when the request changed nothing (200). */
+            unchanged: boolean;
+        };
         ValidationErrors: {
             errors: components["schemas"]["FieldError"][];
         };
@@ -2036,8 +2327,50 @@ export interface components {
     };
     parameters: {
         Id: string;
+        /** @description The Knowledge Base the API Key is scoped to. */
+        KbId: string;
+        /**
+         * @description The Document's External ID, URL-encoded (`/` as `%2F`). Decoded, it is checked as
+         *     `ExternalId`: blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
+         */
+        ExternalIdPath: string;
         /** @description A Metadata Field's key. */
         FieldKey: string;
+        DocumentStatusFilter: components["schemas"]["DocumentStatus"];
+        /**
+         * @description Repeat for several conditions, which must all hold: `?filter=type:eq:supply&filter=signed_at:gte:2024-01-01`.
+         *     Each is `<key>:<op>:<value>`; the value is everything after the second colon (URL-encode it).
+         *     `key` is a Metadata Field key or a System Field key (`title`, `filename`, `created_at`,
+         *     `updated_at`, `external_id`). Operators by type:
+         *     - text, and the System Fields title, filename, external_id: `eq` (exact) and `contains`
+         *       (case-insensitive substring);
+         *     - number: `eq`, `gt`, `gte`, `lt`, `lte`;
+         *     - date, and the System Fields created_at, updated_at (compared by their day in `tz`): `eq`, `gt`,
+         *       `gte`, `lt`, `lte`, with a `YYYY-MM-DD` value;
+         *     - select: `eq` with an option key;
+         *     - multi_select: `eq` with an option key, true when the option is among the values;
+         *     - boolean: `eq` with `true` or `false`.
+         *     A Document without a value for the key never matches. An unknown key is 422 `filter`
+         *     `unknown_field`; an operator the type lacks, or a value that is not an option, is
+         *     `invalid_option`; a value of the wrong type is `invalid_type` (`invalid_date` for dates);
+         *     a condition without two colons is `invalid_format`. At most 20 conditions. Values are trimmed.
+         */
+        DocumentFilter: string[];
+        /**
+         * @description Search: a case-insensitive substring of the title, the filename or any text Metadata value.
+         *     Trimmed; blank searches nothing. Combined with `status` and `filter`.
+         */
+        DocumentSearch: string;
+        /**
+         * @description The IANA time zone (e.g. `Europe/Moscow`) whose calendar days the `created_at` and `updated_at`
+         *     filters compare; UTC when absent. Any other name is 422 `tz` `invalid_option`.
+         */
+        DocumentTz: string;
+        /** @description The `next_cursor` of the previous page. */
+        DocumentCursor: string;
+        /** @description The `next_cursor` of the previous page. */
+        ChunkCursor: number;
+        ChunkLimit: number;
         /** @description The `next_cursor` of the previous page, passed back unchanged (an opaque string). Any other value is 422 `invalid_format` on `cursor`. */
         PageCursor: string;
         Limit: number;
@@ -2862,7 +3195,7 @@ export interface operations {
     listDocuments: {
         parameters: {
             query?: {
-                status?: components["schemas"]["DocumentStatus"];
+                status?: components["parameters"]["DocumentStatusFilter"];
                 /**
                  * @description Repeat for several conditions, which must all hold: `?filter=type:eq:supply&filter=signed_at:gte:2024-01-01`.
                  *     Each is `<key>:<op>:<value>`; the value is everything after the second colon (URL-encode it).
@@ -2881,20 +3214,20 @@ export interface operations {
                  *     `invalid_option`; a value of the wrong type is `invalid_type` (`invalid_date` for dates);
                  *     a condition without two colons is `invalid_format`. At most 20 conditions. Values are trimmed.
                  */
-                filter?: string[];
+                filter?: components["parameters"]["DocumentFilter"];
                 /**
                  * @description Search: a case-insensitive substring of the title, the filename or any text Metadata value.
                  *     Trimmed; blank searches nothing. Combined with `status` and `filter`.
                  */
-                q?: string;
+                q?: components["parameters"]["DocumentSearch"];
                 /**
                  * @description The IANA time zone (e.g. `Europe/Moscow`) whose calendar days the `created_at` and `updated_at`
                  *     filters compare; UTC when absent. Any other name is 422 `tz` `invalid_option`.
                  */
-                tz?: string;
+                tz?: components["parameters"]["DocumentTz"];
                 /** @description The `next_cursor` of the previous page. */
-                cursor?: string;
-                limit?: number;
+                cursor?: components["parameters"]["DocumentCursor"];
+                limit?: components["parameters"]["Limit"];
             };
             header?: never;
             path: {
@@ -3141,8 +3474,8 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description The `next_cursor` of the previous page. */
-                cursor?: number;
-                limit?: number;
+                cursor?: components["parameters"]["ChunkCursor"];
+                limit?: components["parameters"]["ChunkLimit"];
             };
             header?: never;
             path: {
@@ -3194,6 +3527,81 @@ export interface operations {
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
             422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    listKnowledgeBaseApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every API Key of the Knowledge Base */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyList"];
+                };
+            };
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    createKnowledgeBaseApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewApiKey"];
+            };
+        };
+        responses: {
+            /** @description The new key with its secret */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedApiKey"];
+                };
+            };
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    revokeApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };
@@ -3574,6 +3982,398 @@ export interface operations {
                 };
             };
             404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1ListMetadataFields: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every Metadata Field */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataFieldList"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1ListDocuments: {
+        parameters: {
+            query?: {
+                status?: components["parameters"]["DocumentStatusFilter"];
+                /**
+                 * @description Repeat for several conditions, which must all hold: `?filter=type:eq:supply&filter=signed_at:gte:2024-01-01`.
+                 *     Each is `<key>:<op>:<value>`; the value is everything after the second colon (URL-encode it).
+                 *     `key` is a Metadata Field key or a System Field key (`title`, `filename`, `created_at`,
+                 *     `updated_at`, `external_id`). Operators by type:
+                 *     - text, and the System Fields title, filename, external_id: `eq` (exact) and `contains`
+                 *       (case-insensitive substring);
+                 *     - number: `eq`, `gt`, `gte`, `lt`, `lte`;
+                 *     - date, and the System Fields created_at, updated_at (compared by their day in `tz`): `eq`, `gt`,
+                 *       `gte`, `lt`, `lte`, with a `YYYY-MM-DD` value;
+                 *     - select: `eq` with an option key;
+                 *     - multi_select: `eq` with an option key, true when the option is among the values;
+                 *     - boolean: `eq` with `true` or `false`.
+                 *     A Document without a value for the key never matches. An unknown key is 422 `filter`
+                 *     `unknown_field`; an operator the type lacks, or a value that is not an option, is
+                 *     `invalid_option`; a value of the wrong type is `invalid_type` (`invalid_date` for dates);
+                 *     a condition without two colons is `invalid_format`. At most 20 conditions. Values are trimmed.
+                 */
+                filter?: components["parameters"]["DocumentFilter"];
+                /**
+                 * @description Search: a case-insensitive substring of the title, the filename or any text Metadata value.
+                 *     Trimmed; blank searches nothing. Combined with `status` and `filter`.
+                 */
+                q?: components["parameters"]["DocumentSearch"];
+                /**
+                 * @description The IANA time zone (e.g. `Europe/Moscow`) whose calendar days the `created_at` and `updated_at`
+                 *     filters compare; UTC when absent. Any other name is 422 `tz` `invalid_option`.
+                 */
+                tz?: components["parameters"]["DocumentTz"];
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: components["parameters"]["DocumentCursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Documents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentPage"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1CreateDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewApiDocument"];
+                "multipart/form-data": {
+                    /** @description A JSON object, as `NewApiDocument.metadata`; send it before `file`. */
+                    metadata?: string;
+                    /** @description As `NewApiDocument.external_id`; send it before `file`. */
+                    external_id?: string;
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Document created and queued for indexing */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1PutDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                /**
+                 * @description The Document's External ID, URL-encoded (`/` as `%2F`). Decoded, it is checked as
+                 *     `ExternalId`: blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
+                 */
+                external_id: components["parameters"]["ExternalIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentVersion"];
+                "multipart/form-data": {
+                    /** @description A JSON object, as `DocumentVersion.metadata`; send it before `file`. */
+                    metadata?: string;
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Only Metadata or the title changed, or nothing (`unchanged`) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpsertedDocument"];
+                };
+            };
+            /** @description Created and queued for indexing */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpsertedDocument"];
+                };
+            };
+            /** @description The content changed; queued for indexing again */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpsertedDocument"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1DeleteDocumentByExternalId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                /**
+                 * @description The Document's External ID, URL-encoded (`/` as `%2F`). Decoded, it is checked as
+                 *     `ExternalId`: blank is 422 `external_id` `invalid_format`, over 255 characters `too_long`.
+                 */
+                external_id: components["parameters"]["ExternalIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1GetDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1DeleteDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1UpdateDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentPatch"];
+            };
+        };
+        responses: {
+            /** @description The updated Document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1ReplaceDocumentContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContentReplacement"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The same content (`unchanged`), or only a new title */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpsertedDocument"];
+                };
+            };
+            /** @description The content changed; queued for indexing again */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpsertedDocument"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
+            default: components["responses"]["Error"];
+        };
+    };
+    v1ListChunks: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: components["parameters"]["ChunkCursor"];
+                limit?: components["parameters"]["ChunkLimit"];
+            };
+            header?: never;
+            path: {
+                /** @description The Knowledge Base the API Key is scoped to. */
+                kb_id: components["parameters"]["KbId"];
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of Chunks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChunkPage"];
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["ValidationFailed"];
             default: components["responses"]["Error"];
         };
     };

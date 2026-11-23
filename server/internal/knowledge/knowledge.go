@@ -4,6 +4,7 @@
 package knowledge
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -11,13 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // tz names for the Document list, whatever the host has
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -450,11 +451,39 @@ type documentRow struct {
 	ChunkCount  int64     `db:"chunk_count"`
 }
 
+// DocumentOptions are what the public API adds to writing a Document.
+type DocumentOptions struct {
+	ExternalID *string
+	// Complete refuses Metadata without a value for every required field (422 required), where
+	// the Document would otherwise be needs_metadata: the public API never makes one.
+	Complete bool
+}
+
+// AnyKnowledgeBase, passed as the kbID of an operation on a Document, reaches the Document in
+// whichever Knowledge Base it is (the internal API). Any other kbID is a scope: a Document of
+// another Knowledge Base is ErrNotFound (the public API).
+var AnyKnowledgeBase = uuid.Nil
+
+// checkExternalID checks an External ID as given, never trimmed: an outside system's own key.
+func checkExternalID(id *string) []FieldError {
+	switch {
+	case id == nil:
+		return nil
+	case strings.TrimSpace(*id) == "":
+		return []FieldError{{"external_id", "invalid_format", "external_id must not be blank"}}
+	case utf8.RuneCountInString(*id) > maxExternalID:
+		return []FieldError{{"external_id", "too_long", fmt.Sprintf("external_id is at most %d characters", maxExternalID)}}
+	}
+	return nil
+}
+
+const maxExternalID = 255
+
 // CreateTextDocument stores a raw-text Document with its Metadata, and enqueues its indexing in
 // the same transaction; without a required value it is needs_metadata and waits.
-func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title, text string, metadata map[string]any) (Document, error) {
+func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title, text string, metadata map[string]any, opts DocumentOptions) (Document, error) {
 	title = strings.TrimSpace(title)
-	var fields []FieldError
+	fields := checkExternalID(opts.ExternalID)
 	if title == "" {
 		fields = append(fields, FieldError{"title", "required", "title must not be blank"})
 	}
@@ -465,69 +494,86 @@ func (s *Service) CreateTextDocument(ctx context.Context, kbID uuid.UUID, title,
 	if err != nil {
 		return Document{}, err
 	}
-	if _, errs := checkMetadata(schema, metadata); len(fields)+len(errs) > 0 {
+	if _, errs := checkDocumentMetadata(schema, metadata, opts.Complete); len(fields)+len(errs) > 0 {
 		return Document{}, ValidationError{append(fields, errs...)}
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Document{}, fmt.Errorf("generating the document id: %w", err)
 	}
-	if err := s.insertDocument(ctx, db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text)}, metadata, false); err != nil {
+	p := db.CreateDocumentParams{ID: id, KbID: kbID, Title: title, Text: text, ContentHash: sha256Sum(text), ExternalID: opts.ExternalID}
+	if err := s.insertDocument(ctx, p, metadata, false, opts.Complete); err != nil {
 		return Document{}, err
 	}
 	return s.GetDocument(ctx, id)
 }
 
-// insertDocument creates a Document with metadata, checked against the schema it commits
-// under, and enqueues its next job in one transaction: transcription for audio, else indexing,
-// or none when a required value is missing (it is needs_metadata). A Document with the same
-// content in the Knowledge Base makes it ErrDuplicate; the unique index decides, so of two
-// concurrent identical uploads exactly one wins.
-func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams, metadata map[string]any, audio bool) error {
+// insertDocument creates a Document as insertTx does. A Document with the same content in the
+// Knowledge Base makes it ErrDuplicate, and one with the same External ID ErrExternalIDTaken; the
+// unique indexes decide, so of two concurrent identical uploads exactly one wins.
+func (s *Service) insertDocument(ctx context.Context, p db.CreateDocumentParams, metadata map[string]any, audio, requireComplete bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		q := s.q.WithTx(tx)
-		fields, err := lockedFields(ctx, q, p.KbID)
-		if err != nil {
+		inserted, err := s.insertTx(ctx, tx, p, metadata, audio, requireComplete)
+		if err != nil || inserted {
 			return err
 		}
-		clean, errs := checkMetadata(fields, metadata)
-		if len(errs) > 0 {
-			return ValidationError{errs}
-		}
-		maps.DeleteFunc(clean, func(_ string, v any) bool { return v == nil })
-		if p.Metadata, err = json.Marshal(clean); err != nil {
-			return err
-		}
-		var job river.JobArgs
-		switch p.Status = "queued"; {
-		case audio: // transcribed first either way; the index job holds it back
-			job = TranscribeDocumentArgs{p.ID}
-		case complete(fields, clean):
-			job = IndexDocumentArgs{p.ID}
-		default:
-			p.Status = "needs_metadata"
-		}
-		_, err = q.CreateDocument(ctx, p)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			existing, err := q.GetDocumentByContentHash(ctx, db.GetDocumentByContentHashParams{KbID: p.KbID, ContentHash: p.ContentHash})
+		q := s.q.WithTx(tx) // the conflicting row has committed: CreateDocument waited for it
+		if p.ExternalID != nil {
+			existing, err := q.GetDocumentByExternalID(ctx, db.GetDocumentByExternalIDParams{KbID: p.KbID, ExternalID: p.ExternalID})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("loading the duplicate: %w", err)
+				return fmt.Errorf("loading the document with the external id: %w", err)
 			}
-			return ErrDuplicate{existing}
-		case isViolation(err, "23503"):
-			return ErrNotFound
-		case err != nil:
-			return fmt.Errorf("creating document: %w", err)
+			return ErrExternalIDTaken{existing}
 		}
-		if job == nil {
-			return nil
+		existing, err := q.GetDocumentByContentHash(ctx, db.GetDocumentByContentHashParams{KbID: p.KbID, ContentHash: p.ContentHash})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("loading the duplicate: %w", err)
 		}
-		if _, err := s.queue.InsertTx(ctx, tx, job, nil); err != nil {
-			return fmt.Errorf("enqueueing %s: %w", job.Kind(), err)
-		}
-		return nil
+		return ErrDuplicate{existing}
 	})
+}
+
+// insertTx creates, in tx, a Document with metadata, checked against the schema it commits under,
+// and enqueues its next job: transcription for audio, else indexing, or none when a required value
+// is missing (it is needs_metadata). false when a unique index refused it (see CreateDocument).
+// requireComplete: see DocumentOptions.Complete.
+func (s *Service) insertTx(ctx context.Context, tx pgx.Tx, p db.CreateDocumentParams, metadata map[string]any, audio, requireComplete bool) (bool, error) {
+	q := s.q.WithTx(tx)
+	fields, err := lockedFields(ctx, q, p.KbID)
+	if err != nil {
+		return false, err
+	}
+	clean, errs := checkDocumentMetadata(fields, metadata, requireComplete)
+	if len(errs) > 0 {
+		return false, ValidationError{errs}
+	}
+	if p.Metadata, err = json.Marshal(clean); err != nil {
+		return false, err
+	}
+	var job river.JobArgs
+	switch p.Status = "queued"; {
+	case audio: // transcribed first either way; the index job holds it back
+		job = TranscribeDocumentArgs{p.ID}
+	case complete(fields, clean):
+		job = IndexDocumentArgs{p.ID}
+	default:
+		p.Status = "needs_metadata"
+	}
+	_, err = q.CreateDocument(ctx, p)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case isViolation(err, "23503"):
+		return false, ErrNotFound
+	case err != nil:
+		return false, fmt.Errorf("creating document: %w", err)
+	}
+	if job != nil {
+		if _, err := s.queue.InsertTx(ctx, tx, job, nil); err != nil {
+			return false, fmt.Errorf("enqueueing %s: %w", job.Kind(), err)
+		}
+	}
+	return true, nil
 }
 
 func (s *Service) GetDocument(ctx context.Context, id uuid.UUID) (Document, error) {
@@ -542,9 +588,9 @@ func (s *Service) GetDocument(ctx context.Context, id uuid.UUID) (Document, erro
 }
 
 // ListChunks returns up to limit Chunks (clamped to 1..500) after the position cursor, in
-// text order, and the cursor of the next page.
-func (s *Service) ListChunks(ctx context.Context, documentID uuid.UUID, cursor *int, limit int) ([]Chunk, *int, error) {
-	if _, err := s.GetDocument(ctx, documentID); err != nil {
+// text order, and the cursor of the next page. kbID: see AnyKnowledgeBase.
+func (s *Service) ListChunks(ctx context.Context, kbID, documentID uuid.UUID, cursor *int, limit int) ([]Chunk, *int, error) {
+	if _, err := s.DocumentOf(ctx, kbID, documentID); err != nil {
 		return nil, nil, err
 	}
 	limit = min(max(limit, 1), 500)
@@ -796,27 +842,44 @@ func (e errPermanent) Error() string { return e.reason }
 // on the job's last attempt, it marks the Document failed with a reason and cancels the
 // job; other failures are returned so River retries them.
 func (s *Service) IndexDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
-	var kbID uuid.UUID // known once indexing started
-	err := s.index(ctx, id, &kbID, lastAttempt)
-	return s.settle(ctx, id, kbID, err, lastAttempt, "indexing took too long and was stopped")
+	var on started // known once indexing started
+	err := s.index(ctx, id, &on, lastAttempt)
+	return s.settle(ctx, id, on, err, lastAttempt, "indexing took too long and was stopped")
+}
+
+// started is what a job started working on: the Document's Knowledge Base and the content hash
+// of its version then. Zero when the job never started on it.
+type started struct {
+	kbID  uuid.UUID
+	hash  []byte
+	wrote bool // it began writing vectors
 }
 
 // TranscribeDocument is the work of a TranscribeDocumentArgs job. A failure is settled as
 // IndexDocument settles one, except that running out of time is final: a recording that took
 // the whole timeout would take it again.
 func (s *Service) TranscribeDocument(ctx context.Context, id uuid.UUID, lastAttempt bool) error {
-	var kbID uuid.UUID // known once transcription started
-	err := s.transcribe(ctx, id, &kbID)
+	var on started // known once transcription started
+	err := s.transcribe(ctx, id, &on)
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
-	return s.settle(ctx, id, kbID, err, lastAttempt || timedOut, "transcribing the audio did not finish in time and was stopped")
+	return s.settle(ctx, id, on, err, lastAttempt || timedOut, "transcribing the audio did not finish in time and was stopped")
 }
 
-// settle decides what a job's err means for the Document id of Knowledge Base kbID
-// (uuid.Nil when the job never started on it). timeoutReason is the job's failure reason when
-// its time ran out.
-func (s *Service) settle(ctx context.Context, id, kbID uuid.UUID, err error, lastAttempt bool, timeoutReason string) error {
+// settle decides what a job's err means for the Document id, of the version the job started on.
+// A failure fails only that version: a job of a version replaced since leaves the new one alone.
+// timeoutReason is the job's failure reason when its time ran out.
+func (s *Service) settle(ctx context.Context, id uuid.UUID, on started, err error, lastAttempt bool, timeoutReason string) error {
 	if err == nil {
 		return nil
+	}
+	if on.wrote {
+		// Stopped mid-write, perhaps cancelled by a new version: see reindexIfReplaced.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		rerr := pgx.BeginFunc(rctx, s.pool, func(tx pgx.Tx) error { return s.reindexIfReplaced(rctx, tx, id, on.hash) })
+		if rerr != nil {
+			return errors.Join(err, rerr)
+		}
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		// The worker is shutting down: work the job again at the next start, without using up an attempt.
@@ -835,18 +898,23 @@ func (s *Service) settle(ctx context.Context, id, kbID uuid.UUID, err error, las
 	defer cancel()
 	// A failed Document keeps no Chunks, as some may have been stored without their vectors,
 	// and no Images.
+	var superseded bool
 	ferr := pgx.BeginFunc(fctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		if err := q.FinishIndexing(fctx, db.FinishIndexingParams{ID: id, Status: "failed", Error: &reason}); err != nil {
+		n, err := q.FinishIndexing(fctx, db.FinishIndexingParams{ID: id, Status: "failed", Error: &reason, ContentHash: on.hash})
+		if err != nil {
 			return err
+		}
+		if superseded = n == 0; superseded {
+			return nil // deleted, or replaced by a version its own job indexes
 		}
 		if err := q.DeleteDocumentImages(fctx, id); err != nil {
 			return err
 		}
 		return q.DeleteChunksFrom(fctx, db.DeleteChunksFromParams{DocumentID: id, Position: 0})
 	})
-	if ferr == nil && kbID != uuid.Nil {
-		ferr = s.removeImages(kbID, id)
+	if ferr == nil && !superseded && on.kbID != uuid.Nil {
+		ferr = s.removeImages(on.kbID, id)
 	}
 	if ferr != nil {
 		return errors.Join(err, ferr)
@@ -917,7 +985,7 @@ func (s *Service) startIndexing(ctx context.Context, id uuid.UUID) (doc db.Start
 }
 
 // index indexes the Document id, setting *kbID to its Knowledge Base once it has started.
-func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, lastAttempt bool) (err error) {
+func (s *Service) index(ctx context.Context, id uuid.UUID, on *started, lastAttempt bool) (err error) {
 	doc, err := s.startIndexing(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) || err == nil && doc.Status == "needs_metadata" {
 		return nil // deleted since the job was enqueued, or it waits for required Metadata
@@ -925,12 +993,12 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, last
 	if err != nil {
 		return fmt.Errorf("starting indexing: %w", err)
 	}
-	*kbID = doc.KbID
+	*on = started{kbID: doc.KbID, hash: doc.ContentHash}
 	text := extract.Disarm(doc.Text) // raw text or a Transcript: a typed marker is not an Image
 	var images []extract.Image
 	extracted := doc.FileName != nil && !provider.IsAudio(*doc.FileName)
 	if extracted {
-		res, err := s.extract(ctx, doc.KbID, id, *doc.FileName)
+		res, err := s.extract(ctx, s.originalPath(doc.KbID, id, doc.Original), *doc.FileName)
 		if err != nil {
 			return err
 		}
@@ -982,6 +1050,13 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, last
 	points := make([]vector.Point, len(chunks))
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
+		// A new version replaced the content meanwhile, and its own job indexes it: this one's
+		// Chunks are stale. (Replacing cancels this job too; this catches it before it notices.)
+		if cur, err := q.LockDocumentContent(ctx, id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("checking the document's content: %w", err)
+		} else if err == nil && !bytes.Equal(cur.ContentHash, doc.ContentHash) {
+			return errSuperseded
+		}
 		if extracted {
 			if err := q.SetDocumentText(ctx, db.SetDocumentTextParams{ID: id, Text: text}); err != nil {
 				return fmt.Errorf("storing the extracted text: %w", err)
@@ -1004,8 +1079,8 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, last
 		}
 		return q.DeleteChunksFrom(ctx, db.DeleteChunksFromParams{DocumentID: id, Position: int32(len(chunks))})
 	})
-	if isViolation(err, "23503") {
-		return nil // the Document, or its Knowledge Base, was deleted mid-way: the deferred cleanup runs
+	if isViolation(err, "23503") || errors.Is(err, errSuperseded) {
+		return nil // the Document, or its Knowledge Base, was deleted mid-way (the deferred cleanup runs), or replaced
 	}
 	if err != nil {
 		return err
@@ -1032,6 +1107,7 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, last
 		points[i].Enabled = points[i].Enabled && cur.Enabled
 		keep[i] = points[i].ChunkID
 	}
+	on.wrote = true
 	err = s.eachCollection(ctx, doc.KbID, lastAttempt, func(col vector.Collection, modelID uuid.UUID) error {
 		v, ok := vecs[modelID]
 		if !ok {
@@ -1055,14 +1131,42 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, kbID *uuid.UUID, last
 	if err != nil {
 		return err
 	}
-	return s.finishIndexed(ctx, doc.KbID, id, cur.Metadata, cur.Enabled)
+	// A version that replaced the content after the check above may already be indexed, and these
+	// vectors then overwrote some of its own: finishing sees the new content and indexes it again.
+	return s.finishIndexed(ctx, doc.KbID, id, doc.ContentHash, cur.Metadata, cur.Enabled)
 }
+
+// reindexIfReplaced indexes the Document once more, in tx, if its content is no longer hash: a job
+// that wrote vectors of that version may have written them over the new version's, whose own job
+// may be done already. Indexing again after those writes leaves the vectors matching Postgres.
+// The row stays locked until tx ends, so a version replacing it meanwhile either comes first, and
+// is the one indexed, or comes after and cancels this job with the others.
+func (s *Service) reindexIfReplaced(ctx context.Context, tx pgx.Tx, id uuid.UUID, hash []byte) error {
+	cur, err := s.q.WithTx(tx).LockDocumentContent(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && bytes.Equal(cur.ContentHash, hash) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking the document's content: %w", err)
+	}
+	if cur.NoText && cur.FileName != nil && provider.IsAudio(*cur.FileName) {
+		return nil // audio not transcribed yet: the job after its transcription indexes it
+	}
+	if _, err := s.queue.InsertTx(ctx, tx, IndexDocumentArgs{id}, nil); err != nil {
+		return fmt.Errorf("enqueueing indexing: %w", err)
+	}
+	return nil
+}
+
+// errSuperseded stops an index job whose Document got new content: the new version's job indexes it.
+var errSuperseded = errors.New("the document's content was replaced")
 
 // finishIndexed makes the indexed Document ready, or needs_metadata when a required field was
 // added meanwhile, under the schema lock. If its Metadata or enabled changed since its vectors
 // were written with indexed and enabled, a payload sync follows: a sync that ran meanwhile may
-// have been overwritten.
-func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, indexed []byte, enabled bool) error {
+// have been overwritten. If its content is no longer contentHash, the vectors just written may
+// have overwritten the new version's (see reindexIfReplaced).
+func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, contentHash, indexed []byte, enabled bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		if _, err := lockedFields(ctx, q, kbID); errors.Is(err, ErrNotFound) {
@@ -1070,9 +1174,9 @@ func (s *Service) finishIndexed(ctx context.Context, kbID, id uuid.UUID, indexed
 		} else if err != nil {
 			return err
 		}
-		r, err := q.FinishIndexed(ctx, db.FinishIndexedParams{ID: id, IndexedMetadata: indexed, IndexedEnabled: enabled})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // deleted, or failed by the interrupted-work sweep
+		r, err := q.FinishIndexed(ctx, db.FinishIndexedParams{ID: id, ContentHash: contentHash, IndexedMetadata: indexed, IndexedEnabled: enabled})
+		if errors.Is(err, pgx.ErrNoRows) { // deleted, failed by the interrupted-work sweep, or replaced
+			return s.reindexIfReplaced(ctx, tx, id, contentHash)
 		}
 		if err != nil {
 			return fmt.Errorf("finishing indexing: %w", err)

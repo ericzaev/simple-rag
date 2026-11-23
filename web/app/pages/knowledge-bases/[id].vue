@@ -54,14 +54,14 @@ const onSettings = computed(() => route.name === 'knowledge-bases-id-settings')
 const subTab = computed(() => ({
   'knowledge-bases-id-settings': t('knowledgeBases.tabs.settings'),
   'knowledge-bases-id-metadata-fields': t('knowledgeBases.tabs.metadataFields'),
+  'knowledge-bases-id-api-keys': t('knowledgeBases.tabs.apiKeys'),
 } as Record<string, string>)[String(route.name)])
 
-// The other tabs arrive with their tickets.
 const tabs = computed(() => [
   { label: t('knowledgeBases.tabs.documents'), to: `/knowledge-bases/${id}` },
   { label: t('knowledgeBases.tabs.metadataFields'), to: `/knowledge-bases/${id}/metadata-fields` },
   { label: t('knowledgeBases.tabs.settings'), to: `/knowledge-bases/${id}/settings` },
-  { label: t('knowledgeBases.tabs.apiKeys') },
+  { label: t('knowledgeBases.tabs.apiKeys'), to: `/knowledge-bases/${id}/api-keys` },
 ])
 </script>
 
@@ -100,22 +100,18 @@ const tabs = computed(() => [
       </div>
 
       <nav :aria-label="t('knowledgeBases.tabs.label')" class="mt-4 flex flex-wrap gap-6 border-b border-default">
-        <template v-for="tab in tabs" :key="tab.label">
-          <ULink
-            v-if="tab.to"
-            :to="tab.to"
-            exact
-            raw
-            class="flex h-11 items-center px-0.5"
-            active-class="tab-active"
-            inactive-class="tab-inactive"
-          >
-            {{ tab.label }}
-          </ULink>
-          <span v-else aria-disabled="true" :title="t('knowledgeBases.tabs.soon')" class="flex h-11 cursor-not-allowed items-center px-0.5 text-muted opacity-60">
-            {{ tab.label }}
-          </span>
-        </template>
+        <ULink
+          v-for="tab in tabs"
+          :key="tab.to"
+          :to="tab.to"
+          exact
+          raw
+          class="flex h-11 items-center px-0.5"
+          active-class="tab-active"
+          inactive-class="tab-inactive"
+        >
+          {{ tab.label }}
+        </ULink>
       </nav>
 
       <UAlert

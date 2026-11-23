@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"rag-assistant/server/internal/apikey"
 	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/chat"
@@ -42,11 +43,11 @@ type config struct {
 	MasterKey         []byte
 	FilesPath         string // the files volume: uploaded originals
 	MaxUploadBytes    int64
-	MaxUnzippedBytes  int64         // what a docx may unpack to during extraction
-	MaxTextBytes      int64         // the most text one uploaded file may yield
-	PDFTimeout        time.Duration // how long pdftotext may run on one PDF
-	PDFMemoryBytes    int64         // the address space pdftotext may use (Linux)
-	TranscribeTimeout time.Duration // how long one audio Document's transcription may run
+	MaxUnzippedBytes  int64          // what a docx may unpack to during extraction
+	MaxTextBytes      int64          // the most text one uploaded file may yield
+	PDFTimeout        time.Duration  // how long pdftotext may run on one PDF
+	PDFMemoryBytes    int64          // the address space pdftotext may use (Linux)
+	TranscribeTimeout time.Duration  // how long one audio Document's transcription may run
 	Timezone          *time.Location // where "today" is for Classification
 }
 
@@ -249,6 +250,7 @@ func run(logger *slog.Logger) error {
 	handler, err := httpapi.New(httpapi.Deps{
 		Logger:       logger,
 		Auth:         authSvc,
+		APIKeys:      apikey.New(pool),
 		Providers:    providers,
 		Knowledge:    kn,
 		Apps:         appSvc,

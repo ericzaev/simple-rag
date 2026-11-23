@@ -13,6 +13,7 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/google/uuid"
 
+	"rag-assistant/server/internal/apikey"
 	"rag-assistant/server/internal/apps"
 	"rag-assistant/server/internal/auth"
 	"rag-assistant/server/internal/chat"
@@ -33,6 +34,9 @@ func (e *httpError) Error() string { return e.message }
 type fieldErrors []FieldError
 
 func (e fieldErrors) Error() string { return fmt.Sprintf("%d invalid fields", len(e)) }
+
+// errUnsupportedBody answers a body that is neither of an operation's content types.
+var errUnsupportedBody = errors.New("send the body as application/json or multipart/form-data")
 
 func badRequest(err error) error {
 	return &httpError{http.StatusBadRequest, "bad_request", strings.SplitN(err.Error(), "\n", 2)[0]}
@@ -145,6 +149,7 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		ave        apps.ValidationError
 		appTaken   apps.ErrNameTaken
 		dup        knowledge.ErrDuplicate
+		extTaken   knowledge.ErrExternalIDTaken
 		bigAudio   provider.FileTooLargeError
 		badAudio   chat.AudioError
 		notInKB    knowledge.ErrNotInKnowledgeBase
@@ -228,6 +233,21 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		if dup.ExistingID != uuid.Nil {
 			existingID = &dup.ExistingID
 		}
+	case errors.As(err, &extTaken):
+		he = &httpError{http.StatusConflict, "external_id_taken", err.Error()}
+		if extTaken.ExistingID != uuid.Nil {
+			existingID = &extTaken.ExistingID
+		}
+	case errors.Is(err, apikey.ErrInvalid):
+		he = &httpError{http.StatusUnauthorized, "unauthenticated", "send a valid API Key as Authorization: Bearer <secret>"}
+	case errors.Is(err, knowledge.ErrVersionConflict):
+		he = &httpError{http.StatusConflict, "version_conflict", err.Error()}
+	case errors.Is(err, apikey.ErrWrongScope):
+		he = &httpError{http.StatusForbidden, "forbidden", err.Error()}
+	case errors.Is(err, errUnsupportedBody):
+		he = &httpError{http.StatusBadRequest, "bad_request", err.Error()}
+	case errors.Is(err, apikey.ErrNotFound):
+		he = &httpError{http.StatusNotFound, "not_found", err.Error()}
 	case errors.As(err, &bigAudio):
 		he = &httpError{http.StatusRequestEntityTooLarge, "audio_too_large", err.Error()}
 	case errors.Is(err, chat.ErrVoiceDisabled):

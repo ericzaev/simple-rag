@@ -42,9 +42,10 @@ var ErrNotIndexed = errors.New("the Document's Chunks can be edited only once it
 
 // UpdateDocument merge-patches the Document's Metadata, as UpdateMetadata does (nil leaves it),
 // and sets whether it is enabled (nil leaves it), in one transaction. Its vectors' payload follows
-// in a job, without re-embedding.
-func (s *Service) UpdateDocument(ctx context.Context, id uuid.UUID, patch map[string]any, enabled *bool) (Document, error) {
-	d, err := s.GetDocument(ctx, id)
+// in a job, without re-embedding. kbID: see AnyKnowledgeBase. With opts.Complete, a patch may
+// not leave a required field without a value.
+func (s *Service) UpdateDocument(ctx context.Context, kbID, id uuid.UUID, patch map[string]any, enabled *bool, opts DocumentOptions) (Document, error) {
+	d, err := s.DocumentOf(ctx, kbID, id)
 	if err != nil {
 		return Document{}, err
 	}
@@ -56,6 +57,11 @@ func (s *Service) UpdateDocument(ctx context.Context, id uuid.UUID, patch map[st
 			}
 			if err != nil {
 				return err
+			}
+			if opts.Complete {
+				if err := checkComplete(ctx, s.q.WithTx(tx), d.KnowledgeBaseID, id); err != nil {
+					return err
+				}
 			}
 		}
 		if enabled == nil {
@@ -76,18 +82,58 @@ func (s *Service) UpdateDocument(ctx context.Context, id uuid.UUID, patch map[st
 	return s.GetDocument(ctx, id)
 }
 
+// checkComplete returns a ValidationError naming each required field the Document has no value for.
+func checkComplete(ctx context.Context, q *db.Queries, kbID, id uuid.UUID) error {
+	p, err := q.GetDocumentPayload(ctx, id)
+	if err != nil {
+		return fmt.Errorf("loading metadata: %w", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(p.Metadata, &m); err != nil {
+		return fmt.Errorf("decoding metadata: %w", err)
+	}
+	fields, err := fieldsOf(ctx, q, kbID)
+	if err != nil {
+		return err
+	}
+	if errs := missingRequired(fields, m, nil); len(errs) > 0 {
+		return ValidationError{errs}
+	}
+	return nil
+}
+
 // DeleteDocument deletes the Document with its Chunks and Image rows at once, and enqueues
 // removing its vectors and files, so a Qdrant outage neither blocks it nor orphans anything.
-func (s *Service) DeleteDocument(ctx context.Context, id uuid.UUID) error {
+// kbID: see AnyKnowledgeBase.
+func (s *Service) DeleteDocument(ctx context.Context, kbID, id uuid.UUID) error {
+	var only *uuid.UUID
+	if kbID != AnyKnowledgeBase {
+		only = &kbID
+	}
+	return s.deleteDocument(ctx, func(q *db.Queries) (db.DeleteDocumentRow, error) {
+		return q.DeleteDocument(ctx, db.DeleteDocumentParams{ID: id, KbID: only})
+	})
+}
+
+// DeleteByExternalID deletes the Knowledge Base's Document with the External ID, as DeleteDocument does.
+func (s *Service) DeleteByExternalID(ctx context.Context, kbID uuid.UUID, externalID string) error {
+	return s.deleteDocument(ctx, func(q *db.Queries) (db.DeleteDocumentRow, error) {
+		r, err := q.DeleteDocumentByExternalID(ctx, db.DeleteDocumentByExternalIDParams{KbID: kbID, ExternalID: &externalID})
+		return db.DeleteDocumentRow(r), err
+	})
+}
+
+// deleteDocument runs del, which deletes one Document, and enqueues its cleanup in the same transaction.
+func (s *Service) deleteDocument(ctx context.Context, del func(*db.Queries) (db.DeleteDocumentRow, error)) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		kbID, err := s.q.WithTx(tx).DeleteDocument(ctx, id)
+		d, err := del(s.q.WithTx(tx))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("deleting document: %w", err)
 		}
-		if _, err := s.queue.InsertTx(ctx, tx, DeleteDocumentArgs{kbID, id}, nil); err != nil {
+		if _, err := s.queue.InsertTx(ctx, tx, DeleteDocumentArgs{d.KbID, d.ID}, nil); err != nil {
 			return fmt.Errorf("enqueueing the document's cleanup: %w", err)
 		}
 		return nil
