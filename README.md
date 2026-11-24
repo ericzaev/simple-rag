@@ -16,8 +16,8 @@ docker compose. Caddy in front for automatic HTTPS is optional.
   embedding Model can be changed with a background re-index while search keeps working.
 - **Document lifecycle**: queued → indexing → ready, with enable/disable, Chunk editing, delete
   and a nightly reconcile between Postgres and Qdrant.
-- **Images** from DOCX and md/html stay at their place in the text, and the chat Model can show
-  them inside an answer ([ADR 0007](docs/adr/0007-image-markers-in-chunk-text.md)).
+- **Images** from DOCX and md/html stay at their place in the text, PDF images at the end of
+  their page, and the chat Model can show them inside an answer ([ADR 0007](docs/adr/0007-image-markers-in-chunk-text.md)).
 - **Metadata Fields** per Knowledge Base, with Metadata filters on Documents and in chat.
 - **Apps**: a prompt, a chat Model and the Knowledge Bases it answers from. Optional Categories
   classify a question to pick which Knowledge Bases to search; follow-ups are rewritten into a
@@ -50,7 +50,7 @@ browser / API client
 - **Server**: Go, stdlib `net/http`, handlers generated from [`api/openapi.yaml`](api/openapi.yaml)
   by oapi-codegen, SQL via sqlc + pgx, background jobs on River (Postgres, no Redis).
 - **Web**: Nuxt 4 + Nuxt UI, built as a static SPA and embedded in the binary.
-- **Extraction**: pure Go for DOCX/HTML/CSV, poppler's `pdftotext` for PDF.
+- **Extraction**: pure Go for DOCX/HTML/CSV, poppler's `pdftotext` and `pdfimages` for PDF.
 
 The reasons behind each choice are in [`docs/adr/`](docs/adr/).
 
@@ -143,8 +143,8 @@ All settings are environment variables, read from `.env` by docker compose and `
 | `MAX_UPLOAD_BYTES` | 50 MiB | Largest uploaded file |
 | `MAX_UNZIPPED_BYTES` | 256 MiB | Zip-bomb guard for DOCX |
 | `MAX_EXTRACTED_TEXT_BYTES` | 64 MiB | Most text one file may yield |
-| `PDFTOTEXT_TIMEOUT` | `2m` | Time limit for one PDF |
-| `PDFTOTEXT_MAX_MEMORY_BYTES` | 1 GiB | Memory limit for `pdftotext` (Linux) |
+| `PDFTOTEXT_TIMEOUT` | `2m` | Time limit for one PDF, its text and images together |
+| `PDFTOTEXT_MAX_MEMORY_BYTES` | 1 GiB | Memory limit for `pdftotext` and `pdfimages` (Linux) |
 | `TRANSCRIBE_TIMEOUT` | `30m` | Time limit for one audio Document |
 | `TIMEZONE` | `UTC` | IANA zone of "today" for Classification |
 
@@ -180,7 +180,7 @@ images and usage) or `error`. Pass the returned `conversation_id` to continue th
 
 ## Development
 
-Requirements: Go 1.27+, Node 24+, Docker, and `pdftotext` (poppler-utils) for PDF uploads.
+Requirements: Go 1.27+, Node 24+, Docker, and poppler-utils (`pdftotext`, `pdfimages`, `pdfinfo`) for PDF uploads.
 
 ```sh
 make dev     # Postgres + Qdrant in docker, Go server on :8080, Nuxt dev server

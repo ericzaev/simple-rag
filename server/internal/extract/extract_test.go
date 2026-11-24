@@ -22,7 +22,7 @@ import (
 	"rag-assistant/server/internal/testkit"
 )
 
-var limits = extract.Limits{MaxUnzipped: 64 << 20, MaxText: 64 << 20, PDFTimeout: time.Minute, PDFMemory: 1 << 30}
+var limits = extract.Limits{MaxUnzipped: 64 << 20, MaxText: 64 << 20, PDFTimeout: time.Minute, PDFMemory: 1 << 30, MaxPDFImages: 1000, MaxPDFImageBytes: 256 << 20}
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()

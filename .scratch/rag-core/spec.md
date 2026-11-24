@@ -258,7 +258,7 @@ A small self-hosted platform built from three components: one Go binary (API, ba
 - Workflows, agents, tools, plugins, and native non-OpenAI SDKs (ADR 0001).
 - Rerank and hybrid or BM25 search.
 - Aggregate questions (counting or summing across Documents) and any text-to-SQL.
-- OCR, video, splitting long audio (ffmpeg), Images from PDFs, vision captions for Images.
+- OCR, video, splitting long audio (ffmpeg), vision captions for Images.
 - LLM auto-extraction of Metadata from Document text, and Metadata import from CSV.
 - Parent-child chunking.
 - Import by URL and web crawling, webhooks, batch endpoints, Knowledge Base and schema management via the public API.

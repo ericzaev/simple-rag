@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -181,16 +182,17 @@ type Service struct {
 	queue     *river.Client[pgx.Tx] // insert-only; the jobs package runs the workers
 	files     string                // root of the files volume
 	limits    extract.Limits        // what extracting one upload may cost
+	logger    *slog.Logger
 }
 
-// New takes the root of the files volume, where uploaded originals are kept, and the limits
-// of extracting their text.
-func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client, files string, limits extract.Limits) (*Service, error) {
+// New takes the root of the files volume, where uploaded originals are kept, the limits
+// of extracting their text, and the logger for what indexing goes on past (dropped Images).
+func New(pool *pgxpool.Pool, providers *provider.Service, vectors *vector.Client, files string, limits extract.Limits, logger *slog.Logger) (*Service, error) {
 	queue, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
 	if err != nil {
 		return nil, fmt.Errorf("creating river insert client: %w", err)
 	}
-	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue, files: files, limits: limits}, nil
+	return &Service{pool: pool, q: db.New(pool), providers: providers, vectors: vectors, queue: queue, files: files, limits: limits, logger: logger}, nil
 }
 
 // IndexDocumentArgs (re)indexes one Document. Re-running it is safe.
@@ -1002,6 +1004,13 @@ func (s *Service) index(ctx context.Context, id uuid.UUID, on *started, lastAtte
 		res, err := s.extract(ctx, s.originalPath(doc.KbID, id, doc.Original), *doc.FileName)
 		if err != nil {
 			return err
+		}
+		if res.ImagesErr != nil {
+			s.logger.WarnContext(ctx, "the PDF's images were not all extracted; its text is indexed", "document_id", id, "error", res.ImagesErr)
+		}
+		if res.ImagesDropped > 0 {
+			s.logger.WarnContext(ctx, "some of the PDF's images were dropped, past its caps or what pdfimages may write", "document_id", id, "dropped", res.ImagesDropped,
+				"max_images", s.limits.MaxPDFImages, "max_image_bytes", s.limits.MaxPDFImageBytes)
 		}
 		text, images = res.Text, res.Images
 	}

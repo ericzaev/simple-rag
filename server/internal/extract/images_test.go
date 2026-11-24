@@ -3,14 +3,26 @@ package extract_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"image/color"
+	"image/png"
 	"io"
+	"io/fs"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -293,5 +305,353 @@ func TestExtract_Base64ImageWrappedOverLinesInMarkdownBecomesAMarker(t *testing.
 	}
 	if len(got.Images) != 1 || got.Text != "Знак 1.13\n\n"+extract.MarkerOf(got.Images[0].ID)+"\n\nКонец" {
 		t.Errorf("want the wrapped base64 as one marker and no base64 left, got %d Images: %q", len(got.Images), got.Text)
+	}
+}
+
+// img is a PDF image of one color, w×h pixels shown at its pixel size, at the left margin.
+func img(w, h int, r, g, b byte) testkit.PDFImage {
+	return testkit.PDFImage{W: w, H: h, RGB: [3]byte{r, g, b}, X: 72, Y: 100, DW: w, DH: h}
+}
+
+// pdfMarkers returns text with each marker swapped for #n, n the index of its Image.
+func pdfMarkers(t *testing.T, got extract.Result) string {
+	t.Helper()
+	return extract.Marker.ReplaceAllStringFunc(got.Text, func(m string) string {
+		id := uuid.MustParse(extract.Marker.FindStringSubmatch(m)[1])
+		return fmt.Sprintf("#%d", slices.IndexFunc(got.Images, func(i extract.Image) bool { return i.ID == id }))
+	})
+}
+
+func TestExtract_PDFImagesGoAtTheEndOfTheirPageInOrderAndDecorativeOnesAreSkipped(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	logo := testkit.PDFImage{W: 120, H: 60, RGB: [3]byte{9, 9, 9}, X: 480, Y: 730, DW: 60, DH: 30}
+	scan := testkit.PDFImage{W: 306, H: 396, RGB: [3]byte{200, 200, 200}, DW: 612, DH: 792}
+	pdf := testkit.PDFPages(t,
+		testkit.PDFPage{Text: "ACME Regulation\nChapter one\nFirst body\nACME Ltd\nPage 1 of 4", Images: []testkit.PDFImage{logo, img(100, 80, 255, 0, 0), img(50, 50, 0, 255, 0)}},
+		testkit.PDFPage{Text: "ACME Regulation\nChapter two\nSecond body\nACME Ltd\nPage 2 of 4", Images: []testkit.PDFImage{logo, img(10, 10, 1, 2, 3), img(400, 4, 1, 2, 4)}},
+		testkit.PDFPage{Text: "ACME Regulation\nChapter three\nThird body\nACME Ltd\nPage 3 of 4", Images: []testkit.PDFImage{logo, scan}},
+		testkit.PDFPage{Text: "ACME Regulation\nChapter four\nFourth body\nACME Ltd\nPage 4 of 4", Images: []testkit.PDFImage{img(100, 80, 255, 0, 0), logo, img(60, 60, 0, 0, 255)}},
+	)
+	got, err := extract.Extract(t.Context(), "regulation.pdf", pdf, limits)
+	if err != nil || got.ImagesErr != nil || got.ImagesDropped != 0 {
+		t.Fatalf("got %v, images: %v, dropped %d", err, got.ImagesErr, got.ImagesDropped)
+	}
+	// The logo on every page, the tiny ones on page 2 and the page-sized scan on page 3 are
+	// gone; the red image on pages 1 and 4 is one Image with a marker on each. The markers
+	// after the two-line footer do not keep it from being dropped.
+	want := "Chapter one\nFirst body\n\n#0 #1\n\nChapter two\nSecond body\n\nChapter three\nThird body\n\nChapter four\nFourth body\n\n#0 #2"
+	if s := pdfMarkers(t, got); s != want {
+		t.Errorf("got:\n%s\n\nwant:\n%s", s, want)
+	}
+	if len(got.Images) != 3 || got.Images[0].MIME != "image/png" || got.Images[0].Width != 100 || got.Images[0].Height != 80 {
+		t.Errorf("want 3 png Images, the first 100×80, got %+v", got.Images)
+	}
+}
+
+func TestExtract_PDFImageWithAMaskIsOneTransparentImage(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	for name, set := range map[string]func(*testkit.PDFImage){
+		"a soft mask":      func(i *testkit.PDFImage) { i.SMask = true },
+		"an explicit mask": func(i *testkit.PDFImage) { i.Mask = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			masked := img(80, 60, 0, 128, 0)
+			set(&masked)
+			got, err := extract.Extract(t.Context(), "masked.pdf", testkit.PDFPages(t, testkit.PDFPage{Text: "Sign 2.1", Images: []testkit.PDFImage{masked}}), limits)
+			if err != nil || got.ImagesErr != nil {
+				t.Fatal(err, got.ImagesErr)
+			}
+			if s := pdfMarkers(t, got); s != "Sign 2.1\n\n#0" || len(got.Images) != 1 || got.Images[0].MIME != "image/png" {
+				t.Fatalf("want one png Image for the image and its mask, got %q and %+v", s, got.Images)
+			}
+			pic, err := png.Decode(bytes.NewReader(got.Images[0].Data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The mask makes the left half transparent.
+			left := color.NRGBAModel.Convert(pic.At(5, 30)).(color.NRGBA)
+			right := color.NRGBAModel.Convert(pic.At(75, 30)).(color.NRGBA)
+			if left.A != 0 || right != (color.NRGBA{0, 128, 0, 255}) {
+				t.Errorf("want the left half transparent and the right opaque green, got %v and %v", left, right)
+			}
+			if sum := sha256.Sum256(got.Images[0].Data); got.Images[0].ID != uuid.NewSHA1(uuid.Nil, sum[:]) {
+				t.Errorf("the id should come from the composited PNG")
+			}
+		})
+	}
+}
+
+func TestExtract_PDFImageDrawnTwiceOnAPageHasOneMarkerThere(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	twice := img(60, 60, 1, 0, 0)
+	elsewhere := twice
+	elsewhere.Y = 400
+	got, err := extract.Extract(t.Context(), "twice.pdf", testkit.PDFPages(t, testkit.PDFPage{Text: "Sign 2.1", Images: []testkit.PDFImage{twice, elsewhere}}), limits)
+	if s := pdfMarkers(t, got); err != nil || s != "Sign 2.1\n\n#0" {
+		t.Errorf("want one marker, got %q, %v", s, err)
+	}
+}
+
+func TestExtract_PDFMadeOnlyOfPageSizedImagesStillNeedsOCR(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	scan := testkit.PDFImage{W: 306, H: 396, RGB: [3]byte{200, 200, 200}, DW: 612, DH: 792}
+	for name, pdf := range map[string][]byte{
+		"scan.pdf":   fixture(t, "scan.pdf"),
+		"images.pdf": testkit.PDFPages(t, testkit.PDFPage{Images: []testkit.PDFImage{scan, img(100, 100, 1, 1, 1)}}),
+	} {
+		if _, err := extract.Extract(t.Context(), name, pdf, limits); err == nil || !strings.Contains(err.Error(), "OCR is not supported") {
+			t.Errorf("%s: want a no-OCR reason, got %v", name, err)
+		}
+	}
+}
+
+func TestExtract_PDFImagesPastACapAreDroppedAndCountedOnce(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	pdf := testkit.PDFPages(t,
+		testkit.PDFPage{Text: "One", Images: []testkit.PDFImage{img(60, 60, 1, 0, 0), img(60, 60, 2, 0, 0)}},
+		testkit.PDFPage{Text: "Two", Images: []testkit.PDFImage{img(60, 60, 1, 0, 0), img(60, 60, 3, 0, 0), img(60, 60, 4, 0, 0), img(60, 60, 3, 0, 0)}},
+	)
+	few := limits
+	few.MaxPDFImages = 2
+	got, err := extract.Extract(t.Context(), "many.pdf", pdf, few)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An Image already kept still gets its marker past the cap; one dropped twice counts once.
+	if s := pdfMarkers(t, got); s != "One\n\n#0 #1\n\nTwo\n\n#0" || got.ImagesDropped != 2 {
+		t.Errorf("want the first 2 Images and 2 dropped, got %q, %d dropped", s, got.ImagesDropped)
+	}
+
+	noise := func(seed byte) testkit.PDFImage {
+		i := img(200, 200, seed, 0, 0)
+		i.Noise = true
+		return i
+	}
+	pdf = testkit.PDFPages(t, testkit.PDFPage{Text: "One", Images: []testkit.PDFImage{noise(1), noise(2), noise(3)}})
+	got, err = extract.Extract(t.Context(), "big.pdf", pdf, limits)
+	if err != nil || len(got.Images) != 3 {
+		t.Fatalf("want 3 Images, got %d, %v", len(got.Images), err)
+	}
+	small := limits
+	small.MaxPDFImageBytes = int64(len(got.Images[0].Data) + len(got.Images[1].Data) + 10)
+	got, err = extract.Extract(t.Context(), "big.pdf", pdf, small)
+	if err != nil || len(got.Images) != 2 || got.ImagesDropped != 1 {
+		t.Errorf("want the Images within the byte cap and the rest dropped, got %d Images, %d dropped, %v", len(got.Images), got.ImagesDropped, err)
+	}
+}
+
+// watchPdfimages puts a pdfimages on PATH that runs the real one, and returns a func failing
+// t if any run left more than max bytes of images in its output dir.
+func watchPdfimages(t *testing.T) func(max int) {
+	t.Helper()
+	real, _ := exec.LookPath("pdfimages")
+	written := filepath.Join(t.TempDir(), "written")
+	t.Setenv("PATH", testkit.FakePoppler(t, "pdfimages", fmt.Sprintf(
+		`%q "$@"; s=$?; for a; do last=$a; done; cat "$(dirname "$last")"/i-* 2>/dev/null | wc -c >> %q; exit $s`, real, written)))
+	return func(max int) {
+		t.Helper()
+		log, _ := os.ReadFile(written)
+		for _, n := range strings.Fields(string(log)) {
+			if b, _ := strconv.Atoi(n); b > max {
+				t.Errorf("pdfimages wrote %d bytes, past %d", b, max)
+			}
+		}
+	}
+}
+
+func TestExtract_PdfimagesWritesNoMoreThanTwiceTheImageByteCap(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	checkWritten := watchPdfimages(t)
+	var pages []testkit.PDFPage
+	for p := range 30 {
+		photo := img(64, 64, byte(p), 7, 7)
+		photo.Noise = true // does not compress, so every drawing costs its full size
+		pages = append(pages, testkit.PDFPage{Text: fmt.Sprintf("Page %c", 'A'+p), Images: []testkit.PDFImage{photo}})
+	}
+	small := limits
+	small.MaxPDFImageBytes = 50 << 10
+	got, err := extract.Extract(t.Context(), "drawn.pdf", testkit.PDFPages(t, pages...), small)
+	if err != nil || got.ImagesErr != nil || !strings.Contains(got.Text, "Page A") || !strings.Contains(got.Text, "Page ^") {
+		t.Fatalf("want every page's text, got %q, %v, %v", got.Text, got.ImagesErr, err)
+	}
+	checkWritten(2 * 50 << 10)
+	if len(got.Images) == 0 || len(got.Images)+got.ImagesDropped != 30 {
+		t.Errorf("want the Images of the first pages and the rest dropped, got %d Images, %d dropped", len(got.Images), got.ImagesDropped)
+	}
+}
+
+func TestExtract_PDFJPEGsAreBoundByTheirStreamsNotTheirPixels(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	checkWritten := watchPdfimages(t)
+	var pages []testkit.PDFPage
+	for p := range 4 {
+		photo := img(300, 300, byte(40*p), 100, 200) // 270 KB of pixels, a 2 KB JPEG
+		photo.JPEG = true
+		pages = append(pages, testkit.PDFPage{Text: fmt.Sprintf("Photo %d", p+1), Images: []testkit.PDFImage{photo}})
+	}
+	small := limits
+	small.MaxPDFImageBytes = 100 << 10 // a write bound of 200 KB: no photo's pixels fit, all their streams do
+	got, err := extract.Extract(t.Context(), "photos.pdf", testkit.PDFPages(t, pages...), small)
+	if err != nil || got.ImagesErr != nil {
+		t.Fatal(err, got.ImagesErr)
+	}
+	if len(got.Images) != 4 || got.ImagesDropped != 0 || got.Images[0].MIME != "image/jpeg" {
+		t.Errorf("want all 4 JPEGs as Images, got %d, %d dropped", len(got.Images), got.ImagesDropped)
+	}
+	checkWritten(2 * 100 << 10)
+}
+
+func TestExtract_PDFCMYKJPEGsAreBoundByTheirStreams(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	checkWritten := watchPdfimages(t)
+	var pages []testkit.PDFPage
+	for p := range 3 {
+		photo := img(400, 300, 0, 0, 0)                      // 360 KB of pixels, a 6 KB JPEG
+		photo.CMYK = append(fixture(t, "cmyk.jpg"), byte(p)) // a byte after its end: another image
+		pages = append(pages, testkit.PDFPage{Text: fmt.Sprintf("Photo %d", p+1), Images: []testkit.PDFImage{photo}})
+	}
+	small := limits
+	small.MaxPDFImageBytes = 100 << 10 // a write bound of 200 KB
+	got, err := extract.Extract(t.Context(), "cmyk.pdf", testkit.PDFPages(t, pages...), small)
+	if err != nil || got.ImagesErr != nil {
+		t.Fatal(err, got.ImagesErr)
+	}
+	if len(got.Images) != 3 || got.ImagesDropped != 0 || got.Images[0].MIME != "image/jpeg" {
+		t.Errorf("want all 3 CMYK JPEGs as Images, got %d, %d dropped", len(got.Images), got.ImagesDropped)
+	}
+	checkWritten(2 * 100 << 10)
+}
+
+func TestExtract_PdfimagesWritingPastTheBoundIsKilledAndEarlierImagesKept(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // where pdfimages writes, watched below
+	photo := img(64, 64, 9, 9, 9)
+	photo.JPEG = true
+	bomb := img(64, 64, 1, 1, 1) // listed at its deflated size, written at 64 MB
+	bomb.JPEG, bomb.Pad = true, 64<<20
+	pdf := testkit.PDFPages(t,
+		testkit.PDFPage{Text: "Photo", Images: []testkit.PDFImage{photo}},
+		testkit.PDFPage{Text: "Bomb", Images: []testkit.PDFImage{bomb, bomb, bomb, bomb}},
+	)
+	var peak atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			var n int64
+			filepath.WalkDir(tmp, func(_ string, d fs.DirEntry, _ error) error {
+				if info, err := d.Info(); err == nil && !d.IsDir() {
+					n += info.Size()
+				}
+				return nil
+			})
+			if n > peak.Load() {
+				peak.Store(n)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	small := limits
+	small.MaxPDFImageBytes = 1 << 20 // a write bound of 2 MB
+	got, err := extract.Extract(t.Context(), "bomb.pdf", pdf, small)
+	close(done)
+	if err != nil || !strings.HasPrefix(got.Text, "Photo\n\n") || !strings.HasSuffix(got.Text, "Bomb") {
+		t.Fatalf("want the text kept, got %q, %v", got.Text, err)
+	}
+	if len(got.Images) != 1 || got.ImagesDropped != 1 || got.ImagesErr == nil || !strings.Contains(got.ImagesErr.Error(), "pdfimages wrote more than 2097152 bytes") {
+		t.Errorf("want the photo kept, the bomb dropped and why, got %d Images, %d dropped, %v", len(got.Images), got.ImagesDropped, got.ImagesErr)
+	}
+	// It is stopped near the bound, give or take the 10ms between looks, not at 256 MB.
+	if p := peak.Load(); p > 2<<20+32<<20 {
+		t.Errorf("pdfimages wrote up to %d bytes", p)
+	}
+}
+
+func TestExtract_PDFImageDroppedPastACapAndPastTheBoundCountsOnce(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	a, b := img(64, 64, 1, 2, 3), img(64, 64, 4, 5, 6)
+	a.Noise, b.Noise = true, true // about 12 KB each as PNG, 17 KB as estimated
+	pdf := testkit.PDFPages(t,
+		testkit.PDFPage{Text: "One", Images: []testkit.PDFImage{a, b}},
+		testkit.PDFPage{Text: "Two", Images: []testkit.PDFImage{b}}, // past the 40 KB bound
+	)
+	few := limits
+	few.MaxPDFImages, few.MaxPDFImageBytes = 1, 20<<10
+	got, err := extract.Extract(t.Context(), "twice.pdf", pdf, few)
+	if s := pdfMarkers(t, got); err != nil || s != "One\n\n#0\n\nTwo" || got.ImagesDropped != 1 {
+		t.Errorf("want a kept and b dropped once, got %q, %d dropped, %v", s, got.ImagesDropped, err)
+	}
+}
+
+func TestExtract_PDFInlineImageIsAnImage(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	inline := img(60, 60, 0, 128, 0)
+	inline.Inline = true
+	got, err := extract.Extract(t.Context(), "inline.pdf", testkit.PDFPages(t, testkit.PDFPage{Text: "Sign 2.1", Images: []testkit.PDFImage{inline}}), limits)
+	if err != nil || got.ImagesErr != nil {
+		t.Fatal(err, got.ImagesErr)
+	}
+	if s := pdfMarkers(t, got); s != "Sign 2.1\n\n#0" || len(got.Images) != 1 {
+		t.Errorf("want the inline image as an Image, got %q and %d Images", s, len(got.Images))
+	}
+}
+
+func TestExtract_FailingOrHungPdfimagesKeepsTheTextWithoutImages(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	pdf := testkit.PDFPages(t, testkit.PDFPage{Text: "Sign 2.1", Images: []testkit.PDFImage{img(60, 60, 1, 0, 0)}})
+	short := limits
+	short.PDFTimeout = time.Second
+	for name, script := range map[string]string{
+		"a broken image stream": "echo 'Syntax Error: broken image stream' >&2; exit 99",
+		"a hung pdfimages":      "exec sleep 30",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PATH", testkit.FakePoppler(t, "pdfimages", script))
+			start := time.Now()
+			got, err := extract.Extract(t.Context(), "sign.pdf", pdf, short)
+			if err != nil || got.Text != "Sign 2.1" || len(got.Images) != 0 || got.ImagesErr == nil {
+				t.Errorf("want the text without Images and why, got %q, %d Images, %v, %v", got.Text, len(got.Images), got.ImagesErr, err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("the timeout should stop it quickly, took %v", d)
+			}
+		})
+	}
+
+	// pdftotext and pdfimages share one PDFTOTEXT_TIMEOUT: what pdftotext takes, images lose.
+	t.Setenv("PATH", testkit.FakePdftotext(t, `sleep 1.5; printf 'Sign 2.1\n\f'`))
+	t.Setenv("PATH", testkit.FakePoppler(t, "pdfimages", "exec sleep 30"))
+	shared := limits
+	shared.PDFTimeout = 2 * time.Second
+	start := time.Now()
+	got, err := extract.Extract(t.Context(), "sign.pdf", pdf, shared)
+	if err != nil || got.Text != "Sign 2.1" || got.ImagesErr == nil ||
+		!strings.Contains(got.ImagesErr.Error(), "of PDFTOTEXT_TIMEOUT (2s) left after pdftotext") {
+		t.Errorf("want the text and a timeout naming the limit, got %q, %v, %v", got.Text, got.ImagesErr, err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("text and images together should stop at the timeout, took %v", d)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(2*time.Second, cancel) // after the slow pdftotext, while pdfimages hangs
+	if _, err := extract.Extract(ctx, "sign.pdf", pdf, limits); !errors.Is(err, context.Canceled) {
+		t.Errorf("the job's context ending is returned as such, so the job is retried: %v", err)
+	}
+}
+
+func TestExtract_WithoutPdfinfoNothingIsPageSizedButImagesAreKept(t *testing.T) {
+	testkit.NeedPdftotext(t)
+	t.Setenv("PATH", testkit.FakePoppler(t, "pdfinfo", "exit 1"))
+	scan := testkit.PDFImage{W: 306, H: 396, RGB: [3]byte{200, 200, 200}, DW: 612, DH: 792}
+	pdf := testkit.PDFPages(t, testkit.PDFPage{Text: "Sign 2.1", Images: []testkit.PDFImage{img(60, 60, 1, 0, 0), scan}})
+	got, err := extract.Extract(t.Context(), "sign.pdf", pdf, limits)
+	if err != nil || got.ImagesErr != nil || len(got.Images) != 2 {
+		t.Errorf("want both Images, the page-sized rule skipped, got %d Images, %v, %v", len(got.Images), got.ImagesErr, err)
 	}
 }

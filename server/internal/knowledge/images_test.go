@@ -307,3 +307,22 @@ func TestIndexJob_AKnowledgeBaseDeletedMidIndexingLeavesNoImageFiles(t *testing.
 		return os.IsNotExist(err)
 	})
 }
+
+func TestUpload_PDFImageIsStoredAndServedAtItsMarker(t *testing.T) {
+	t.Parallel()
+	testkit.NeedPdftotext(t)
+	a := newAdmin(t)
+	kb := a.createKB(kbBody("PDF signs", a.embeddingModel(map[string]any{})))
+	pdf := testkit.PDFPages(t, testkit.PDFPage{Text: "Sign 1.13 Steep descent",
+		Images: []testkit.PDFImage{{W: 60, H: 60, RGB: [3]byte{200, 0, 0}, X: 72, Y: 300, DW: 120, DH: 120}}})
+	doc := a.waitStatus(a.mustUpload(kb.Id, "signs.pdf", pdf).Id, "ready")
+
+	id := markerAfter(t, a.text(doc.Id), "Sign 1.13 Steep descent\n")
+	res, b := a.image(id, nil)
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("want the PDF's image served as png, got %d %v", res.StatusCode, res.Header)
+	}
+	if sum := sha256.Sum256(b); uuid.NewSHA1(uuid.Nil, sum[:]) != id {
+		t.Errorf("the served bytes should be the Image its id was derived from")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -575,7 +576,7 @@ func TestIndexJob_CancelledByShutdownOnItsLastAttemptIsRetriedNotFailed(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	kn, err := knowledge.New(pool, providers, vector.New(a.app.QdrantURL), t.TempDir(), extract.Limits{MaxUnzipped: 1 << 20, MaxText: 1 << 20, PDFTimeout: time.Minute, PDFMemory: 1 << 30})
+	kn, err := knowledge.New(pool, providers, vector.New(a.app.QdrantURL), t.TempDir(), extract.Limits{MaxUnzipped: 1 << 20, MaxText: 1 << 20, PDFTimeout: time.Minute, PDFMemory: 1 << 30, MaxPDFImages: 1000, MaxPDFImageBytes: 256 << 20}, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

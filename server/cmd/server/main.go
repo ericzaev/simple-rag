@@ -45,8 +45,8 @@ type config struct {
 	MaxUploadBytes    int64
 	MaxUnzippedBytes  int64          // what a docx may unpack to during extraction
 	MaxTextBytes      int64          // the most text one uploaded file may yield
-	PDFTimeout        time.Duration  // how long pdftotext may run on one PDF
-	PDFMemoryBytes    int64          // the address space pdftotext may use (Linux)
+	PDFTimeout        time.Duration  // how long pdftotext and pdfimages together may run on one PDF
+	PDFMemoryBytes    int64          // the address space pdftotext and pdfimages may use (Linux)
 	TranscribeTimeout time.Duration  // how long one audio Document's transcription may run
 	Timezone          *time.Location // where "today" is for Classification
 }
@@ -238,7 +238,8 @@ func run(logger *slog.Logger) error {
 	}
 	kn, err := knowledge.New(pool, providers, vector.New(cfg.QdrantURL), cfg.FilesPath, extract.Limits{
 		MaxUnzipped: cfg.MaxUnzippedBytes, MaxText: cfg.MaxTextBytes, PDFTimeout: cfg.PDFTimeout, PDFMemory: cfg.PDFMemoryBytes,
-	})
+		MaxPDFImages: 1000, MaxPDFImageBytes: 256 << 20,
+	}, logger)
 	if err != nil {
 		return err
 	}

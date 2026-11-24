@@ -32,14 +32,23 @@ import (
 type Result struct {
 	Text   string
 	Images []Image
+	// ImagesDropped counts a PDF's Images left out, each once: past MaxPDFImages or
+	// MaxPDFImageBytes, or past what pdfimages may write.
+	ImagesDropped int
+	// ImagesErr says why a PDF's image extraction stopped short, its text being kept: with no
+	// Images when it failed, with those before it when pdfimages wrote too much; nil when it
+	// ran through.
+	ImagesErr error
 }
 
 // Limits bound what extracting one file may cost.
 type Limits struct {
-	MaxUnzipped int64         // what a docx may unpack to
-	MaxText     int64         // the most text one file may yield
-	PDFTimeout  time.Duration // how long pdftotext may run
-	PDFMemory   int64         // the address space pdftotext may use, in bytes (enforced on Linux)
+	MaxUnzipped      int64         // what a docx may unpack to
+	MaxText          int64         // the most text one file may yield
+	PDFTimeout       time.Duration // how long pdftotext and then pdfimages may run on one PDF, together
+	PDFMemory        int64         // the address space pdftotext and pdfimages may use, in bytes (enforced on Linux)
+	MaxPDFImages     int           // the most Images one PDF may yield
+	MaxPDFImageBytes int64         // the most image bytes one PDF may yield
 }
 
 // Supported reports whether files named like name can be extracted, by extension.
@@ -59,6 +68,7 @@ func Extract(ctx context.Context, name string, data []byte, limits Limits) (Resu
 	var text string
 	var err error
 	im := &images{}
+	pdfDeadline := time.Now().Add(limits.PDFTimeout) // one for a PDF's text and then its images
 	switch ext(name) {
 	case ".txt":
 		text = decode(data)
@@ -71,7 +81,7 @@ func Extract(ctx context.Context, name string, data []byte, limits Limits) (Resu
 	case ".docx":
 		text, err = docxText(data, limits.MaxUnzipped, im)
 	case ".pdf":
-		text, err = pdfText(ctx, data, limits)
+		text, err = pdfText(ctx, pdfDeadline, data, limits)
 	default:
 		return Result{}, fmt.Errorf("%q files cannot be extracted", ext(name))
 	}
@@ -81,12 +91,26 @@ func Extract(ctx context.Context, name string, data []byte, limits Limits) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	if strings.TrimSpace(text) == "" && ext(name) == ".pdf" {
-		return Result{}, errors.New("the PDF has no text layer (it is probably a scan); OCR is not supported")
+	var res Result
+	if ext(name) == ".pdf" {
+		// Checked before the Images are added: page-sized ones are skipped anyway, and a scan
+		// is not a Document made of pictures.
+		if strings.TrimSpace(text) == "" {
+			return Result{}, errors.New("the PDF has no text layer (it is probably a scan); OCR is not supported")
+		}
+		withImages, dropped, why := pdfImages(ctx, pdfDeadline, data, text, limits, im)
+		if ctx.Err() != nil {
+			return Result{}, fmt.Errorf("extracting the PDF's images: %w", ctx.Err())
+		}
+		if withImages != "" {
+			text = withImages
+		}
+		res.ImagesDropped, res.ImagesErr = dropped, why
 	}
 	// After NFKC, which can turn full-width look-alikes into a marker.
-	text = disarm(normalize(text), im.seen)
-	return Result{Text: text, Images: im.referenced(text)}, nil
+	res.Text = disarm(normalize(text), im.seen)
+	res.Images = im.referenced(res.Text)
+	return res, nil
 }
 
 // NormalizeText normalizes text that came from no file, raw text or a Transcript, as Extract
@@ -299,29 +323,19 @@ func docxText(data []byte, maxUnzipped int64, im *images) (string, error) {
 	}
 }
 
-// pdfText runs pdftotext on data fed through stdin. It is killed when it outlives
-// limits.PDFTimeout or ctx, or writes more than limits.MaxText bytes; on Linux it also runs
-// under an address-space limit of limits.PDFMemory. Pages come back separated by form
-// feeds, which normalize uses to drop repeated headers and footers.
-func pdfText(ctx context.Context, data []byte, limits Limits) (string, error) {
+// pdfText runs pdftotext on data fed through stdin. It is killed at deadline (limits.PDFTimeout
+// from the start) or when ctx ends, or once it writes more than limits.MaxText bytes; on Linux
+// it also runs under an address-space limit of limits.PDFMemory. Pages come back separated by
+// form feeds, which normalize uses to drop repeated headers and footers.
+func pdfText(ctx context.Context, deadline time.Time, data []byte, limits Limits) (string, error) {
 	bin, err := exec.LookPath("pdftotext")
 	if err != nil {
 		return "", errors.New("PDF text cannot be extracted: pdftotext (poppler-utils) is not installed on the server")
 	}
-	tctx, cancel := context.WithTimeout(ctx, limits.PDFTimeout)
+	tctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	name, args := bin, []string{"-q", "-enc", "UTF-8", "-", "-"}
-	if runtime.GOOS == "linux" {
-		// exec keeps pdftotext the process that a timeout kills. macOS does not enforce
-		// RLIMIT_AS, so a dev run there goes without the memory limit; the image is Linux.
-		name, args = "/bin/sh", append([]string{"-c", `ulimit -S -v "$1" || exit 125; shift; exec "$@"`, "sh",
-			strconv.FormatInt(limits.PDFMemory>>10, 10), bin}, args...)
-	}
 	out := &cappedBuffer{max: limits.MaxText, full: cancel}
-	cmd := exec.CommandContext(tctx, name, args...)
-	cmd.Stdin, cmd.Stdout = bytes.NewReader(data), out
-	cmd.WaitDelay = time.Second // a child left holding stdout cannot stall Wait
-	err = cmd.Run()
+	err = poppler(tctx, bin, limits.PDFMemory, 0, bytes.NewReader(data), out, "-q", "-enc", "UTF-8", "-", "-")
 	if err == nil {
 		return out.buf.String(), nil
 	}
@@ -345,6 +359,24 @@ func pdfText(ctx context.Context, data []byte, limits Limits) (string, error) {
 		return "", fmt.Errorf("pdftotext crashed (%v); the PDF is probably too complex for the memory limit (PDFTOTEXT_MAX_MEMORY_BYTES)", exit)
 	}
 	return "", fmt.Errorf("pdftotext failed: %w", err)
+}
+
+// poppler runs the poppler tool bin with args until ctx ends; on Linux under an address-space
+// limit of memory bytes and, unless maxFile is 0, a limit of maxFile bytes on each file it
+// writes, past which it is killed by SIGXFSZ. The shell exits 125 when it cannot set them.
+func poppler(ctx context.Context, bin string, memory, maxFile int64, stdin io.Reader, stdout io.Writer, args ...string) error {
+	name := bin
+	if runtime.GOOS == "linux" {
+		// exec keeps the tool the process that a timeout kills. macOS does not enforce
+		// RLIMIT_AS, so a dev run there goes without the memory limit; the image is Linux.
+		// dash counts ulimit -f in 512-byte blocks.
+		name, args = "/bin/sh", append([]string{"-c", `ulimit -S -v "$1" || exit 125; [ "$2" = 0 ] || ulimit -S -f "$2" || exit 125; shift 2; exec "$@"`, "sh",
+			strconv.FormatInt(memory>>10, 10), strconv.FormatInt((maxFile+511)/512, 10), bin}, args...)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin, cmd.Stdout = stdin, stdout
+	cmd.WaitDelay = time.Second // a child left holding stdout cannot stall Wait
+	return cmd.Run()
 }
 
 func errTooMuchText(limit int64) error {
@@ -532,7 +564,8 @@ func dropHeadersFooters(s string) string {
 		lines[p] = strings.Split(page, "\n")
 		var nonBlank []int
 		for i, l := range lines[p] {
-			if l != "" {
+			// A line of markers alone, a PDF page's Images, is neither header nor footer.
+			if strings.Trim(Marker.ReplaceAllString(l, ""), " ") != "" {
 				nonBlank = append(nonBlank, i)
 			}
 		}
