@@ -900,8 +900,14 @@ export interface paths {
          *     - `start` (ChatStartEvent): the ids of the Conversation and of the answer Message.
          *     - `message` (ChatMessageEvent), zero or more: the next piece of the answer text.
          *     - then exactly one of
-         *       - `message_end` (ChatMessageEndEvent): the answer is complete; citations, usage and the Preview trace.
+         *       - `message_end` (ChatMessageEndEvent): the answer is complete and saved; citations, usage and the Preview trace.
          *       - `error` (ChatErrorEvent): the chat Model failed mid-answer; the partial answer is saved with `interrupted`.
+         *     - after `message_end`, when the App has Suggested Questions on (`AppInput.suggested_questions`)
+         *       and the answer came from the chat Model: one call writes them, then at most one `suggestions`
+         *       (ChatSuggestionsEvent). The answer is complete at `message_end`, so treat the turn as done
+         *       there (no Stop) and keep reading until the stream closes. Closing it during that call (the
+         *       next question, a reload) does not stop it: the Suggested Questions are still stored on the
+         *       answer (`getConversation`), just not sent.
          *
          *     Retrieval keeps only Documents matching the Category's static Metadata filter AND the filter
          *     Classification extracted from the question. When that finds nothing, it is retried once with the
@@ -971,8 +977,9 @@ export interface paths {
          * Ask the App a question in a Conversation and stream the answer (SSE)
          * @description Without `conversation_id` a new Conversation starts; with it the question continues that
          *     Conversation, and its last `history_window` Messages go to the chat Model. The stream is the
-         *     same as `previewApp` (`start`, `message`*, then `message_end` or `error`), except that
-         *     `message_end` has no `trace`.
+         *     same as `previewApp` (`start`, `message`*, then `message_end` and maybe `suggestions`, or
+         *     `error`; read until it closes), except that `message_end` has no `trace` and `suggestions`
+         *     is sent only when at least one Suggested Question was written.
          *
          *     404 for an unknown App, for an unpublished App when the caller is a Member, and for a
          *     `conversation_id` that is not one of the caller's own Conversations of this App.
@@ -1304,9 +1311,12 @@ export interface paths {
         /**
          * Ask the App a question for an End User and stream the answer (SSE)
          * @description The same pipeline and the same SSE stream as the built-in chat (`sendMessage`): `start`
-         *     (ChatStartEvent), `message` (ChatMessageEvent) pieces, then exactly one of `message_end`
-         *     (ChatMessageEndEvent, without `trace`) or `error` (ChatErrorEvent). Read it with `fetch`
-         *     and a ReadableStream, or any SSE client that can POST.
+         *     (ChatStartEvent), `message` (ChatMessageEvent) pieces, then either `message_end`
+         *     (ChatMessageEndEvent, without `trace`) or `error` (ChatErrorEvent). After `message_end`, when
+         *     the App offers Suggested Questions, one more call writes them and a `suggestions` event
+         *     (ChatSuggestionsEvent) follows if at least one was; then the stream closes. Read it with
+         *     `fetch` and a ReadableStream, or any SSE client that can POST, until it closes. The Suggested
+         *     Questions are also kept on the answer Message (`v1GetConversation`, `suggestions`).
          *
          *     `message_end` carries the answer Message's `message_id`, `citations`, `category`,
          *     `standalone_question`, `usage` and `images`. Image markers, in the `message` pieces, in
@@ -1957,6 +1967,14 @@ export interface components {
              *     no Categories.
              */
             no_category_reply?: string | null;
+            /**
+             * @description Offer up to 3 Suggested Questions under each answer: after the answer, one more call to
+             *     the Classification Model (the chat Model when `classification_model_id` is null) writes
+             *     Suggested Questions answerable from the retrieved Chunks. Never after `not_found_reply`
+             *     or `no_category_reply`. Absent means off.
+             * @default false
+             */
+            suggested_questions: boolean;
         };
         App: {
             /** Format: uuid */
@@ -1990,6 +2008,8 @@ export interface components {
             classification_model_id: string | null;
             /** @description Null to search all Knowledge Bases when no Category fits; otherwise the fixed reply. */
             no_category_reply: string | null;
+            /** @description Whether answers end with Suggested Questions (see `AppInput`). */
+            suggested_questions: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -2135,6 +2155,13 @@ export interface components {
         /** @description How an answer was produced, in the Preview and in the logs. */
         PreviewTrace: {
             /**
+             * @description Null when no Suggested Questions were asked for: the App has them off, the answer is a
+             *     fixed reply (`not_found_reply`, `no_category_reply`), it stopped early, or it was saved
+             *     before they existed. Always null in the Preview's `message_end`, as the call runs after
+             *     it: the `suggestions` event's `trace` has it there.
+             */
+            suggestions: components["schemas"]["SuggestedQuestions"] | null;
+            /**
              * @description The Metadata filter the API caller sent (`v1SendMessage` `filters`), which retrieval
              *     applied AND the Classification's filters, also on a retry without the extracted ones.
              *     Empty for the built-in chat and the Preview, and in answers saved before it existed.
@@ -2204,6 +2231,39 @@ export interface components {
              */
             retried_without_filters: boolean;
         };
+        /**
+         * @description The Suggested Questions step: after a complete answer, one call to the App's Classification
+         *     Model with the question, the answer and the retrieved Chunks. Its reply is checked: blank
+         *     items, items over 200 characters, repeats (ignoring case and spacing, the question itself
+         *     included) are dropped, and at most 3 kept.
+         */
+        SuggestedQuestions: {
+            /** @description The Suggested Questions offered, 0 to 3; empty when the call failed. */
+            questions: string[];
+            /**
+             * @description The call failed (or took over 30 s), or its reply was not the expected JSON; no Suggested
+             *     Questions were offered and the answer is unaffected.
+             */
+            failed: boolean;
+            /** @description Why it failed; present only when `failed`. */
+            error?: string;
+            /** @description The call's duration. */
+            suggestions_ms: number;
+            /** @description The Classification Model's usage for the call; null when it reported none. */
+            usage: components["schemas"]["TokenUsage"] | null;
+        };
+        /**
+         * @description SSE `suggestions`, the last event: it follows `message_end` when the App has Suggested
+         *     Questions on and the answer came from the chat Model. Outside the Preview it is sent only
+         *     when at least one was written; the Preview always gets it, with `trace`. Show them under this
+         *     answer; each is meant to be sent as the next question as is.
+         */
+        ChatSuggestionsEvent: {
+            /** @description 0 to 3 Suggested Questions (never empty outside the Preview). */
+            suggestions: string[];
+            /** @description Preview only: the call that wrote them, as `PreviewTrace.suggestions` in the logs. */
+            trace?: components["schemas"]["SuggestedQuestions"];
+        };
         /** @description SSE `start`, the first event. */
         ChatStartEvent: {
             /** Format: uuid */
@@ -2223,7 +2283,7 @@ export interface components {
         ChatMessageEvent: {
             text: string;
         };
-        /** @description SSE `message_end`, the last event of a complete answer. */
+        /** @description SSE `message_end`, the end of a complete answer; only a `suggestions` event may follow. */
         ChatMessageEndEvent: {
             /** Format: uuid */
             conversation_id: string;
@@ -2277,6 +2337,11 @@ export interface components {
         MessageRole: "question" | "answer";
         /** @description `trace` and `usage` appear only on answers in `getLog` (`usage` is absent when the chat Model did not report it). */
         Message: {
+            /**
+             * @description The Suggested Questions offered under an answer, as in the `suggestions` event; empty for
+             *     questions and for answers without any. Show them only under a Conversation's last answer.
+             */
+            suggestions: string[];
             /** Format: uuid */
             id: string;
             role: components["schemas"]["MessageRole"];
@@ -2412,11 +2477,14 @@ export interface components {
              *     use, as named when asked. Empty when none was (no Categories, or none fit).
              */
             categories: string[];
-            /** @description Sum of the usage the chat Model and the Classification Model reported, over every answer. */
+            /**
+             * @description Sum of the usage the chat Model and the Classification Model reported (Classification and
+             *     Suggested Questions), over every answer.
+             */
             total_tokens: number;
             /**
-             * @description Mean response time of the answers (classification_ms + retrieval_ms + generation_ms), rounded
-             *     down; null when no answer has timing.
+             * @description Mean response time of the answers (classification_ms + retrieval_ms + generation_ms +
+             *     suggestions_ms), rounded down; null when no answer has timing.
              */
             latency_ms: number | null;
             /** Format: date-time */

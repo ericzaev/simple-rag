@@ -48,6 +48,17 @@ watch(voice.state, (now, was) => {
   })
 })
 
+// A Suggested Question is sent like a typed one. Its button goes away with it, so the focus goes to the box.
+// The parent hides the buttons while `busy`: nothing is sent under a recording.
+defineExpose({
+  busy,
+  ask(text: string) {
+    if (busy.value || !props.ask(text)) return
+    voice.error.value = undefined
+    document.getElementById(id)?.focus()
+  },
+})
+
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 const status = computed(() => (recording.value ? t('chat.voice.recordingStarted') : transcribing.value ? t('chat.voice.transcribing') : ''))
 </script>

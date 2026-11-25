@@ -26,7 +26,7 @@ SELECT id, app_id, preview, created_at FROM conversations WHERE id = $1 AND end_
 -- Messages sort by id: allocated at turn start, question first, so a late-saved answer keeps its place.
 -- name: ListMessages :many
 SELECT id, role, content, interrupted, no_context, chunks, prompt_tokens, completion_tokens, total_tokens,
-       retrieval_ms, generation_ms, classification, api_filters, feedback, created_at
+       retrieval_ms, generation_ms, classification, api_filters, suggestions, feedback, created_at
 FROM messages
 WHERE conversation_id = $1
 ORDER BY id;
@@ -77,7 +77,8 @@ SELECT EXISTS (SELECT 1 FROM messages m
 UPDATE messages SET feedback = sqlc.arg(feedback), updated_at = now() WHERE id = sqlc.arg(id);
 
 -- An App's logs: every User's and End User's Conversations except Previews, most recently active first.
--- Tokens and time include Classification's (messages.classification: usage, and time in ns).
+-- Tokens and time include Classification's and the Suggested Questions' (messages.classification and
+-- messages.suggestions: usage, and time in ns).
 -- name: ListAppLogs :many
 SELECT c.id, c.user_id, u.email AS user_email, c.end_user, c.created_at, c.updated_at,
        coalesce((SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.role = 'question'
@@ -99,10 +100,12 @@ CROSS JOIN LATERAL (
            coalesce(bool_or(m.no_context), false)::boolean AS no_context,
            coalesce(bool_or((m.classification->>'fixed_reply')::boolean), false)::boolean AS no_category,
            coalesce(bool_or((m.classification->>'retried_without_filters')::boolean), false)::boolean AS retried_without_filters,
-           coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
+           coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)
+                        + coalesce((m.suggestions->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
            -- Answers with timing, and their total time; Go averages them.
            count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,
-           coalesce(sum(m.retrieval_ms + m.generation_ms + coalesce((m.classification->>'time')::bigint / 1000000, 0)), 0)::bigint AS total_ms
+           coalesce(sum(m.retrieval_ms + m.generation_ms + coalesce((m.classification->>'time')::bigint / 1000000, 0)
+                        + coalesce((m.suggestions->>'time')::bigint / 1000000, 0)), 0)::bigint AS total_ms
     FROM messages m WHERE m.conversation_id = c.id
 ) s
 WHERE c.app_id = sqlc.arg(app_id) AND NOT c.preview
@@ -115,3 +118,7 @@ SELECT c.id, c.app_id, c.user_id, u.email AS user_email, c.end_user, c.created_a
 FROM conversations c
 LEFT JOIN users u ON u.id = c.user_id
 WHERE c.id = $1 AND NOT c.preview;
+
+-- The only writer of messages.suggestions: the step runs once its answer is saved and sent.
+-- name: SetMessageSuggestions :exec
+UPDATE messages SET suggestions = sqlc.arg(suggestions), updated_at = now() WHERE id = sqlc.arg(id) AND role = 'answer';

@@ -232,10 +232,12 @@ CROSS JOIN LATERAL (
            coalesce(bool_or(m.no_context), false)::boolean AS no_context,
            coalesce(bool_or((m.classification->>'fixed_reply')::boolean), false)::boolean AS no_category,
            coalesce(bool_or((m.classification->>'retried_without_filters')::boolean), false)::boolean AS retried_without_filters,
-           coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
+           coalesce(sum(coalesce(m.total_tokens, 0) + coalesce((m.classification->'usage'->>'total_tokens')::integer, 0)
+                        + coalesce((m.suggestions->'usage'->>'total_tokens')::integer, 0)), 0)::bigint AS total_tokens,
            -- Answers with timing, and their total time; Go averages them.
            count(m.retrieval_ms + m.generation_ms)                         AS timed_answers,
-           coalesce(sum(m.retrieval_ms + m.generation_ms + coalesce((m.classification->>'time')::bigint / 1000000, 0)), 0)::bigint AS total_ms
+           coalesce(sum(m.retrieval_ms + m.generation_ms + coalesce((m.classification->>'time')::bigint / 1000000, 0)
+                        + coalesce((m.suggestions->>'time')::bigint / 1000000, 0)), 0)::bigint AS total_ms
     FROM messages m WHERE m.conversation_id = c.id
 ) s
 WHERE c.app_id = $1 AND NOT c.preview
@@ -272,7 +274,8 @@ type ListAppLogsRow struct {
 }
 
 // An App's logs: every User's and End User's Conversations except Previews, most recently active first.
-// Tokens and time include Classification's (messages.classification: usage, and time in ns).
+// Tokens and time include Classification's and the Suggested Questions' (messages.classification and
+// messages.suggestions: usage, and time in ns).
 func (q *Queries) ListAppLogs(ctx context.Context, arg ListAppLogsParams) ([]ListAppLogsRow, error) {
 	rows, err := q.db.Query(ctx, listAppLogs,
 		arg.AppID,
@@ -378,7 +381,7 @@ func (q *Queries) ListEndUserConversations(ctx context.Context, arg ListEndUserC
 
 const listMessages = `-- name: ListMessages :many
 SELECT id, role, content, interrupted, no_context, chunks, prompt_tokens, completion_tokens, total_tokens,
-       retrieval_ms, generation_ms, classification, api_filters, feedback, created_at
+       retrieval_ms, generation_ms, classification, api_filters, suggestions, feedback, created_at
 FROM messages
 WHERE conversation_id = $1
 ORDER BY id
@@ -398,6 +401,7 @@ type ListMessagesRow struct {
 	GenerationMs     *int32
 	Classification   []byte
 	ApiFilters       []byte
+	Suggestions      []byte
 	Feedback         *string
 	CreatedAt        time.Time
 }
@@ -426,6 +430,7 @@ func (q *Queries) ListMessages(ctx context.Context, conversationID uuid.UUID) ([
 			&i.GenerationMs,
 			&i.Classification,
 			&i.ApiFilters,
+			&i.Suggestions,
 			&i.Feedback,
 			&i.CreatedAt,
 		); err != nil {
@@ -549,6 +554,21 @@ type SetFeedbackParams struct {
 
 func (q *Queries) SetFeedback(ctx context.Context, arg SetFeedbackParams) error {
 	_, err := q.db.Exec(ctx, setFeedback, arg.Feedback, arg.ID)
+	return err
+}
+
+const setMessageSuggestions = `-- name: SetMessageSuggestions :exec
+UPDATE messages SET suggestions = $1, updated_at = now() WHERE id = $2 AND role = 'answer'
+`
+
+type SetMessageSuggestionsParams struct {
+	Suggestions []byte
+	ID          uuid.UUID
+}
+
+// The only writer of messages.suggestions: the step runs once its answer is saved and sent.
+func (q *Queries) SetMessageSuggestions(ctx context.Context, arg SetMessageSuggestionsParams) error {
+	_, err := q.db.Exec(ctx, setMessageSuggestions, arg.Suggestions, arg.ID)
 	return err
 }
 

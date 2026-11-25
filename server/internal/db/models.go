@@ -39,6 +39,7 @@ type App struct {
 	SpeechToTextModelID   *uuid.UUID
 	ClassificationModelID *uuid.UUID
 	NoCategoryReply       *string
+	SuggestedQuestions    bool
 }
 
 type AppKnowledgeBasis struct {
@@ -155,6 +156,7 @@ type Message struct {
 	UpdatedAt        time.Time
 	Classification   []byte
 	ApiFilters       []byte
+	Suggestions      []byte
 }
 
 type MetadataField struct {

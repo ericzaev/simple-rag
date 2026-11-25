@@ -176,11 +176,13 @@ func toMessages(ms []chat.Message, withTrace bool) []Message {
 		out[i] = Message{
 			Id: m.ID, Role: MessageRole(m.Role), Content: m.Content, Interrupted: m.Interrupted, NoContext: m.NoContext,
 			Feedback: (*Feedback)(m.Feedback), Citations: toRetrieved(m.Citations), CreatedAt: m.CreatedAt, Images: toImageLinks(m.Images),
+			Suggestions: suggested(m.Suggestions),
 		}
 		if withTrace && m.Role == "answer" {
 			out[i].Trace = &PreviewTrace{
 				Classification: toClassification(m.Classification), Chunks: toRetrieved(m.Chunks), ApiFilters: toConditions(m.APIFilters),
 				RetrievalMs: int(m.RetrievalTime.Milliseconds()), GenerationMs: int(m.GenerationTime.Milliseconds()),
+				Suggestions: toSuggestions(m.Suggestions),
 			}
 			out[i].Usage = toUsage(m.Usage)
 		}
@@ -255,8 +257,10 @@ func (p answerStream) write(w http.ResponseWriter) error {
 	}
 
 	t := p.turn
+	saved := true
 	save := func(a chat.Answer) {
 		if err := t.Save(p.ctx, a); err != nil {
+			saved = false
 			logger(p.ctx).Error("saving the answer", "err", err) // the client already has it, or has left
 		}
 	}
@@ -293,7 +297,26 @@ func (p answerStream) write(w http.ResponseWriter) error {
 			RetrievalMs: int(t.RetrievalTime.Milliseconds()), GenerationMs: int(a.GenerationTime.Milliseconds()),
 		}
 	}
-	_ = send("message_end", end)
+	if send("message_end", end) != nil || !saved {
+		return nil
+	}
+
+	// Suggested Questions come once the answer is complete and saved, so it never waits for them.
+	// They are stored even when the client leaves meanwhile, and sent only if it is still there.
+	s, err := t.Suggest(p.ctx, a)
+	if err != nil {
+		logger(p.ctx).Error("saving the suggested questions", "err", err)
+	}
+	if s == nil || p.ctx.Err() != nil {
+		return nil
+	}
+	ev := ChatSuggestionsEvent{Suggestions: suggested(s)}
+	if p.trace {
+		ev.Trace = toSuggestions(s)
+	}
+	if len(ev.Suggestions) > 0 || p.trace {
+		_ = send("suggestions", ev)
+	}
 	return nil
 }
 
@@ -305,6 +328,23 @@ func toClassification(c *chat.Classification) *Classification {
 		Category: c.Category, Question: c.Question, StandaloneQuestion: c.StandaloneQuestion, Failed: c.Failed, FixedReply: c.FixedReply,
 		Error: nonEmpty(c.Error), ClassificationMs: int(c.Time.Milliseconds()), Usage: toUsage(c.Usage),
 		StaticFilter: toConditions(c.StaticFilter), Filters: toConditions(c.Filters), RetriedWithoutFilters: c.RetriedWithoutFilters,
+	}
+}
+
+// suggested is the Suggested Questions offered: empty, not null, when none were.
+func suggested(s *chat.Suggestions) []string {
+	if s == nil {
+		return []string{}
+	}
+	return append([]string{}, s.Questions...)
+}
+
+func toSuggestions(s *chat.Suggestions) *SuggestedQuestions {
+	if s == nil {
+		return nil
+	}
+	return &SuggestedQuestions{
+		Questions: suggested(s), Failed: s.Failed, Error: nonEmpty(s.Error), SuggestionsMs: int(s.Time.Milliseconds()), Usage: toUsage(s.Usage),
 	}
 }
 
@@ -353,7 +393,7 @@ func appSettings(b *AppInput) apps.Settings {
 		Name: b.Name, Description: deref(b.Description), SystemPrompt: deref(b.SystemPrompt), ChatModelID: b.ChatModelId,
 		Temperature: b.Temperature, MaxTokens: b.MaxTokens, HistoryWindow: b.HistoryWindow, TopK: b.TopK,
 		NotFoundReply: b.NotFoundReply, KnowledgeBaseIDs: b.KnowledgeBaseIds, SpeechToTextModelID: b.SpeechToTextModelId,
-		ClassificationModelID: b.ClassificationModelId, NoCategoryReply: b.NoCategoryReply,
+		ClassificationModelID: b.ClassificationModelId, NoCategoryReply: b.NoCategoryReply, SuggestedQuestions: deref(b.SuggestedQuestions),
 	}
 	for _, c := range deref(b.Categories) {
 		var filter []knowledge.Condition
@@ -371,6 +411,7 @@ func toApp(a apps.App) App {
 		Temperature: a.Temperature, MaxTokens: a.MaxTokens, HistoryWindow: a.HistoryWindow, TopK: a.TopK,
 		NotFoundReply: a.NotFoundReply, KnowledgeBaseIds: a.KnowledgeBaseIDs, SpeechToTextModelId: a.SpeechToTextModelID, Published: a.Published, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 		ClassificationModelId: a.ClassificationModelID, NoCategoryReply: a.NoCategoryReply, Categories: make([]Category, len(a.Categories)),
+		SuggestedQuestions: a.SuggestedQuestions,
 	}
 	for i, c := range a.Categories {
 		out.Categories[i] = Category{Name: c.Name, Description: c.Description, KnowledgeBaseIds: c.KnowledgeBaseIDs, Filter: toConditions(c.Filter)}

@@ -70,7 +70,8 @@
       "voice": "Голосовой ввод",
       "speechModel": "Модель speech-to-text",
       "classificationModel": "Модель классификации",
-      "noCategoryReply": "Текст ответа"
+      "noCategoryReply": "Текст ответа",
+      "suggestedQuestions": "Предложенные вопросы"
     },
     "form": {
       "general": "Приложение",
@@ -94,7 +95,9 @@
       "noSpeechModels": "Нет моделей speech-to-text. Добавьте её в разделе",
       "classificationDefault": "Как у модели чата",
       "classificationHint": "Выбирает категорию и переписывает вопрос с учётом истории. Можно взять модель подешевле.",
-      "classificationReset": "Как у модели чата"
+      "classificationReset": "Как у модели чата",
+      "suggestedQuestionsOn": "Включены",
+      "suggestedQuestionsHint": "Под ответом появятся до трёх кнопок с вопросами, которые можно задать дальше. Их пишет модель классификации по найденным Chunks."
     },
     "preview": {
       "title": "Preview",
@@ -248,7 +251,8 @@
       "noUsage": "модель не сообщила",
       "noChatCall": "модель не вызывалась",
       "timing": "Время",
-      "timingValue": "поиск {retrieval} мс · ответ {generation} мс · всего {total} мс",
+      "timingValue": "поиск {retrieval} мс · ответ {generation} мс",
+      "totalMs": "всего {ms} мс",
       "category": "Категория",
       "noCategory": "без категории",
       "noCategoryReply": "Отправлен текст для вопросов без категории — поиск и модель не вызывались.",
@@ -264,7 +268,12 @@
       "retried": "без фильтров LLM",
       "retriedHint": "С фильтрами из вопроса ничего не нашлось — поиск повторён без них, со статическим фильтром и фильтрами API.",
       "retryNotNeeded": "Не понадобился",
-      "apiFilters": "Фильтры API"
+      "apiFilters": "Фильтры API",
+      "suggestions": "Предложенные вопросы",
+      "noSuggestions": "модель не предложила ни одного",
+      "suggestionsFailed": "вызов модели не удался",
+      "suggestionsTokens": "Токены предложенных вопросов",
+      "suggestionsMs": "предложенные вопросы {ms} мс"
     },
     "composer": {
       "question": "Вопрос",

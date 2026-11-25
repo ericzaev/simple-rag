@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // How an answer was produced (uiux skill, Transparency for Admins): the Category and Standalone
 // Question, the Metadata filters (static from the Category, extracted by the LLM, passed by an API caller) and a retry without
-// the extracted ones, every retrieved Chunk with its score, tokens and timing. Preview and logs only.
+// the extracted ones, every retrieved Chunk with its score, the Suggested Questions (when that step ran),
+// tokens and timing. Preview and logs only.
 // `categorized`: the App has Categories. Without them Classification runs only to rewrite a
 // follow-up, so "no Category" would mean nothing and the row is left out.
 // `fields`: the App's Metadata Fields, to name filter fields and options by label.
@@ -14,9 +15,10 @@ const cls = computed(() => props.turn.trace?.classification ?? null)
 const showCategory = computed(() => !!cls.value && (props.categorized || !!cls.value.category || cls.value.fixed_reply))
 // The App's no-Category reply was sent: no search and no answer call.
 const fixedReply = computed(() => !!cls.value?.fixed_reply)
+const sq = computed(() => props.turn.trace?.suggestions ?? null)
 const total = computed(() => {
   const tr = props.turn.trace
-  return tr ? (cls.value?.classification_ms ?? 0) + tr.retrieval_ms + tr.generation_ms : 0
+  return tr ? (cls.value?.classification_ms ?? 0) + tr.retrieval_ms + tr.generation_ms + (sq.value?.suggestions_ms ?? 0) : 0
 })
 </script>
 
@@ -94,11 +96,31 @@ const total = computed(() => {
         <template v-if="turn.usage">{{ t('chat.answer.usage', { prompt: num(turn.usage.prompt_tokens), completion: num(turn.usage.completion_tokens), total: num(turn.usage.total_tokens) }) }}</template>
         <span v-else class="text-muted">{{ t(turn.noContext || fixedReply ? 'chat.answer.noChatCall' : 'chat.answer.noUsage') }}</span>
       </dd>
+      <template v-if="sq">
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.suggestions') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2 break-words">
+          <ul v-if="sq.questions.length" class="flex flex-col gap-1">
+            <li v-for="(q, i) in sq.questions" :key="i">{{ q }}</li>
+          </ul>
+          <template v-else-if="sq.failed">
+            <UBadge color="error" variant="subtle">{{ t('chat.answer.suggestionsFailed') }}</UBadge>
+            <div v-if="sq.error" class="text-xs text-failure">{{ sq.error }}</div>
+          </template>
+          <span v-else class="text-muted">{{ t('chat.answer.noSuggestions') }}</span>
+        </dd>
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.suggestionsTokens') }}</dt>
+        <dd class="border-t border-default px-3.5 py-2 tabular-nums">
+          <template v-if="sq.usage">{{ t('chat.answer.usage', { prompt: num(sq.usage.prompt_tokens), completion: num(sq.usage.completion_tokens), total: num(sq.usage.total_tokens) }) }}</template>
+          <span v-else class="text-muted">{{ t('chat.answer.noUsage') }}</span>
+        </dd>
+      </template>
       <template v-if="turn.trace">
         <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.timing') }}</dt>
         <dd class="border-t border-default px-3.5 py-2 tabular-nums">
           <template v-if="cls">{{ t('chat.answer.classificationMs', { ms: num(cls.classification_ms) }) }} · </template>
-          {{ t('chat.answer.timingValue', { retrieval: num(turn.trace.retrieval_ms), generation: num(turn.trace.generation_ms), total: num(total) }) }}
+          {{ t('chat.answer.timingValue', { retrieval: num(turn.trace.retrieval_ms), generation: num(turn.trace.generation_ms) }) }}
+          <template v-if="sq"> · {{ t('chat.answer.suggestionsMs', { ms: num(sq.suggestions_ms) }) }}</template>
+          · {{ t('chat.answer.totalMs', { ms: num(total) }) }}
         </dd>
       </template>
     </dl>

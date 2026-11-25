@@ -85,6 +85,7 @@ type Message struct {
 	Citations      []Chunk     // the Chunks Content cites
 	Images         []ImageLink // as in Answer: set for an App's API Key only
 	APIFilters     []knowledge.Condition
+	Suggestions    *Suggestions // nil when none were asked for (see Turn.Suggest)
 	Usage          *provider.TokenUsage
 	RetrievalTime  time.Duration
 	GenerationTime time.Duration
@@ -375,7 +376,7 @@ func (s *Service) visibleApp(ctx context.Context, c Caller, appID uuid.UUID) (ap
 // fails. The error says why it stopped; the Answer, flagged Interrupted, is still valid.
 // With no Chunks the App's not-found reply is the answer, and for a question that fits no
 // Category the App's no-Category reply when it has one; neither makes a chat call.
-// Save it with Save, however it ended.
+// Save it with Save, however it ended, then call Suggest.
 func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, error) {
 	// Only Images of the retrieved Chunks may be shown, and, for an App's API Key, signed.
 	allowed := imageIDs(t.Chunks)
@@ -661,6 +662,11 @@ func (s *Service) messages(ctx context.Context, conv uuid.UUID) ([]Message, erro
 		if r.Classification != nil {
 			if err := json.Unmarshal(r.Classification, &m.Classification); err != nil {
 				return nil, fmt.Errorf("decoding the classification of message %s: %w", r.ID, err)
+			}
+		}
+		if r.Suggestions != nil {
+			if err := json.Unmarshal(r.Suggestions, &m.Suggestions); err != nil {
+				return nil, fmt.Errorf("decoding the suggested questions of message %s: %w", r.ID, err)
 			}
 		}
 		if r.Role == "answer" {

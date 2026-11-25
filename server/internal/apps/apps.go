@@ -51,6 +51,8 @@ type Settings struct {
 	ClassificationModelID *uuid.UUID
 	// NoCategoryReply answers a question that fits no Category; nil searches all Knowledge Bases.
 	NoCategoryReply *string
+	// SuggestedQuestions: answers end with Suggested Questions the Classification Model writes.
+	SuggestedQuestions bool
 }
 
 // Category is a named topic of an App: its questions search only its Knowledge Bases, which
@@ -171,7 +173,7 @@ func (s *Service) Create(ctx context.Context, in Settings) (App, error) {
 			Name: in.Name, Description: in.Description, SystemPrompt: in.SystemPrompt, ChatModelID: in.ChatModelID,
 			Temperature: in.Temperature, MaxTokens: int32(in.MaxTokens), HistoryWindow: int32(in.HistoryWindow),
 			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply, SpeechToTextModelID: in.SpeechToTextModelID,
-			ClassificationModelID: in.ClassificationModelID, NoCategoryReply: in.NoCategoryReply,
+			ClassificationModelID: in.ClassificationModelID, NoCategoryReply: in.NoCategoryReply, SuggestedQuestions: in.SuggestedQuestions,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return s.nameTaken(ctx, in.Name)
@@ -198,7 +200,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, in Settings) (App, e
 			ID: id, Name: in.Name, Description: in.Description, SystemPrompt: in.SystemPrompt, ChatModelID: in.ChatModelID,
 			Temperature: in.Temperature, MaxTokens: int32(in.MaxTokens), HistoryWindow: int32(in.HistoryWindow),
 			TopK: int32(in.TopK), NotFoundReply: in.NotFoundReply, SpeechToTextModelID: in.SpeechToTextModelID,
-			ClassificationModelID: in.ClassificationModelID, NoCategoryReply: in.NoCategoryReply,
+			ClassificationModelID: in.ClassificationModelID, NoCategoryReply: in.NoCategoryReply, SuggestedQuestions: in.SuggestedQuestions,
 		})
 		if isViolation(err, "23505") {
 			return s.nameTaken(ctx, in.Name)
@@ -406,7 +408,7 @@ func toApp(r db.App, kbIDs []uuid.UUID, categories []byte) (App, error) {
 			Name: r.Name, Description: r.Description, SystemPrompt: r.SystemPrompt, ChatModelID: r.ChatModelID,
 			Temperature: r.Temperature, MaxTokens: int(r.MaxTokens), HistoryWindow: int(r.HistoryWindow),
 			TopK: int(r.TopK), NotFoundReply: r.NotFoundReply, KnowledgeBaseIDs: kbIDs, SpeechToTextModelID: r.SpeechToTextModelID,
-			ClassificationModelID: r.ClassificationModelID, NoCategoryReply: r.NoCategoryReply,
+			ClassificationModelID: r.ClassificationModelID, NoCategoryReply: r.NoCategoryReply, SuggestedQuestions: r.SuggestedQuestions,
 		},
 		Published: r.Published, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}

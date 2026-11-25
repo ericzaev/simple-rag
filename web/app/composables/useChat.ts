@@ -23,6 +23,8 @@ export type ChatTurn = {
   // From `message_end`: null when Classification did not run (or no Category fit, for `category`).
   category?: string | null
   standaloneQuestion?: string | null
+  // Suggested Questions, from the `suggestions` event or the saved answer; shown under the last answer only.
+  suggestions?: string[]
   failure?: { text: string, requestId?: string }
 }
 
@@ -59,6 +61,7 @@ export function messagesToTurns(messages: Message[]): ChatTurn[] {
       feedback: m.feedback,
       trace: m.trace,
       usage: m.usage ?? null,
+      suggestions: m.suggestions,
     })
   }
   return turns
@@ -78,16 +81,20 @@ export function useChat(send: Send, onStart?: (e: Schemas['ChatStartEvent']) => 
   function ask(question: string) {
     const q = question.trim()
     if (!q || q.length > 4000 || streaming.value) return false
+    // The last answer may still be waiting for its Suggested Questions: nobody wants them now.
+    controller?.abort()
     turns.value.push({ question: q, answer: '', state: 'streaming', citations: [], noContext: false })
-    controller = new AbortController()
+    const c = (controller = new AbortController())
     streaming.value = true
-    run(q, turns.value.at(-1)!, controller.signal)
+    run(q, turns.value.at(-1)!, c)
     return true
   }
 
-  async function run(q: string, turn: ChatTurn, signal: AbortSignal) {
+  // The answer is done at `message_end`, and the User may ask again from then on. The stream is still
+  // read to its close, for the `suggestions` event that may follow.
+  async function run(q: string, turn: ChatTurn, c: AbortController) {
     try {
-      const { data, error } = await send(q, signal)
+      const { data, error } = await send(q, c.signal)
       if (!data) {
         turn.state = 'failed'
         turn.failure = failure(errorBody(error))
@@ -104,6 +111,11 @@ export function useChat(send: Send, onStart?: (e: Schemas['ChatStartEvent']) => 
           onStart?.(payload)
         }
         else if (value.event === 'message') turn.answer += (payload as ChatMessageEvent).text
+        else if (value.event === 'suggestions') {
+          const s = payload as Schemas['ChatSuggestionsEvent']
+          turn.suggestions = s.suggestions
+          if (s.trace && turn.trace) turn.trace.suggestions = s.trace // Preview only
+        }
         else if (value.event === 'message_end') {
           const end = payload as ChatMessageEndEvent
           Object.assign(turn, {
@@ -116,6 +128,7 @@ export function useChat(send: Send, onStart?: (e: Schemas['ChatStartEvent']) => 
             standaloneQuestion: end.standalone_question,
             state: 'done',
           })
+          streaming.value = false
         }
         else if (value.event === 'error') {
           turn.state = 'interrupted'
@@ -125,6 +138,7 @@ export function useChat(send: Send, onStart?: (e: Schemas['ChatStartEvent']) => 
     }
     catch {
       // Stop, leaving the page, or a dropped connection: whatever arrived stays, marked interrupted.
+      // An answer that had ended (the next question cancelled its wait for Suggested Questions) stays done.
     }
     finally {
       if (turn.state === 'streaming') {
@@ -133,8 +147,10 @@ export function useChat(send: Send, onStart?: (e: Schemas['ChatStartEvent']) => 
         // could 404: no Feedback until the Conversation is read again.
         turn.messageId = undefined
       }
-      streaming.value = false
-      controller = undefined
+      if (controller === c) { // not replaced by the next question meanwhile
+        streaming.value = false
+        controller = undefined
+      }
     }
   }
 

@@ -42,6 +42,7 @@ export function appSchema(t: (key: string) => string) {
     no_category_reply: z.string().trim().min(1, t('validation.required')).max(2000, t('validation.too_long')).nullable(),
     // Voice input is on when set; null turns it off.
     speech_to_text_model_id: z.string().nullable(),
+    suggested_questions: z.boolean(),
   })
 }
 

@@ -38,6 +38,8 @@ const state = reactive({
   // Null: the chat Model classifies / no Category searches every Knowledge Base. Sent on every save too.
   classification_model_id: null as string | null,
   no_category_reply: null as string | null,
+  // Sent on every save too: left out, the PUT turns Suggested Questions off.
+  suggested_questions: false,
   ...props.app,
   // A copy, so editing a Category leaves the App as loaded until it is saved.
   categories: (props.app?.categories ?? []).map(c => ({ ...c, knowledge_base_ids: [...c.knowledge_base_ids], filter: c.filter.map(f => ({ ...f })) })),
@@ -285,6 +287,10 @@ async function save(e: FormSubmitEvent<State>) {
             </p>
           </div>
         </fieldset>
+
+        <UFormField :label="t('apps.fields.suggestedQuestions')" name="suggested_questions" :help="t('apps.form.suggestedQuestionsHint')" orientation="horizontal" :ui="row">
+          <UCheckbox v-model="state.suggested_questions" :label="t('apps.form.suggestedQuestionsOn')" />
+        </UFormField>
       </div>
     </UCard>
 

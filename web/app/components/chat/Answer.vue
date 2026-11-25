@@ -2,8 +2,9 @@
 // One question and its answer (Main and Chat mockups): the question bubble, then the answer with its
 // [n] markers linked to the numbered sources. The default slot sits under the answer (Feedback).
 // `anchor` keeps the source ids unique on the page. `admin` adds what only Admins see (uiux skill,
-// Transparency for Admins): sources link to their Document and show their score.
-const props = defineProps<{ turn: ChatTurn, anchor: string, admin?: boolean }>()
+// Transparency for Admins): sources link to their Document and show their score. `suggest` (the last
+// answer only) shows its Suggested Questions as buttons that ask them; they go once anything is sent.
+const props = defineProps<{ turn: ChatTurn, anchor: string, admin?: boolean, suggest?: (question: string) => void }>()
 
 const { t, locale } = useI18n()
 const metaLine = (c: RetrievedChunk) => metadataLine({ t, locale: locale.value }, c.metadata)
@@ -107,6 +108,10 @@ function toggle(n: number) {
       </div>
 
       <slot />
+
+      <div v-if="suggest && turn.state === 'done' && turn.suggestions?.length" role="group" :aria-label="t('chat.answer.suggestions')" class="flex flex-wrap gap-2">
+        <UButton v-for="(q, k) in turn.suggestions" :key="k" variant="suggestion" @click="suggest(q)">{{ q }}</UButton>
+      </div>
     </div>
   </div>
 </template>

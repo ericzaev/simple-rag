@@ -96,6 +96,10 @@ _Avoid_: Chat, session, thread
 One turn in a Conversation, either a question or an answer.
 _Avoid_: Turn, reply
 
+**Suggested Question**:
+A question the system offers under an answer for the User to ask next, written from the retrieved Chunks so it stays answerable. Sending it is the same as typing it as the next question.
+_Avoid_: Follow-up, recommended question, quick reply
+
 **Feedback**:
 A thumbs-up or thumbs-down rating a person gives to an answer Message.
 _Avoid_: Rating, reaction, vote

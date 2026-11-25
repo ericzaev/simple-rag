@@ -149,12 +149,14 @@ func (w world) preview(q string) *http.Response {
 	return res
 }
 
-// answer is a whole Preview stream, checked for shape: start, deltas, then one end or error.
+// answer is a whole Preview stream, checked for shape: start, deltas, then one end (followed by
+// at most one suggestions event) or error.
 type answer struct {
-	start  httpapi.ChatStartEvent
-	deltas string
-	end    *httpapi.ChatMessageEndEvent
-	err    *httpapi.ChatErrorEvent
+	start       httpapi.ChatStartEvent
+	deltas      string
+	end         *httpapi.ChatMessageEndEvent
+	err         *httpapi.ChatErrorEvent
+	suggestions *httpapi.ChatSuggestionsEvent // nil without the event
 }
 
 func (w world) ask(q string) answer {
@@ -170,6 +172,10 @@ func (w world) read(res *http.Response) answer {
 	}
 	var a answer
 	a.start = testkit.Decode[httpapi.ChatStartEvent](w.t, evs[0].Data)
+	if n := len(evs); n > 2 && evs[n-2].Name == "message_end" && evs[n-1].Name == "suggestions" {
+		e := testkit.Decode[httpapi.ChatSuggestionsEvent](w.t, evs[n-1].Data)
+		a.suggestions, evs = &e, evs[:n-1]
+	}
 	for _, ev := range evs[1 : len(evs)-1] {
 		if ev.Name != "message" {
 			w.t.Fatalf("want only message events between start and the last event, got %s", ev.Name)

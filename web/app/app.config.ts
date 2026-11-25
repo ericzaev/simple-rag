@@ -3,12 +3,20 @@ export default defineAppConfig({
     colors: { primary: 'clarity', info: 'clarity', neutral: 'neutral' },
     button: {
       slots: { base: 'h-9 px-4 text-xs font-semibold uppercase tracking-[0.12em] rounded-md justify-center' },
+      // `variant="suggestion"`: a Suggested Question under an answer. Its own variant, so no other button
+      // changes; styled below, as compound classes come after the size ones (text-sm, py-1.5) and win.
+      variants: { variant: { suggestion: '' } },
       compoundVariants: [
         { color: 'primary', variant: 'solid', class: 'hover:bg-clarity-700' },
         // Action inside a warning alert: yellow-500 on the warning background fails contrast.
         { color: 'warning', variant: 'link', class: 'text-warn-text hover:text-warn-text hover:underline' },
         // A quiet text action beside content (clear a value, clear filters): reads as a link, not a Clarity button.
         { color: 'neutral', variant: 'link', class: 'h-auto normal-case tracking-normal font-medium' },
+        // A Suggested Question (`variant="suggestion"`): primary outline, its text as typed (not uppercase) and wrapping.
+        {
+          variant: 'suggestion',
+          class: 'h-auto min-h-11 sm:min-h-9 py-2 justify-start text-start text-[13px] font-normal normal-case tracking-normal whitespace-normal break-words text-primary ring ring-inset ring-primary/50 hover:bg-primary/10 active:bg-primary/10 outline-primary/25 focus-visible:outline-3 focus-visible:ring-primary',
+        },
       ],
     },
     input: {

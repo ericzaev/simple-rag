@@ -28,7 +28,8 @@ type FakeOpenAI struct {
 
 	mu                 sync.Mutex
 	replies            []string
-	jsonReplies        []string // for requests with a response_format: Classification
+	jsonReplies        []string // for requests with a response_format: Classification, Suggested Questions
+	jsonDelay          time.Duration
 	transcript         string
 	noStructuredOutput bool
 	noStreamUsage      bool
@@ -94,6 +95,13 @@ func (f *FakeOpenAI) ScriptJSON(replies ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.jsonReplies = append(f.jsonReplies, replies...)
+}
+
+// DelayJSON makes every later reply to a JSON request take d, so a test can see the call's time counted.
+func (f *FakeOpenAI) DelayJSON(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jsonDelay = d
 }
 
 // JSONRequests returns the body of every chat request that asked for JSON so far, in order.
@@ -430,7 +438,16 @@ func (f *FakeOpenAI) chat(w http.ResponseWriter, r *http.Request) {
 	*queue = (*queue)[1:]
 	wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 	streamError, streamCut, pieceRunes := f.streamError, f.streamCut, f.pieceRunes
+	var delay time.Duration
+	if req.ResponseFormat != nil {
+		delay = f.jsonDelay
+	}
 	f.mu.Unlock()
+	select {
+	case <-time.After(delay):
+	case <-r.Context().Done():
+		return
+	}
 
 	if !req.Stream && f.stall(r) {
 		return

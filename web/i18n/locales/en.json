@@ -70,7 +70,8 @@
       "voice": "Voice input",
       "speechModel": "Speech-to-text Model",
       "classificationModel": "Classification Model",
-      "noCategoryReply": "Reply text"
+      "noCategoryReply": "Reply text",
+      "suggestedQuestions": "Suggested Questions"
     },
     "form": {
       "general": "App",
@@ -94,7 +95,9 @@
       "noSpeechModels": "There are no speech-to-text Models. Add one in",
       "classificationDefault": "Same as the chat Model",
       "classificationHint": "Picks the Category and rewrites the question using the history. A cheaper Model will do.",
-      "classificationReset": "Use the chat Model"
+      "classificationReset": "Use the chat Model",
+      "suggestedQuestionsOn": "On",
+      "suggestedQuestionsHint": "Up to three buttons with questions to ask next appear under the answer. The Classification Model writes them from the retrieved Chunks."
     },
     "preview": {
       "title": "Preview",
@@ -248,7 +251,8 @@
       "noUsage": "not reported by the Model",
       "noChatCall": "the Model was not called",
       "timing": "Time",
-      "timingValue": "retrieval {retrieval} ms · generation {generation} ms · total {total} ms",
+      "timingValue": "retrieval {retrieval} ms · generation {generation} ms",
+      "totalMs": "total {ms} ms",
       "category": "Category",
       "noCategory": "no Category",
       "noCategoryReply": "The reply for questions with no Category was sent: no search, the Model was not called.",
@@ -264,7 +268,12 @@
       "retried": "without LLM filters",
       "retriedHint": "Nothing matched the filters from the question, so the search ran again without them, keeping the static and API filters.",
       "retryNotNeeded": "Not needed",
-      "apiFilters": "API filters"
+      "apiFilters": "API filters",
+      "suggestions": "Suggested Questions",
+      "noSuggestions": "the Model offered none",
+      "suggestionsFailed": "Model call failed",
+      "suggestionsTokens": "Suggested Questions tokens",
+      "suggestionsMs": "Suggested Questions {ms} ms"
     },
     "composer": {
       "question": "Question",

@@ -51,6 +51,7 @@ UI copy uses these terms for glossary concepts, and code uses the glossary's Eng
 | Standalone Question | Standalone Question (Preview and logs only) |
 | Preview | Preview |
 | Conversation / Message | разговор / сообщение |
+| Suggested Question | предложенный вопрос |
 | Feedback | оценка |
 | Model Provider / Model | провайдер моделей / модель |
 | API Key | API-ключ |

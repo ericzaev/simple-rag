@@ -81,6 +81,7 @@ watch(streaming, (on) => {
   if (!on) loadConversations()
 })
 const question = ref('')
+const composer = useTemplateRef('composer')
 
 async function openConversation(id: string) {
   try {
@@ -246,11 +247,18 @@ const navLink = 'flex items-center gap-2.5 px-5 py-2 text-default hover:bg-nav-a
         <template v-else>
           <div class="flex flex-1 flex-col gap-5 p-6" aria-live="polite">
             <p v-if="!turns.length && !conversationId" class="py-6 text-center text-[13px] text-muted">{{ t('chat.empty') }}</p>
-            <ChatAnswer v-for="(turn, i) in turns" :key="i" :turn="turn" :anchor="`src-${i}`" :admin="isAdmin">
+            <ChatAnswer
+              v-for="(turn, i) in turns"
+              :key="i"
+              :turn="turn"
+              :anchor="`src-${i}`"
+              :admin="isAdmin"
+              :suggest="i === turns.length - 1 && !composer?.busy ? composer?.ask : undefined"
+            >
               <ChatFeedback v-if="turn.messageId && turn.state !== 'streaming'" :turn="turn" />
             </ChatAnswer>
           </div>
-          <ChatComposer v-model="question" :streaming="streaming" :ask="ask" :voice-app="app.voice_input ? app.id : undefined" class="sticky bottom-0" @stop="stop" />
+          <ChatComposer ref="composer" v-model="question" :streaming="streaming" :ask="ask" :voice-app="app.voice_input ? app.id : undefined" class="sticky bottom-0" @stop="stop" />
         </template>
       </template>
     </div>

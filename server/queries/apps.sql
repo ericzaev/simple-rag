@@ -26,8 +26,8 @@ SELECT id FROM apps WHERE name = $1;
 
 -- name: CreateApp :one
 INSERT INTO apps (name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply,
-                  speech_to_text_model_id, classification_model_id, no_category_reply)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                  speech_to_text_model_id, classification_model_id, no_category_reply, suggested_questions)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (name) DO NOTHING
 RETURNING id;
 
@@ -35,7 +35,7 @@ RETURNING id;
 UPDATE apps SET
     name = $2, description = $3, system_prompt = $4, chat_model_id = $5, temperature = $6,
     max_tokens = $7, history_window = $8, top_k = $9, not_found_reply = $10, speech_to_text_model_id = $11,
-    classification_model_id = $12, no_category_reply = $13, updated_at = now()
+    classification_model_id = $12, no_category_reply = $13, suggested_questions = $14, updated_at = now()
 WHERE id = $1;
 
 -- name: ListExistingKnowledgeBaseIDs :many

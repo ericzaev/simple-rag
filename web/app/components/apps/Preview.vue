@@ -28,6 +28,7 @@ async function send(question: string, signal: AbortSignal) {
 }
 const { turns, streaming, ask, stop } = useChat(send, e => (conversationId = e.conversation_id))
 const question = ref('')
+const composer = useTemplateRef('composer')
 function clear() {
   stop()
   turns.value = []
@@ -47,11 +48,11 @@ function clear() {
       <p v-if="!turns.length" class="py-6 text-center text-[13px] text-muted">{{ t('apps.preview.empty') }}</p>
 
       <template v-for="(turn, i) in turns" :key="i">
-        <ChatAnswer :turn="turn" :anchor="`src-${i}`" admin />
+        <ChatAnswer :turn="turn" :anchor="`src-${i}`" admin :suggest="i === turns.length - 1 && !composer?.busy ? composer?.ask : undefined" />
         <ChatTrace v-if="turn.state === 'done'" :turn="turn" :open="i === turns.length - 1" :categorized :fields />
       </template>
     </div>
 
-    <ChatComposer v-model="question" :streaming="streaming" :ask="ask" :voice-app="voice ? appId : undefined" class="mt-auto rounded-b-md" @stop="stop" />
+    <ChatComposer ref="composer" v-model="question" :streaming="streaming" :ask="ask" :voice-app="voice ? appId : undefined" class="mt-auto rounded-b-md" @stop="stop" />
   </section>
 </template>

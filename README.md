@@ -22,8 +22,8 @@ docker compose. Caddy in front for automatic HTTPS is optional.
 - **Apps**: a prompt, a chat Model and the Knowledge Bases it answers from. Optional Categories
   classify a question to pick which Knowledge Bases to search; follow-ups are rewritten into a
   standalone question. Results across Knowledge Bases are merged with RRF.
-- **Chat** with streamed answers (SSE), citations, voice input, feedback and conversation logs
-  with a retrieval trace. Admins preview an App while editing it; Members chat with Published Apps.
+- **Chat** with streamed answers (SSE), citations, voice input, optional Suggested Questions
+  (up to 3 questions offered under an answer), feedback and conversation logs with a retrieval trace. Admins preview an App while editing it; Members chat with Published Apps.
 - **Users and roles**: Admins set everything up, Members only chat. Provider API keys are
   encrypted at rest under `MASTER_KEY`.
 - **Public API** (`/v1`) with scoped API Keys: manage a Knowledge Base's Documents from another
@@ -176,7 +176,8 @@ curl -N https://rag.example.com/v1/apps/$APP_ID/messages \
 ```
 
 The response is an SSE stream: `start`, `message` pieces, then `message_end` (with citations,
-images and usage) or `error`. Pass the returned `conversation_id` to continue the conversation.
+images and usage) or `error`. When the App offers Suggested Questions, a `suggestions` event
+may follow `message_end`, so read until the stream closes. Pass the returned `conversation_id` to continue the conversation.
 
 ## Development
 

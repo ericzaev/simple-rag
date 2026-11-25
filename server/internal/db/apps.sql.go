@@ -13,8 +13,8 @@ import (
 
 const createApp = `-- name: CreateApp :one
 INSERT INTO apps (name, description, system_prompt, chat_model_id, temperature, max_tokens, history_window, top_k, not_found_reply,
-                  speech_to_text_model_id, classification_model_id, no_category_reply)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                  speech_to_text_model_id, classification_model_id, no_category_reply, suggested_questions)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (name) DO NOTHING
 RETURNING id
 `
@@ -32,6 +32,7 @@ type CreateAppParams struct {
 	SpeechToTextModelID   *uuid.UUID
 	ClassificationModelID *uuid.UUID
 	NoCategoryReply       *string
+	SuggestedQuestions    bool
 }
 
 func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (uuid.UUID, error) {
@@ -48,6 +49,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (uuid.UUID
 		arg.SpeechToTextModelID,
 		arg.ClassificationModelID,
 		arg.NoCategoryReply,
+		arg.SuggestedQuestions,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -95,7 +97,7 @@ func (q *Queries) DeleteAppCategories(ctx context.Context, appID uuid.UUID) erro
 }
 
 const getApp = `-- name: GetApp :one
-SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply,
+SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply, a.suggested_questions,
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
        coalesce((SELECT jsonb_agg(jsonb_build_object(
                     'name', c.name, 'description', c.description, 'filter', c.filter,
@@ -132,6 +134,7 @@ func (q *Queries) GetApp(ctx context.Context, id uuid.UUID) (GetAppRow, error) {
 		&i.App.SpeechToTextModelID,
 		&i.App.ClassificationModelID,
 		&i.App.NoCategoryReply,
+		&i.App.SuggestedQuestions,
 		&i.KnowledgeBaseIds,
 		&i.Categories,
 	)
@@ -150,7 +153,7 @@ func (q *Queries) GetAppByName(ctx context.Context, name string) (uuid.UUID, err
 }
 
 const listApps = `-- name: ListApps :many
-SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply,
+SELECT a.id, a.name, a.description, a.system_prompt, a.chat_model_id, a.temperature, a.max_tokens, a.history_window, a.top_k, a.not_found_reply, a.created_at, a.updated_at, a.published, a.speech_to_text_model_id, a.classification_model_id, a.no_category_reply, a.suggested_questions,
        ARRAY(SELECT ak.kb_id FROM app_knowledge_bases ak WHERE ak.app_id = a.id ORDER BY ak.kb_id)::uuid[] AS knowledge_base_ids,
        coalesce((SELECT jsonb_agg(jsonb_build_object(
                     'name', c.name, 'description', c.description, 'filter', c.filter,
@@ -194,6 +197,7 @@ func (q *Queries) ListApps(ctx context.Context, publishedOnly bool) ([]ListAppsR
 			&i.App.SpeechToTextModelID,
 			&i.App.ClassificationModelID,
 			&i.App.NoCategoryReply,
+			&i.App.SuggestedQuestions,
 			&i.KnowledgeBaseIds,
 			&i.Categories,
 		); err != nil {
@@ -272,7 +276,7 @@ const updateApp = `-- name: UpdateApp :execrows
 UPDATE apps SET
     name = $2, description = $3, system_prompt = $4, chat_model_id = $5, temperature = $6,
     max_tokens = $7, history_window = $8, top_k = $9, not_found_reply = $10, speech_to_text_model_id = $11,
-    classification_model_id = $12, no_category_reply = $13, updated_at = now()
+    classification_model_id = $12, no_category_reply = $13, suggested_questions = $14, updated_at = now()
 WHERE id = $1
 `
 
@@ -290,6 +294,7 @@ type UpdateAppParams struct {
 	SpeechToTextModelID   *uuid.UUID
 	ClassificationModelID *uuid.UUID
 	NoCategoryReply       *string
+	SuggestedQuestions    bool
 }
 
 func (q *Queries) UpdateApp(ctx context.Context, arg UpdateAppParams) (int64, error) {
@@ -307,6 +312,7 @@ func (q *Queries) UpdateApp(ctx context.Context, arg UpdateAppParams) (int64, er
 		arg.SpeechToTextModelID,
 		arg.ClassificationModelID,
 		arg.NoCategoryReply,
+		arg.SuggestedQuestions,
 	)
 	if err != nil {
 		return 0, err
