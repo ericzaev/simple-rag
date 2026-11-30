@@ -91,6 +91,16 @@ const total = computed(() => {
           </li>
         </ol>
       </dd>
+      <!-- What the chat Model got as its system message; null when no chat call was made, and in logs. -->
+      <template v-if="turn.trace?.system_message">
+        <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.systemMessage') }}</dt>
+        <dd class="min-w-0 border-t border-default px-3.5 py-2">
+          <details>
+            <summary class="cursor-pointer text-primary">{{ t('chat.answer.systemMessageShow', { n: num(turn.trace.system_message.length) }) }}</summary>
+            <pre class="mt-1.5 max-h-96 overflow-auto font-mono text-xs whitespace-pre-wrap break-words">{{ turn.trace.system_message }}</pre>
+          </details>
+        </dd>
+      </template>
       <dt class="border-t border-default px-3.5 py-2 font-medium text-toned">{{ t('chat.answer.tokens') }}</dt>
       <dd class="border-t border-default px-3.5 py-2 tabular-nums">
         <template v-if="turn.usage">{{ t('chat.answer.usage', { prompt: num(turn.usage.prompt_tokens), completion: num(turn.usage.completion_tokens), total: num(turn.usage.total_tokens) }) }}</template>

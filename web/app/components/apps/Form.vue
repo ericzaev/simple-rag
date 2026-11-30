@@ -149,6 +149,10 @@ const row = { root: 'flex-col justify-start gap-1 sm:flex-row sm:items-center sm
 const boxed = 'rounded-md border border-line px-2.5 py-2 break-normal'
 const small = { label: 'text-[11px] font-normal text-muted' }
 
+// The `system_prompt` template data (AppInput in api/openapi.yaml): code, so not translated.
+const templateVars = { question: '.Question', date: '.Date', category: '.Category', context: '.Context', chunks: '.Chunks', default: 'default' }
+const templateExample = '{{ range .Chunks }}[{{ .N }}] {{ .Title }} ({{ default "#" .Meta.link }})\n{{ .Text }}\n{{ end }}'
+
 const form = useTemplateRef('form')
 const duplicateId = ref<string>()
 watch(() => state.name, () => (duplicateId.value = undefined))
@@ -246,6 +250,18 @@ async function save(e: FormSubmitEvent<State>) {
 
         <UFormField :label="t('apps.fields.systemPrompt')" name="system_prompt" :help="t('apps.form.systemPromptHint')" orientation="horizontal" :ui="{ ...row, root: `${row.root} sm:items-start`, container: 'w-full min-w-0' }">
           <UTextarea v-model="state.system_prompt" :rows="4" autoresize :maxrows="16" :ui="{ base: boxed }" class="w-full" />
+          <details class="mt-1.5 text-xs text-muted">
+            <summary class="cursor-pointer text-primary">{{ t('apps.form.templateVars') }}</summary>
+            <p class="mt-1.5">{{ t('apps.form.templateIntro') }}</p>
+            <dl class="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+              <template v-for="(code, key) in templateVars" :key="key">
+                <dt><code class="font-mono text-default">{{ code }}</code></dt>
+                <dd>{{ t(`apps.form.templateVar.${key}`) }}</dd>
+              </template>
+            </dl>
+            <p class="mt-1.5">{{ t('apps.form.templateExample') }}</p>
+            <pre class="mt-1 overflow-x-auto rounded-md bg-quiet-bg px-2.5 py-2 font-mono text-default">{{ templateExample }}</pre>
+          </details>
         </UFormField>
 
         <UFormField :label="t('apps.fields.knowledgeBases')" name="knowledge_base_ids" orientation="horizontal" :ui="row">

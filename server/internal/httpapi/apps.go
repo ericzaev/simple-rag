@@ -295,6 +295,7 @@ func (p answerStream) write(w http.ResponseWriter) error {
 		end.Trace = &PreviewTrace{
 			Classification: toClassification(t.Classification), Chunks: toRetrieved(t.Chunks), ApiFilters: toConditions(t.APIFilters),
 			RetrievalMs: int(t.RetrievalTime.Milliseconds()), GenerationMs: int(a.GenerationTime.Milliseconds()),
+			SystemMessage: nonEmpty(a.SystemMessage),
 		}
 	}
 	if send("message_end", end) != nil || !saved {

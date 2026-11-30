@@ -305,6 +305,9 @@ func (s *Service) validate(ctx context.Context, in *Settings) error {
 	if in.Name == "" {
 		fields = append(fields, FieldError{"name", "required", "name must not be blank"})
 	}
+	if msg := CheckPrompt(in.SystemPrompt); msg != "" {
+		fields = append(fields, FieldError{"system_prompt", "invalid_template", msg})
+	}
 	if strings.TrimSpace(in.NotFoundReply) == "" {
 		fields = append(fields, FieldError{"not_found_reply", "required", "not_found_reply must not be blank"})
 	}

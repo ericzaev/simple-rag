@@ -1650,7 +1650,9 @@ export interface components {
                  *     this External ID; send the version again), in_use, not_indexed (409: a Document's Chunks can be edited only while it
                  *     is ready, needs_metadata or disabled), reindex_in_progress (409: the Knowledge Base's embedding Model is
                  *     already being changed), upstream_error, bad_request, not_found, method_not_allowed, payload_too_large,
-                 *     audio_too_large (413: audio over its speech-to-text Model's max file size), internal,
+                 *     audio_too_large (413: audio over its speech-to-text Model's max file size), prompt_error (an
+                 *     answer's `system_prompt` template failed to render or rendered past 32 KiB; the message is
+                 *     fixed, the details are in the server log), internal,
                  *     canceled (the client left mid-request, so it never sees this).
                  */
                 code: string;
@@ -1926,6 +1928,23 @@ export interface components {
              * @description The Admin's instructions, placed before fixed rules the server always adds: answer only
              *     from the context, cite as [n], say when the answer is not there, never count or total
              *     across documents, answer in the question's language.
+             *
+             *     A Go `text/template` (missing map keys are empty). Its data: `.Question` (as asked),
+             *     `.Date` (today, `2006-01-02`), `.Category` (the chosen Category's name, empty without
+             *     one), `.Context` (the rules and the numbered context) and `.Chunks` (each with `.N`, its
+             *     `[n]`; `.Title`; `.Meta`, values by Metadata Field key; `.Text`). One function:
+             *     `default`, e.g. `{{ default "#" .Meta.link }}`. Without `.Context` the context follows
+             *     the prompt, or only the rules when the result holds some Chunk's `.Text`. `.Context` and
+             *     each `.Text` go in where they first appear and are left out anywhere else, and do not
+             *     count toward the 32 KiB the rest of the rendered prompt may take. `.Context` brings only
+             *     the rules when some Chunk's `.Text` is laid out too. `.Text` and `.Context` can only be
+             *     placed, not transformed: `len`, `slice` or `printf` on them see a placeholder. On save
+             *     the prompt is parsed and rendered on one sample Chunk: a failure (bad syntax, a misspelt
+             *     field, past 32 KiB) is a 422 `invalid_template` on `system_prompt`, whose message names
+             *     the line (`line 3: unexpected "}" in operand`, `line 1:3: executing … can't evaluate
+             *     field Questoin …`) or is `it renders past 32 KiB`. One that still fails on real data, or
+             *     renders past 32 KiB with more Chunks, fails the answer with `prompt_error`. A prompt
+             *     stored before prompts were templates that fails this check is sent as plain text.
              * @default
              */
             system_prompt: string;
@@ -2155,6 +2174,12 @@ export interface components {
         /** @description How an answer was produced, in the Preview and in the logs. */
         PreviewTrace: {
             /**
+             * @description The system message the chat Model got: the App's `system_prompt` rendered, with the
+             *     rules and context put in. Preview only: null in the logs, and when no chat call was
+             *     made (`no_context`, `no_category_reply`).
+             */
+            system_message: string | null;
+            /**
              * @description Null when no Suggested Questions were asked for: the App has them off, the answer is a
              *     fixed reply (`not_found_reply`, `no_category_reply`), it stopped early, or it was saved
              *     before they existed. Always null in the Preview's `message_end`, as the call runs after
@@ -2327,7 +2352,12 @@ export interface components {
             conversation_id: string;
             /** Format: uuid */
             message_id: string;
-            /** @description A code from `Error`, in practice `upstream_error` (the chat Model failed) or `internal`. */
+            /**
+             * @description A code from `Error`, in practice `upstream_error` (the chat Model failed), `prompt_error`
+             *     (the App's `system_prompt` template failed to render, or rendered past 32 KiB; no chat
+             *     call was made; `message` is always "the App's system prompt could not be rendered", the
+             *     details are in the server log with the App id) or `internal`.
+             */
             code: string;
             message: string;
             /** @description Quote it when reporting an `internal` error. */
@@ -2608,7 +2638,8 @@ export interface components {
              *     too_long, out_of_range, not_applicable, taken (a key already in use), reserved (a System Field
              *     key), immutable (a property that cannot change), in_use (a select option Documents still use),
              *     not_found (an id in the body that names nothing there), not_attached (a Category's Knowledge
-             *     Base that is not attached to the App), invalid.
+             *     Base that is not attached to the App), invalid_template (a `system_prompt` that does not parse;
+             *     the message starts with `line N:`), invalid.
              */
             code: string;
             message: string;

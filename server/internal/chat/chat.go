@@ -5,6 +5,7 @@ package chat
 import (
 	"context"
 	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -66,6 +67,7 @@ type Answer struct {
 	NoContext      bool                 // the App's not-found reply, without a chat call
 	Interrupted    bool                 // Text is partial
 	GenerationTime time.Duration
+	SystemMessage  string // as the chat Model got it; "" without a chat call
 
 	saved string // Text with its markers as stored
 }
@@ -394,11 +396,14 @@ func (t *Turn) Answer(ctx context.Context, onDelta func(string) error) (Answer, 
 	} else if len(t.Chunks) == 0 {
 		a = Answer{Text: t.app.NotFoundReply, NoContext: true}
 		err = send(a.Text)
+	} else if msgs, perr := t.prompt(ctx); perr != nil {
+		err = perr
 	} else {
+		a.SystemMessage = msgs[0].Content
 		var b strings.Builder
 		f := markerFilter{allowed: allowed}
 		started := time.Now()
-		a.Usage, err = provider.StreamChat(ctx, t.target, prompt(t.app.SystemPrompt, t.Chunks, t.history, t.question),
+		a.Usage, err = provider.StreamChat(ctx, t.target, msgs,
 			provider.ChatParams{Temperature: &t.app.Temperature, MaxTokens: &t.app.MaxTokens},
 			func(d string) error {
 				if d = f.push(d); d == "" {
@@ -698,13 +703,83 @@ const rules = `Rules:
 - Never count, total or otherwise aggregate across documents: you see only a few fragments, so such a number would be wrong. If asked to, say that you cannot.
 - Answer in the language of the question.`
 
-// prompt is the system message with the context, then the history, then the question.
-func prompt(systemPrompt string, chunks []Chunk, history []provider.Message, question string) []provider.Message {
-	var b strings.Builder
-	if systemPrompt != "" {
-		b.WriteString(systemPrompt + "\n\n")
+// ErrPrompt is an App's system prompt that failed to render or rendered past 32 KiB.
+// Its details, which can quote the prompt, go to the log only.
+var ErrPrompt = errors.New("the App's system prompt could not be rendered")
+
+// prompt is the system message, then the history, then the question. The system message is the
+// App's prompt rendered, with the rules and the context in place of .Context, or after it; only
+// the rules when the result holds a Chunk's .Text. A placeholder is replaced where it first
+// appears and dropped elsewhere, so nothing goes in twice. A prompt without template syntax
+// renders as itself, and one stored before prompts were templates that fails the save-time check
+// is used as it is: either is followed by the rules and the context, as before.
+func (t *Turn) prompt(ctx context.Context) ([]provider.Message, error) {
+	full := rules + "\n\nContext:\n" + contextEntries(t.Chunks)
+	var system string
+	if msg := apps.CheckPrompt(t.app.SystemPrompt); msg != "" {
+		t.s.logger.WarnContext(ctx, "the system prompt is not a valid template; sent as plain text", "app_id", t.app.ID, "err", msg)
+		system = join(t.app.SystemPrompt, full)
+	} else {
+		tmpl, _ := apps.ParsePrompt(t.app.SystemPrompt) // CheckPrompt parsed it
+		d := apps.PromptData{Question: t.question, Date: time.Now().In(t.s.tz).Format("2006-01-02"), Context: placeholder()}
+		if t.Classification != nil {
+			d.Category = deref(t.Classification.Category)
+		}
+		for _, c := range t.Chunks {
+			docs, _ := c.AllDocuments()
+			meta := map[string]string{}
+			for _, m := range docs[0].Metadata {
+				meta[m.Key] = knowledge.FormatValue(m.Value)
+			}
+			d.Chunks = append(d.Chunks, apps.PromptChunk{N: c.N, Title: knowledge.FormatValue(docs[0].DocumentTitle), Meta: meta, Text: placeholder()})
+		}
+		var err error
+		if system, err = apps.RenderPrompt(tmpl, d); err != nil {
+			t.s.logger.WarnContext(ctx, "the system prompt failed to render; no chat call", "app_id", t.app.ID, "err", err)
+			return nil, ErrPrompt
+		}
+		laidOut := false
+		for i, c := range d.Chunks {
+			laidOut = strings.Contains(system, c.Text) || laidOut
+			system = replaceFirst(system, c.Text, t.Chunks[i].Text)
+		}
+		switch {
+		case strings.Contains(system, d.Context) && laidOut:
+			system = replaceFirst(system, d.Context, rules)
+		case strings.Contains(system, d.Context):
+			system = replaceFirst(system, d.Context, full)
+		case laidOut:
+			system = join(system, rules)
+		default:
+			system = join(system, full)
+		}
 	}
-	b.WriteString(rules + "\n\nContext:\n")
+	msgs := append([]provider.Message{{Role: "system", Content: system}}, t.history...)
+	return append(msgs, provider.Message{Role: "user", Content: t.question}), nil
+}
+
+func placeholder() string { return "<<" + rand.Text() + ">>" }
+
+// replaceFirst puts with in place of the first placeholder and drops the others.
+func replaceFirst(s, placeholder, with string) string {
+	before, after, ok := strings.Cut(s, placeholder)
+	if !ok {
+		return s
+	}
+	return before + with + strings.ReplaceAll(after, placeholder, "")
+}
+
+// join is the prompt, then a blank line, then the rest; just the rest without a prompt.
+func join(prompt, rest string) string {
+	if prompt == "" {
+		return rest
+	}
+	return prompt + "\n\n" + rest
+}
+
+// contextEntries is the numbered context: each Chunk with its Documents' titles and Metadata.
+func contextEntries(chunks []Chunk) string {
+	var b strings.Builder
 	for _, c := range chunks {
 		if docs, total := c.AllDocuments(); total == 1 {
 			fmt.Fprintf(&b, "\n[%d] %s\n", c.N, knowledge.FormatValue(docs[0].DocumentTitle))
@@ -726,8 +801,7 @@ func prompt(systemPrompt string, chunks []Chunk, history []provider.Message, que
 		}
 		b.WriteString(c.Text + "\n")
 	}
-	msgs := append([]provider.Message{{Role: "system", Content: b.String()}}, history...)
-	return append(msgs, provider.Message{Role: "user", Content: question})
+	return b.String()
 }
 
 // metadataLine is a Document's Metadata on one line, as the chat Model reads it.

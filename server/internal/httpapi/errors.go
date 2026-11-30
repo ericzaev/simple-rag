@@ -270,6 +270,8 @@ func errorResponse(ctx context.Context, err error) (int, any) {
 		he = &httpError{http.StatusBadGateway, "upstream_error", msg}
 	case errors.As(err, &upstream), errors.Is(err, provider.ErrStreamCut), errors.Is(err, chat.ErrTranscribeTimeout):
 		he = &httpError{http.StatusBadGateway, "upstream_error", err.Error()}
+	case errors.Is(err, chat.ErrPrompt): // chat logged the details with the App id
+		he = &httpError{http.StatusInternalServerError, "prompt_error", err.Error()}
 	case errors.Is(err, knowledge.ErrUploadInterrupted):
 		// The client left mid-upload or cut its body short; nobody reads this either.
 		he = &httpError{http.StatusBadRequest, "bad_request", knowledge.ErrUploadInterrupted.Error()}
