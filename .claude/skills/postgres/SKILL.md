@@ -25,7 +25,7 @@ Postgres 18 through pgx/v5. Queries are generated with sqlc (ADR 0005) and migra
 ## Queries
 
 - One `.sql` file per module in `server/queries/`, with named queries (`-- name: GetDocument :one`). Use `sqlc.arg` and `sqlc.narg` for optional filters that sqlc can express.
-- The one exception is the Document list with arbitrary Metadata filters, which is built by hand on pgx (ADR 0005, Consequences). Field keys are always bind parameters (`(metadata->>$1)::date`).
+- The one exception is dynamic Document filters, built by hand on pgx (ADR 0005, Consequences): the Document list with arbitrary Metadata and System Field filters, and retrieval's System Field pre-filter, which reuse one condition builder (`documentFilter`). Field keys are always bind parameters (`(metadata->>$1)::date`).
 - Merge-patch Metadata in a single statement: `metadata = jsonb_strip_nulls(metadata || $patch)`. Removing a field drops its key with `metadata - $key`.
 - Upsert by External ID is `INSERT … ON CONFLICT (kb_id, external_id) WHERE external_id IS NOT NULL DO UPDATE …`, returning whether the row was inserted (`xmax = 0`) so the handler can choose 201 or 202.
 - Paginate with a keyset (`WHERE id > $cursor ORDER BY id LIMIT $n+1`), never `OFFSET`.

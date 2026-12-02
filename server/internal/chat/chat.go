@@ -211,8 +211,8 @@ func (s *Service) StartPreview(ctx context.Context, appID, userID, conv uuid.UUI
 // its last history_window Messages along, or starts a new one when conv is uuid.Nil. Members
 // can only chat with Published Apps. Anything else (unknown App, someone else's or a Preview
 // Conversation) is ErrNotFound. filters, from an API caller, must also hold for every Chunk
-// retrieved, as a Category's static filter does; each is checked against the App's Metadata
-// Fields (knowledge.ValidationError on "filters.<i>.…").
+// retrieved, as a Category's static filter does; each names a System Field or is checked against
+// the App's Metadata Fields (knowledge.ValidationError on "filters.<i>.…").
 func (s *Service) Start(ctx context.Context, c Caller, appID, conv uuid.UUID, question string, filters []knowledge.Condition) (*Turn, error) {
 	app, err := s.visibleApp(ctx, c, appID)
 	if err != nil {
@@ -224,7 +224,7 @@ func (s *Service) Start(ctx context.Context, c Caller, appID, conv uuid.UUID, qu
 			return nil, fmt.Errorf("loading metadata fields: %w", err)
 		}
 		var errs []knowledge.FieldError
-		if filters, errs = knowledge.CheckFilter(fields, filters); len(errs) > 0 {
+		if filters, errs = knowledge.CheckAPIFilter(fields, filters); len(errs) > 0 {
 			for i := range errs {
 				errs[i].Field = "filters." + errs[i].Field
 			}

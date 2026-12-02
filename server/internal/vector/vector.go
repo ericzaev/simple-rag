@@ -173,7 +173,7 @@ type Hit struct {
 
 // Condition is one Metadata filter condition on the payload, already checked against the field.
 type Condition struct {
-	Key, Type, Op string // Op: contains (text), eq, gt, gte, lt, lte
+	Key, Type, Op string // Op: contains (text), eq, gt, gte, lt, lte; Type document_id: Key and Op unused
 	Value         any
 }
 
@@ -182,6 +182,8 @@ type Condition struct {
 func payloadCondition(c Condition) map[string]any {
 	key := "metadata." + c.Key
 	switch c.Type {
+	case "document_id": // Value: the Documents' ids, any of which matches
+		return map[string]any{"key": "document_id", "match": map[string]any{"any": c.Value}}
 	case "text":
 		return map[string]any{"key": key, "match": map[string]any{"text": c.Value}}
 	case "number", "date": // a date is a YYYY-MM-DD string, which Qdrant's datetime range takes

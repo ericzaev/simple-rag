@@ -4,4 +4,4 @@ SQL queries are written by hand in `server/queries/`, and sqlc generates typed G
 
 ## Consequences
 
-- There is one deliberate exception: the Document list query with arbitrary Metadata filters is built by hand on pgx, because sqlc cannot express a dynamic WHERE. Field keys are bound as parameters (`(metadata->>$1)::date >= $2`), never interpolated, and are checked against the Knowledge Base schema and `^[a-z][a-z0-9_]*$` beforehand. No query builder library is used.
+- There is one deliberate exception: dynamic Document filters are built by hand on pgx, because sqlc cannot express a dynamic WHERE. They are the Document list query with arbitrary Metadata and System Field filters, and retrieval's pre-filter that matches an API caller's System Field conditions to Document ids. Both build their conditions with the same function, so the two cannot drift apart. Field keys are bound as parameters (`(metadata->>$1)::date >= $2`), never interpolated, and are checked against the Knowledge Base schema and `^[a-z][a-z0-9_]*$` beforehand. No query builder library is used.

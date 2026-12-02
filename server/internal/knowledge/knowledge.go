@@ -640,7 +640,8 @@ const rrfK = 60
 // Each Hit keeps its own similarity score. Only Documents matching the static and extracted
 // filters are searched, per Knowledge Base: one without a static condition's field skips that
 // condition, and one without an extracted condition's field is not searched (see searchConditions).
-// extracted takes any strict filter, such as an API caller's.
+// extracted takes any strict filter, such as an API caller's, whose System Field conditions are
+// matched in Postgres to Document ids: a Knowledge Base where none matches is not searched.
 func (s *Service) Retrieve(ctx context.Context, kbIDs []uuid.UUID, query string, topK int, static, extracted []Condition) (_ []Hit, err error) {
 	defer func() {
 		if err != nil && ctx.Err() != nil {
@@ -687,6 +688,16 @@ func (s *Service) retrieve(ctx context.Context, kbIDs []uuid.UUID, query string,
 		var ok bool
 		if kbConds[i], ok = searchConditions(schemas[kb.ID], static, extracted); !ok {
 			continue // nothing in it can match: an empty list, never searched deeper
+		}
+		docIDs, all, err := s.documentIDs(ctx, kb.ID, extracted)
+		if err != nil {
+			return nil, err
+		}
+		if !all && len(docIDs) == 0 {
+			continue
+		}
+		if !all {
+			kbConds[i] = append(kbConds[i], vector.Condition{Type: "document_id", Value: docIDs})
 		}
 		vec, ok := queryVecs[kb.EmbeddingModelID]
 		if !ok {

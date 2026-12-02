@@ -1330,11 +1330,17 @@ export interface paths {
          *     and its last `history_window` Messages are sent along. `filters` narrows retrieval: they are
          *     ANDed with the Category's static filter and Classification's extracted filter, and kept when
          *     retrieval is retried without the extracted one. Each condition must name a Metadata Field of
-         *     one of the App's Knowledge Bases and suit its type (422 `filters.<i>.field` `unknown_field`,
-         *     `filters.<i>.op` `invalid_option`, `filters.<i>.value` `invalid_type`/`invalid_option`/
-         *     `invalid_date`). They are strict: a Knowledge Base without the field is not searched at all,
-         *     and a Document without a value for it never matches. The App's logs show them as
-         *     `trace.api_filters`.
+         *     one of the App's Knowledge Bases or a System Field, and suit its type (422 `filters.<i>.field`
+         *     `unknown_field`, `filters.<i>.op` `invalid_option`, `filters.<i>.value` `invalid_type`/
+         *     `invalid_option`/`invalid_date`). The System Fields take the operators the Document list
+         *     gives them: `title`, `filename`, `external_id` `eq` (exact) and `contains` (case-insensitive
+         *     substring); `created_at`, `updated_at` `eq`, `gt`, `gte`, `lt`, `lte` with a `YYYY-MM-DD`
+         *     value, compared by their day in UTC. For example
+         *     `[{"field": "external_id", "op": "eq", "value": "contract-2024-17"}]` answers from that
+         *     Document only. They are strict: a Knowledge Base without a Metadata Field is not searched at
+         *     all (every Knowledge Base has the System Fields), a Document without a value for the field
+         *     (such as no `external_id`) never matches, and when nothing matches the answer is
+         *     `no_context`. The App's logs show them as `trace.api_filters`.
          *
          *     Failures before the stream starts are JSON errors: 401 for a missing, unknown or revoked
          *     key, 403 for a key of another scope, 404 for an unknown App or `conversation_id`, 422 for an
@@ -2072,9 +2078,13 @@ export interface components {
          *     text `contains` (full-text match: every word of the value, ignoring case and Russian word
          *     endings); number and date `eq`, `gt`, `gte`, `lt`, `lte` (dates as YYYY-MM-DD); select,
          *     multi_select and boolean `eq` (an option key, one of a multi_select's, or true/false).
+         *     Only in `v1SendMessage` `filters` (and so `trace.api_filters`), a condition may also name a
+         *     System Field, which every Knowledge Base has: `title`, `filename`, `external_id` with `eq`
+         *     (exact) or `contains` (case-insensitive substring), and `created_at`, `updated_at` with `eq`,
+         *     `gt`, `gte`, `lt`, `lte` and a YYYY-MM-DD value, compared by their day in UTC.
          */
         MetadataCondition: {
-            /** @description A Metadata Field key. */
+            /** @description A Metadata Field key, or a System Field key in `v1SendMessage` `filters`. */
             field: string;
             /** @enum {string} */
             op: "eq" | "gt" | "gte" | "lt" | "lte" | "contains";
@@ -2187,7 +2197,7 @@ export interface components {
              */
             suggestions: components["schemas"]["SuggestedQuestions"] | null;
             /**
-             * @description The Metadata filter the API caller sent (`v1SendMessage` `filters`), which retrieval
+             * @description The filter the API caller sent (`v1SendMessage` `filters`), System Field conditions included, which retrieval
              *     applied AND the Classification's filters, also on a retry without the extracted ones.
              *     Empty for the built-in chat and the Preview, and in answers saved before it existed.
              */
@@ -2415,7 +2425,7 @@ export interface components {
              * @description Continue this Conversation of the same End User; omit to start a new one.
              */
             conversation_id?: string;
-            /** @description Metadata conditions retrieval must also meet, all of them (see `v1SendMessage`). */
+            /** @description Metadata and System Field conditions retrieval must also meet, all of them (see `v1SendMessage`). */
             filters?: components["schemas"]["MetadataCondition"][];
         };
         V1FeedbackInput: {

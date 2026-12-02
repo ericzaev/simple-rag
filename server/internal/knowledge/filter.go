@@ -98,9 +98,27 @@ func usedByCategories(ctx context.Context, q *db.Queries, kbID uuid.UUID, cond m
 // It returns the valid conditions cleaned up (text trimmed) and an error for each invalid one, with
 // paths relative to the filter ("<i>.field", "<i>.op", "<i>.value").
 func CheckFilter(fields []Field, filter []Condition) (valid []Condition, errs []FieldError) {
+	return checkFilter(fields, filter, false)
+}
+
+// CheckAPIFilter is CheckFilter for an API caller's filter, which may also name System Fields,
+// with the operators and values the Document list takes for them.
+func CheckAPIFilter(fields []Field, filter []Condition) (valid []Condition, errs []FieldError) {
+	return checkFilter(fields, filter, true)
+}
+
+func checkFilter(fields []Field, filter []Condition, system bool) (valid []Condition, errs []FieldError) {
 	valid = []Condition{}
 	for i, c := range filter {
 		path := strconv.Itoa(i) + "."
+		if _, sys := systemFields[c.Field]; sys && system {
+			if c, bad := checkSystemCondition(c); bad != nil {
+				errs = append(errs, FieldError{path + bad.Field, bad.Code, bad.Message})
+			} else {
+				valid = append(valid, c)
+			}
+			continue
+		}
 		var found bool
 		var bad *FieldError
 		for _, f := range fields {
@@ -147,6 +165,63 @@ func checkCondition(f Field, c Condition) (Condition, *FieldError) {
 	return c, nil
 }
 
+// checkSystemCondition returns c with its value trimmed, or an error on "op" or "value", checked
+// by the SQL the Document list builds for the same condition.
+func checkSystemCondition(c Condition) (Condition, *FieldError) {
+	typ := systemFields[c.Field]
+	if ops := map[string][]string{"text": {"eq", "contains"}, "date": filterOps["date"]}[typ]; !slices.Contains(ops, c.Op) {
+		return c, &FieldError{"op", "invalid_option", fmt.Sprintf("%s takes %s", c.Field, strings.Join(ops, ", "))}
+	}
+	s, ok := c.Value.(string)
+	if !ok {
+		return c, &FieldError{"value", "invalid_type", "the value must be a string"}
+	}
+	if c.Value = strings.TrimSpace(s); c.Value == "" {
+		return c, &FieldError{"value", "required", "a condition needs a value"}
+	}
+	if _, bad := systemFilter(c, func(any) string { return "$1" }); bad != nil {
+		return c, &FieldError{"value", bad.Code, bad.Message} // invalid_date: the operator is checked
+	}
+	return c, nil
+}
+
+// systemFilter is the Document list's SQL condition on documents d for a System Field condition.
+func systemFilter(c Condition, arg func(any) string) (string, *FieldError) {
+	return documentFilter(nil, c.Field+":"+c.Op+":"+c.Value.(string), "UTC", arg)
+}
+
+// documentIDs are the ids of the Knowledge Base's ready Documents matching every System Field
+// condition among conds, or all = true when there is none.
+// ponytail: every matching id goes to Qdrant inline; a broad condition on a large Knowledge Base
+// sends one per Document. Pre-filter only narrow conditions, or copy System Fields into the
+// payload, if that grows large.
+func (s *Service) documentIDs(ctx context.Context, kbID uuid.UUID, conds []Condition) (ids []uuid.UUID, all bool, err error) {
+	args := []any{kbID}
+	arg := func(v any) string { args = append(args, v); return "$" + strconv.Itoa(len(args)) }
+	where := []string{"d.kb_id = $1", "d.status = 'ready'", "d.enabled"}
+	for _, c := range conds {
+		if _, sys := systemFields[c.Field]; sys {
+			sql, bad := systemFilter(c, arg)
+			if bad != nil {
+				return nil, false, fmt.Errorf("system field condition %s: %s", c.Field, bad.Message)
+			}
+			where = append(where, sql)
+		}
+	}
+	if len(where) == 3 {
+		return nil, true, nil
+	}
+	rows, err := s.pool.Query(ctx, "SELECT d.id FROM documents d WHERE "+strings.Join(where, " AND "), args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("matching system fields: %w", err)
+	}
+	ids, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, false, fmt.Errorf("matching system fields: %w", err)
+	}
+	return ids, false, nil
+}
+
 // searchConditions are the static and extracted filters as one Knowledge Base's payload
 // conditions. A static condition on a field the Knowledge Base does not have, or no longer valid
 // for its field, is skipped (a Category's filter is about its Knowledge Bases that have the field;
@@ -156,6 +231,9 @@ func searchConditions(fields []Field, static, extracted []Condition) (_ []vector
 	var out []vector.Condition
 	for n, c := range slices.Concat(static, extracted) {
 		isStatic := n < len(static)
+		if _, sys := systemFields[c.Field]; sys {
+			continue // every Knowledge Base has them: documentIDs matches them in Postgres
+		}
 		i := slices.IndexFunc(fields, func(f Field) bool { return f.Key == c.Field })
 		if i < 0 && isStatic {
 			continue

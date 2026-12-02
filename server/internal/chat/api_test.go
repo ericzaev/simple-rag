@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"rag-assistant/server/internal/extract"
 	"rag-assistant/server/internal/httpapi"
@@ -267,6 +268,107 @@ func TestChatAPI_WithoutClassificationTheCallersFilterLeavesOutAKnowledgeBaseWit
 	a = w.apiSend(key, "alice", uuid.Nil, question, nil)
 	if got := docsOf(w.log(a.start.ConversationId).Messages[1].Trace.Chunks); !slices.Equal(got, sorted(w.docs[payment], purchasing, legal)) {
 		t.Errorf("unfiltered, both Knowledge Bases are searched, got %v", got)
+	}
+}
+
+func TestChatAPI_TheCallersSystemFieldFiltersSelectDocumentsInEveryKnowledgeBaseAndAreAndedWithMetadata(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false, payment) // Договоры: no Metadata Fields, its Document has no external_id
+	depts := contracts{world: w, kb: w.newKB(w.embID, "Отделы", 0, 200)}
+	w.must(http.StatusCreated, "POST", "/api/knowledge-bases/"+depts.kb.String()+"/metadata-fields", map[string]any{
+		"key": "dept", "label": "Отдел", "type": "select", "options": []map[string]string{{"key": "purchasing", "label": "Закупки"}, {"key": "legal", "label": "Юристы"}},
+	})
+	kbKey := testkit.Decode[httpapi.CreatedApiKey](t, w.must(http.StatusCreated, "POST", "/api/knowledge-bases/"+depts.kb.String()+"/api-keys", map[string]any{"name": "CRM"}))
+	crm := &http.Client{Transport: bearer(kbKey.Secret), Timeout: 30 * time.Second}
+	add := func(text, dept, externalID string) uuid.UUID {
+		body := map[string]any{"title": dept, "text": text, "metadata": map[string]any{"dept": dept}}
+		if externalID != "" {
+			body["external_id"] = externalID
+		}
+		res, b := w.app.Call(t, crm, "POST", "/v1/knowledge-bases/"+depts.kb.String()+"/documents", body)
+		if res.StatusCode != http.StatusAccepted {
+			t.Fatalf("add document: want 202, got %d %s", res.StatusCode, b)
+		}
+		return w.ready(testkit.Decode[httpapi.Document](t, b).Id)
+	}
+	contract17 := add(services, "purchasing", "contract-2024-17")
+	lease := add("Срок оплаты по договору аренды составляет 5 дней.", "legal", "")
+	contract18 := add("Срок оплаты по договору подряда составляет 20 дней.", "legal", "contract-2024-18")
+	depts.waitForIndexes("dept")
+	w.attach(5, w.kbID, depts.kb)
+	key, _ := w.appKey(w.appID)
+	send := func(filters ...map[string]any) (answer, httpapi.PreviewTrace) {
+		t.Helper()
+		a := w.apiSend(key, "alice", uuid.Nil, question, map[string]any{"filters": filters})
+		if a.end == nil {
+			t.Fatalf("want an answer, got %+v", a.err)
+		}
+		return a, *w.log(a.start.ConversationId).Messages[1].Trace
+	}
+
+	// An external_id answers from that Document only, and the log shows the condition as sent.
+	w.app.OpenAI.ScriptChat("10 дней [1].")
+	_, tr := send(cond("external_id", "eq", "contract-2024-17"))
+	if got := docsOf(tr.Chunks); !slices.Equal(got, []uuid.UUID{contract17}) {
+		t.Errorf("want only contract-2024-17, got %v", got)
+	}
+	if got := conds(tr.ApiFilters); got != "external_id eq contract-2024-17" {
+		t.Errorf("the log shows the System Field condition, got %q", got)
+	}
+
+	// Dates compare by the day in UTC, read from Postgres: the lease, dated back, is the only
+	// Document before 2021. Every Knowledge Base has created_at, so Договоры, without Metadata
+	// Fields, is searched too.
+	conn, err := pgx.Connect(t.Context(), w.app.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	if _, err := conn.Exec(t.Context(), `UPDATE documents SET created_at = '2020-06-15T23:30:00Z' WHERE id = $1`, lease); err != nil {
+		t.Fatal(err)
+	}
+	w.app.OpenAI.ScriptChat("30 дней [1].", "5 дней [1].")
+	if _, tr = send(cond("created_at", "gte", "2021-01-01")); !slices.Equal(docsOf(tr.Chunks), sorted(w.docs[payment], contract17, contract18)) {
+		t.Errorf("created_at gte 2021-01-01: want every Document of both Knowledge Bases but the lease, got %v", docsOf(tr.Chunks))
+	}
+	if _, tr = send(cond("created_at", "lt", "2021-01-01")); !slices.Equal(docsOf(tr.Chunks), []uuid.UUID{lease}) {
+		t.Errorf("created_at lt 2021-01-01: want only the lease, got %v", docsOf(tr.Chunks))
+	}
+
+	// A System Field and a Metadata condition must both hold; a Document without an external_id
+	// (the lease, also legal) never matches one.
+	w.app.OpenAI.ScriptChat("20 дней [1].")
+	if _, tr = send(cond("external_id", "contains", "CONTRACT-2024"), cond("dept", "eq", "legal")); !slices.Equal(docsOf(tr.Chunks), []uuid.UUID{contract18}) {
+		t.Errorf("want only contract-2024-18, got %v", docsOf(tr.Chunks))
+	}
+
+	// Strict: an unknown external_id matches nothing, with no retry without it.
+	if a, _ := send(cond("external_id", "eq", "contract-1999-01")); !a.end.NoContext {
+		t.Errorf("an unknown external_id: want no_context, got %+v", a.end)
+	}
+
+	// The retry without the Classification's extracted filter keeps the caller's: still nothing.
+	mini := testkit.Decode[httpapi.Model](t, w.must(http.StatusCreated, "POST", "/api/providers/"+w.provID.String()+"/models",
+		map[string]any{"name": "fake-chat-mini", "type": "chat", "structured_output": true})).Id
+	w.configure(map[string]any{"top_k": 5, "classification_model_id": mini, "categories": []map[string]any{
+		category("Все документы", "Договоры и документы отделов", w.kbID, depts.kb),
+	}}, w.kbID, depts.kb)
+	w.app.OpenAI.ScriptJSON(classification("Все документы", question, cond("dept", "eq", "legal")))
+	a, tr := send(cond("external_id", "eq", "contract-1999-01"))
+	if !a.end.NoContext || tr.Classification == nil || !tr.Classification.RetriedWithoutFilters {
+		t.Errorf("want no_context after a retry without the extracted filter, got %+v, classification %+v", a.end, tr.Classification)
+	}
+
+	res, b := w.app.Call(t, key, "POST", "/v1/apps/"+w.appID.String()+"/messages", map[string]any{
+		"end_user": "alice", "question": "x",
+		"filters": []map[string]any{cond("external_id", "gt", "a"), cond("created_at", "gte", "вчера"), cond("title", "eq", 5), cond("updated_at", "contains", "2024"), cond("created_at", "contains", 5)},
+	})
+	var got []string
+	for _, e := range testkit.Decode[httpapi.ValidationErrors](t, b).Errors {
+		got = append(got, e.Field+" "+e.Code)
+	}
+	if want := []string{"filters.0.op invalid_option", "filters.1.value invalid_date", "filters.2.value invalid_type", "filters.3.op invalid_option", "filters.4.op invalid_option"}; res.StatusCode != http.StatusUnprocessableEntity || !slices.Equal(got, want) {
+		t.Errorf("want 422 %v, got %d %v", want, res.StatusCode, got)
 	}
 }
 
